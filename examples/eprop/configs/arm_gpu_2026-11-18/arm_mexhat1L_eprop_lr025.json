@@ -1,10 +1,11 @@
 {
+ "probe": null,
  "monitor": false,
  "monitor_every": 10000,
  "backend": null,
- "gamma_env": 0.74,
- "td_lambda_env": 0.74,
- "episodic_traces": true,
+ "gamma_env": 0.8,
+ "td_lambda_env": 0.95,
+ "episodic_traces": false,
  "entropy_bonus": 0.0,
  "headless": {
   "seed": 0,
@@ -28,7 +29,7 @@
   "input_sigma_cells": 1.857,
   "inhibition_scale": 7.963,
   "feedforward_inhibition": true,
-  "p_global": 0.0,
+  "p_global": 0.01,
   "inhibition_sigma_ratio": 1.891,
   "input_sigma_ref": "source"
  },
@@ -39,7 +40,7 @@
     "mean_scale": 2.067815588166857,
     "sd_scale": 0.4135631176333714
    },
-   "shape": 4,
+   "shape": 15,
    "conn_i": {
     "sigma_cells": 1.124,
     "mean_scale": 0.25,
@@ -55,27 +56,27 @@
   ]
  },
  "ei_layers": 1,
- "hid_e": 6,
- "hid_i": 4,
- "fan_in": 50,
+ "hid_e": 20,
+ "hid_i": 15,
+ "fan_in": 300,
  "arm": {
   "joint_speed": 0.02,
   "continuous": true,
-  "episode_per_target": true,
+  "episode_per_target": false,
   "curriculum": {},
   "target_steps": 300,
   "reward_mode": "progress",
-  "progress_fade": 0.5,
+  "progress_fade": 1.0,
   "kinematics": "arm",
   "view": "hand",
-  "target_time": {},
+  "target_time": {"slack": 6.0, "slack_hard": 4.0, "min_steps": 40},
   "seed": 0,
-  "record_every": 1000,
-  "record_dir": "outputs/arm_episodes"
+  "record_every": 100,
+  "record_dir": "outputs/arm_episodes_eprop"
  },
- "lr": 1.052e-05,
+ "lr": 5e-06,
  "c_reg": 0.01324,
- "f_target": 22.45,
+ "f_target": 10,
  "intrinsic_plasticity": null,
  "hidden_rule": {
   "preset": "eprop",
@@ -86,7 +87,7 @@
  "seed": 0,
  "max_timesteps": 30000000,
  "min_episodes": 0,
- "csv_prefix": "arm_mexhat1L_eprop_lr025",
- "repetition": 0,
+ "csv_prefix": "arm_eprop",
+ "repetition": 1,
  "trace_log": false
 }

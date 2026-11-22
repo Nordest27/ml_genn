@@ -29,6 +29,7 @@ from ...utils.network import get_underlying_conn
 from ...utils.snippet import ConnectivitySnippet
 from ...utils.value import is_value_constant
 
+from .fused_optimiser import fusable_optimiser, fuse_optimiser as fuse_optimiser_into
 from .variants import (FeedbackType, PolicyType, HiddenRuleConfig, NoisePlacement,
                        get_hidden_rule, as_policy_type, rule_for_population, plastic_inhibition_from)
 from .models import GRADIENT_BATCH_REDUCE_MODEL
@@ -265,6 +266,14 @@ class EPropCompiler(Compiler):
         fuse_weight_updates:         Let GeNN fuse identical pre/postsynaptic weight-update code
                                     (faster; False keeps every group's pre/post variables readable,
                                     e.g. for diagnostics)
+        fuse_optimiser:              Apply the weight optimiser inside the hidden connections' synapse
+                                    dynamics instead of a separate "GradientLearn" custom update (one pass
+                                    over the synapses per step; the same rule and weights, see
+                                    fused_optimiser.py). Only for hidden-rule connections whose optimiser
+                                    takes its step from the model time (step_from_time), with batch size 1
+                                    and no Deep-R / Dale / activity rewiring or split optimiser; the training
+                                    loop must still step the model every timestep. Other connections keep
+                                    their custom updates.
         activity_rewiring:           {"max_add": n, "headroom": h}: add the activity-dependent rewiring pass
                                     ("ActRewire", ml_genn.compilers.activity_rewiring) to every sparse
                                     connection with a co-activity trace (None: off)
@@ -322,6 +331,11 @@ class EPropCompiler(Compiler):
                  count_spikes: bool = False,
                  episodic: bool = False,
                  fuse_weight_updates: bool = True,
+                 fuse_optimiser: bool = False,
+                 narrow_sparse_ind: bool = False,
+                 spike_threads: int = 0,
+                 independent_batch: bool = False,
+                 step_record: int = 0,
                  population_rules: dict = None,
                  plastic_inhibition: dict = None,
                  value_reg: float = 0.0,
@@ -395,6 +409,17 @@ class EPropCompiler(Compiler):
         self.optimise_feedback = optimise_feedback
         self.train_readout = train_readout
         self.fuse_weight_updates = fuse_weight_updates
+        self.fuse_optimiser = fuse_optimiser
+        self.narrow_sparse_ind = narrow_sparse_ind
+        self.spike_threads = spike_threads
+        # batch_size > 1 as independent learners (seeds) instead of one learner averaging over a batch: every
+        # plastic weight is per batch member (duplicated), gradients are not reduced across the batch
+        self.independent_batch = independent_batch
+        # step_record K > 0: the value head writes its E, readout V and PrevVal of every step into a device ring
+        # buffer of K steps (extra global parameter "StepRec", [slot][neuron][3], slot = timestep mod K), so the
+        # host can read per-step values once per move instead of synchronising every step
+        self.step_record = int(step_record)
+        self.fused_optimiser_connections = []
         self._readout_optimiser = (None if readout_optimiser is None else
                                    get_object(readout_optimiser, Optimiser, "Optimiser", default_optimisers))
         self.episodic = episodic
@@ -514,6 +539,18 @@ class EPropCompiler(Compiler):
 
         if pop.neuron.readout is not None:
             self._build_output_neuron_model(pop, model_copy, compile_state)
+            if self.step_record and pop is self.value_head:
+                if self.full_batch_size != 1:
+                    raise NotImplementedError("step_record: batch size 1 only")
+                n, K = int(np.prod(pop.shape)), self.step_record
+                model_copy.add_egp("StepRec", "scalar*", np.zeros(K * n * 3, dtype=np.float32))
+                model_copy.append_sim_code(f"""
+{{
+const int srI = (((int)fmod(t + 0.5, {float(K)})) * {n} + id) * 3;
+StepRec[srI] = E;
+StepRec[srI + 1] = V;
+StepRec[srI + 2] = PrevVal;
+}}""")
         elif isinstance(pop.neuron, BooleanUnit):
             # fixed logic units: no learning code, nothing to reset or regularise. When they feed hidden neurons, those
             # synapses address their presynaptic ISynPertEps (as from an input population; the rule sends nothing
@@ -653,13 +690,41 @@ class EPropCompiler(Compiler):
             pass                               # frozen readout: the readout weights keep their initial values
         elif conn in self.plastic_inhibition:
             pass                               # updated by its own local rule, not the optimiser
-        elif not conn.is_feedback or (self.optimise_feedback and
+        elif getattr(wum, "optimiser_inside", False):
+            self.fused_optimiser_connections.append(conn)   # event-driven rule: its updates apply the optimiser
+        elif self._try_fuse_optimiser(conn, wum, readout_conn):
+            self.fused_optimiser_connections.append(conn)   # the synapse dynamics apply the optimiser
+        elif not conn.is_feedback or (self.optimise_feedback and not getattr(conn, "frozen_feedback", False) and
                                     "DeltaG" in [v[0] for v in wum.model["vars"]]):
             compile_state.weight_optimiser_connections.append(conn)
             if readout_conn or conn.is_feedback:
                 compile_state.readout_optimiser_connections.add(conn)
 
+        if self.independent_batch and self.full_batch_size > 1:
+            names = [v[0] for v in wum.model.get("vars", [])]
+            if "DeltaG" in names:       # plastic: one weight per batch member
+                wum.model["vars"] = [(v[0], v[1], VarAccess.READ_WRITE) if v[0] == "g" else v
+                                     for v in wum.model["vars"]]
         return wum
+
+    def _try_fuse_optimiser(self, conn, wum, readout_conn) -> bool:
+        """Fuse the optimiser into this hidden connection's synapse dynamics if that leaves the rule unchanged."""
+        if not self.fuse_optimiser or conn.is_feedback or readout_conn or \
+                (self.full_batch_size != 1 and not self.independent_batch):
+            return False
+        names = [v[0] for v in wum.model.get("vars", [])]
+        if ("DeltaG" not in names or "DeltaGG" in names or "synapse_dynamics_code" not in wum.model
+                or not wum.model["synapse_dynamics_code"].strip()):
+            return False
+        if conn in self.deep_r_conns or conn in self.plastic_inhibition or self.activity_rewiring is not None:
+            return False
+        if conn.exc_inh_sign is not None and (self.dale_connections is None or conn in self.dale_connections):
+            return False                  # Dale pruning / rewiring changes this weight between steps
+        optimiser = self._population_optimisers.get(conn.target(), self._optimiser)
+        if not fusable_optimiser(optimiser):
+            return False
+        fuse_optimiser_into(wum, optimiser)
+        return True
 
     # ------------------------------------------------------------------
     # Neuron-model construction (split out of build_neuron_model)
@@ -820,6 +885,34 @@ class EPropCompiler(Compiler):
                                 compile_state: CompileState) -> CompiledTrainingNetwork:
         genn_model.fuse_postsynaptic_models = True
         genn_model.fuse_pre_post_weight_update_models = self.fuse_weight_updates
+        # 16-bit postsynaptic indices for sparse connectivity where the target has < 65536 neurons (GeNN falls
+        # back to 32 bits otherwise): half the index traffic of every per-synapse kernel, same results
+        if self.narrow_sparse_ind:     # (the populations exist already: set it on each group, before the build)
+            for genn_pop in genn_model.synapse_populations.values():
+                if genn_pop.matrix_type & SynapseMatrixConnectivity.SPARSE:
+                    genn_pop.narrow_sparse_ind_enabled = True
+        if self.independent_batch and self.full_batch_size > 1:
+            # per-copy (duplicated) variables with explicit initial values need one row per batch member; every
+            # copy starts from the same values (same weights; the copies differ in their noise and their inputs)
+            for genn_pop in list(genn_model.synapse_populations.values()) + \
+                    list(genn_model.neuron_populations.values()):
+                for var in genn_pop.vars.values():
+                    iv = getattr(var, "init_values", None)
+                    if getattr(var, "init_required", False) and isinstance(iv, np.ndarray) and iv.ndim == 1:
+                        access = dict((v.name, v.access) for v in genn_pop.wu_initialiser.snippet.get_vars()) \
+                            if hasattr(genn_pop, "wu_initialiser") else {}
+                        if access.get(var.name, VarAccess.READ_WRITE) != VarAccess.READ_ONLY:
+                            var.init_values = np.tile(iv, (self.full_batch_size, 1))
+        if self.spike_threads:
+            # spike delivery with PRESYNAPTIC parallelism: each spiking presynaptic neuron gets spike_threads
+            # threads for its row. At low firing rates and many small groups (deep stacks) this does work only for
+            # the rows that spiked, instead of GeNN's default (a block per group looping over its spikes); same
+            # results up to the order of the floating-point additions into the postsynaptic input
+            from pygenn import ParallelismHint
+            for genn_pop in genn_model.synapse_populations.values():
+                if genn_pop.matrix_type & SynapseMatrixConnectivity.SPARSE:
+                    genn_pop.parallelism_hint = ParallelismHint.PRESYNAPTIC
+                    genn_pop.num_threads_per_spike = int(self.spike_threads)
 
         self._wire_feedback_targets(connection_populations, compile_state)
 
@@ -850,7 +943,7 @@ class EPropCompiler(Compiler):
             compile_state, optimiser_custom_updates + readout_custom_updates + population_updates,
             deep_r_record_rewirings_ccus, dale_rewiring_required)
         if split_updates:
-            if self.full_batch_size > 1:
+            if self.full_batch_size > 1 and not self.independent_batch:
                 base_train_callbacks.append(CustomUpdateOnBatchEnd("GradientBatchReduceG"))
             base_train_callbacks.append(CustomUpdateOnBatchEnd("GradientLearnG"))
 
@@ -1016,7 +1109,7 @@ class EPropCompiler(Compiler):
             train_callbacks.append(CustomUpdateOnBatchEnd("DaleRL1"))
 
         if len(optimiser_custom_updates) > 0:
-            if self.full_batch_size > 1:
+            if self.full_batch_size > 1 and not self.independent_batch:
                 train_callbacks.append(CustomUpdateOnBatchEnd("GradientBatchReduce"))
             train_callbacks.append(CustomUpdateOnBatchEnd("GradientLearn"))
 
@@ -1046,7 +1139,7 @@ class EPropCompiler(Compiler):
 
     def _create_optimiser_custom_update(self, name_suffix, var_ref,
                                         gradient_ref, genn_model, wu, optimiser, group="GradientLearn"):
-        if self.full_batch_size > 1:
+        if self.full_batch_size > 1 and not self.independent_batch:
             reduction_optimiser_model = CustomUpdateModel(
                 GRADIENT_BATCH_REDUCE_MODEL, {}, {"ReducedGradient": 0.0},
                 {"Gradient": gradient_ref})

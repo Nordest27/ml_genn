@@ -324,3 +324,27 @@ def test_headless_pool_options_with_a_noise_free_rule_explain_themselves(headles
     hp["headless"] = {"seed": 0, "surrogate_tau": "auto", "pool_homeo": 1e-4}
     spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     assert spec.motor_pool_bias and spec.motor_rule is None
+
+
+def test_headless_motor_feedback_without_explicit_feedback():
+    """Headless with fields: the motor pools' membership feedback is built even with explicit_feedback False (which
+    then only drops the hidden layers' random feedback); headless feedback_fixed marks it frozen, and the compiler
+    leaves frozen feedback out of the optimiser."""
+    import snake_hparams
+    import snake_network
+    from ml_genn.compilers.eprop_compiler import default_params
+    np.random.seed(0)
+    hp = dict(snake_hparams.DEFAULTS)
+    hp.update({"toroidal": "local", "ei_layers": 2, "hid_e": 6, "hid_i": 4, "fan_in": 50,
+               "network": {"fields": {"shape": 4}}, "explicit_feedback": False,
+               "headless": {"seed": 0, "feedback_fixed": True}})
+    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    assert spec.explicit_feedback is False and spec.motor_feedback_fixed
+    b = snake_network.build_network(spec, default_params)
+    fb = [c for c in b.network.connections if c.is_feedback and c.name.endswith("policy_feedback")]
+    assert len(fb) == 1 and fb[0].source() is b.fields[0] and getattr(fb[0], "frozen_feedback", False)
+    assert not [c for c in b.network.connections if c.is_feedback and c.name.endswith("value_feedback")]
+    hp["explicit_feedback"] = True; hp["headless"] = {"seed": 0}
+    b2 = snake_network.build_network(snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3), default_params)
+    fb2 = [c for c in b2.network.connections if c.is_feedback and c.name.endswith("policy_feedback")]
+    assert len(fb2) > len(fb) and not any(getattr(c, "frozen_feedback", False) for c in fb2)

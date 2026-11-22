@@ -203,7 +203,7 @@ eprop_lif_pert_model = {
     "vars": [("g", "scalar", VarAccess.READ_ONLY),
              ("eFiltered", "scalar"), ("DeltaG", "scalar"),
              ("NoiseTrace", "scalar"),
-             ("RLNoiseTrace", "scalar"),],
+             ("RLNoisePTrace", "scalar"),],
     "pre_vars": [("ZFilter", "scalar")],
     "post_vars": [("Psi", "scalar"), ("FAvg", "scalar")],
     "post_neuron_var_refs": [("RefracTime_post", "scalar"), ("V_post", "scalar"),
@@ -340,7 +340,8 @@ eprop_alif_td_model = {
              ("RLTrace", "scalar"),
              ("RLEpsTrace", "scalar"),
              ("NoiseTrace", "scalar"),
-             ("RLNoiseTrace", "scalar"),
+             ("RLNoisePTrace", "scalar"),
+             ("RLNoiseGTrace", "scalar"),
              ("LogSynSig", "scalar"),
              ("SynSig", "scalar"),
              ("SynSigTrace", "scalar"),
@@ -352,6 +353,7 @@ eprop_alif_td_model = {
         ("FAvgTrace", "scalar"),
         ("Z", "scalar"),
         ("PrevV", "scalar"),
+        ("PsiBar", "scalar"),
         ("NeuronNoiseTrace", "scalar")],
     "pre_neuron_var_refs": [
         ("Noise1_pre", "scalar"),
@@ -402,6 +404,8 @@ eprop_alif_td_model = {
     else {
       Psi = (1.0 / Vthresh_post) * 0.3 * fmax(0.0, 1.0 - fabs((V_post - (Vthresh_post + (Beta_post * A_post))) / Vthresh_post));
     }
+    
+    PsiBar = 0.99 * PsiBar + 0.01 * Psi;
 
     PrevV = V_post;
     """,
@@ -472,9 +476,9 @@ eprop_alif_td_model = {
     
     scalar reward = TdE_post + PRew_post;
     
-    DeltaG += reward * (RLTrace + RLEpsTrace + RLNoiseTrace)
-       - 0.01 * deltaV * (RLEpsTrace + RLNoiseTrace)
-       + 0.0 * CReg * (PR_post + VR_post) * eFiltered;
+    DeltaG += reward * (RLTrace + RLEpsTrace + RLNoisePTrace + RLNoiseGTrace)
+      - 0.01 * deltaV * (RLEpsTrace + RLNoiseGTrace)
+      + 0.0 * CReg * (PR_post + VR_post) * eFiltered;
     
     // --- Standard ALIF e-prop eligibility update ---
     scalar epsA = epsilonA;
@@ -490,7 +494,7 @@ eprop_alif_td_model = {
         fmax(0.0, -V_post - (Vthresh_post + (Beta_post * A_post)))
         )
     );
-    DeltaG += -CReg * VReg * (RLEpsTrace + RLNoiseTrace) + 0.0 * CReg * VReg * (ZFilter - Beta_post * epsA);
+    DeltaG += -CReg * 0.0 * VReg * (RLEpsTrace + RLNoiseGTrace) + 0.0 * CReg * VReg * (ZFilter - Beta_post * epsA);
 
     eFiltered = (eFiltered * Alpha) + e;
 
@@ -498,16 +502,20 @@ eprop_alif_td_model = {
     const scalar fireReg = (FAvg - FTarget);
     scalar fireRegReward = FAvgTrace - fabs(fireReg);
 
-    DeltaG += CReg * fireReg * eFiltered + CReg * fireRegReward * (RLEpsTrace + RLNoiseTrace);
+    DeltaG += CReg * fireReg * eFiltered + CReg * fireRegReward * (RLEpsTrace + RLNoiseGTrace);
 
     SynSig = exp(LogSynSig - 5);
+    
     // const scalar NormPertEpsTrace = (1.0 - Alpha * Alpha) * PertEpsTrace_post / (Sigma_post * Sigma_post + 1e-6);
     // const scalar NormNoiseTrace = (1.0 - Alpha * Alpha) * NoiseTrace / (SynSig * SynSig + 1e-6);
-    const scalar NormNoiseTrace = NoiseTrace / (SynSig * SynSig + 1e-6);
+    const scalar NormNoiseTrace = (1.0 - Alpha * Alpha) * NoiseTrace / (SynSig * SynSig + 1e-6);
 
     // RLTrace = Lambda * RLTrace + eFiltered * ( 1.0 * PG_post - 0.1 * VE_post + 0.0 * PGEps_post );
     // RLEpsTrace = Lambda * RLEpsTrace + e * NormPertEpsTrace;
-    RLNoiseTrace = Lambda * RLNoiseTrace + e * NormNoiseTrace; 
+    // RLNoisePTrace = Lambda * RLNoisePTrace + e * NormNoiseTrace;
+    
+    RLNoisePTrace = Lambda * RLNoisePTrace + (Psi - PsiBar) * (ZFilter - Beta_post * epsA) * NormNoiseTrace;
+    RLNoiseGTrace = Lambda * RLNoiseGTrace - PsiBar * (ZFilter - Beta_post * epsA) * NormNoiseTrace;
 
     // SynSigTrace = SynSigTrace * 0.9 + Psi * ((1.0 - Alpha * Alpha) * NoiseTrace * NoiseTrace / (SynSig * SynSig + 1e-6) - 1.0);
     
@@ -1215,7 +1223,7 @@ class EPropCompiler(Compiler):
                             "AlphaFAv": np.exp(-self.dt / self.tau_reg),
                             "Vthresh_post": target_neuron.v_thresh},
                 var_vals={"g": connect_snippet.weight, "eFiltered": 0.0,
-                          "DeltaG": 0.0, "NoiseTrace": 0.0, "RLNoiseTrace": 0.0,},
+                          "DeltaG": 0.0, "NoiseTrace": 0.0, "RLNoisePTrace": 0.0,},
                 pre_var_vals={"ZFilter": 0.0},
                 post_var_vals={"Psi": 0.0, "FAvg": 0.0},
                 post_neuron_var_refs={"RefracTime_post": "RefracTime",
@@ -1264,7 +1272,8 @@ class EPropCompiler(Compiler):
                               "RLTrace": 0.0,
                               "RLEpsTrace": 0.0,
                               "NoiseTrace": 0.0,
-                              "RLNoiseTrace": 0.0,
+                              "RLNoiseGTrace": 0.0,
+                              "RLNoisePTrace": 0.0,
                               "LogSynSig": 0.0,
                               "SynSig": 0.0,
                               "SynSigTrace": 0.0,
@@ -1274,7 +1283,8 @@ class EPropCompiler(Compiler):
                     post_var_vals={
                         "Psi": 0.0, "FAvg": 0.0, 
                         "FAvgTrace": 0.0, "Z": 0.0,
-                        "PrevV": 0.0, "NeuronNoiseTrace": 0.0},
+                        "PrevV": 0.0, "NeuronNoiseTrace": 0.0,
+                        "PsiBar": 0.0},
                     pre_neuron_var_refs={
                         "Noise1_pre": "Noise1"
                     },

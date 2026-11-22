@@ -1,0 +1,131 @@
+[
+ {
+  "name": "deep10_event",
+  "depth": 10,
+  "move_steps_per_layer": 2.5,
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 200,
+  "overrides": {
+   "max_timesteps": 5000000,
+   "min_episodes": 0,
+   "visualize": false,
+   "trace_log": false,
+   "probe": {
+    "moves": 1000,
+    "counts": true
+   },
+   "monitor": true,
+   "lr": 1e-06,
+   "hidden_rule": {
+    "eprop": 0.0,
+    "eprop_center_td": true,
+    "drift": 1.0,
+    "gradient": 1.0,
+    "center_drift": true,
+    "center_gradient": true,
+    "eprop_value": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.1,
+     "rate": 0.1,
+     "decorr": 0.1,
+     "contrast": 1.0,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "event_driven": 16
+   },
+   "genn_preferences": {
+    "constant_cache_overhead": 61440
+   }
+  }
+ },
+ {
+  "name": "deep15_event",
+  "depth": 15,
+  "move_steps_per_layer": 2.5,
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 200,
+  "overrides": {
+   "max_timesteps": 5000000,
+   "min_episodes": 0,
+   "visualize": false,
+   "trace_log": false,
+   "probe": {
+    "moves": 1000,
+    "counts": true
+   },
+   "monitor": true,
+   "lr": 1e-06,
+   "hidden_rule": {
+    "eprop": 0.0,
+    "eprop_center_td": true,
+    "drift": 1.0,
+    "gradient": 1.0,
+    "center_drift": true,
+    "center_gradient": true,
+    "eprop_value": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.1,
+     "rate": 0.1,
+     "decorr": 0.1,
+     "contrast": 1.0,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "event_driven": 16
+   },
+   "genn_preferences": {
+    "constant_cache_overhead": 61440
+   }
+  }
+ },
+ {
+  "name": "deep20_event",
+  "depth": 20,
+  "move_steps_per_layer": 2.5,
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 200,
+  "overrides": {
+   "max_timesteps": 5000000,
+   "min_episodes": 0,
+   "visualize": false,
+   "trace_log": false,
+   "probe": {
+    "moves": 1000,
+    "counts": true
+   },
+   "monitor": true,
+   "lr": 1e-06,
+   "hidden_rule": {
+    "eprop": 0.0,
+    "eprop_center_td": true,
+    "drift": 1.0,
+    "gradient": 1.0,
+    "center_drift": true,
+    "center_gradient": true,
+    "eprop_value": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.1,
+     "rate": 0.1,
+     "decorr": 0.1,
+     "contrast": 1.0,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "event_driven": 16
+   },
+   "genn_preferences": {
+    "constant_cache_overhead": 61440
+   }
+  }
+ }
+]

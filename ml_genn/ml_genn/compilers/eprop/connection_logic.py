@@ -240,7 +240,30 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         refrac_gated=(isinstance(target_neuron, AdaptiveLeakyIntegrateFire) and target_neuron.tau_refrac is not None
                       and not target_neuron.integrate_during_refrac))
     kw["var_vals"]["g"] = connect_snippet.weight
-    return WeightUpdateModel(**kw)
+    event = False
+    if rule.event_driven:
+        from .event_rule import make_event_driven, event_supported
+        why = event_supported(kw, rule)
+        if why is None and (compiler.full_batch_size != 1 or compiler.episodic):
+            why = "batch size 1 and no episodic trace resets are required"
+        if why is None and conn.exc_inh_sign is not None and (compiler.dale_connections is None
+                                                              or conn in compiler.dale_connections):
+            why = "Dale pruning changes its weights between steps"
+        if why is None:
+            make_event_driven(kw, window=rule.event_driven, num_post=int(np.prod(conn.target().shape)),
+                              alpha=alpha, lam=rule.trace_lambda if rule.trace_lambda is not None
+                              else compiler.td_lambda, log_syn_sigma=rule.log_syn_sigma,
+                              optimiser=compiler._population_optimisers.get(conn.target(), compiler._optimiser),
+                              check=rule.event_check)
+            event = True
+        else:
+            print(f"[event_driven] {conn.name}: per-step rule kept ({why})")
+    dynamic = kw.pop("dynamic_params", [])
+    wum = WeightUpdateModel(**kw)
+    for name in dynamic:          # dynamic: read at run time, so the compiler cannot constant-fold expressions of it
+        wum.set_param_dynamic(name)
+    wum.optimiser_inside = event   # the event-driven model applies its own optimiser (no custom update)
+    return wum
 
 
 def _register_symmetric_feedback(conn, compiler, compile_state, target_pop):

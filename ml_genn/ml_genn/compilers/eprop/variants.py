@@ -424,6 +424,17 @@ class HiddenRuleConfig:
                                      # ~10-15 Hz without a clear purpose (the regularisers keep epsA)
     kappa: bool = True               # multiply the score by 1 - Alpha^2
     log_syn_sigma: float = 0.0       # initial LogSynSig; SynSig = exp(LogSynSig - 5) (weight noise)
+    event_driven: int = 0            # > 0: the event-driven version of the perturbation rule with windows of this
+                                     # many steps (event_rule.py): the same traces, updated at spike delivery and
+                                     # at each window's end; the optimiser runs at those updates (k-step AdaBelief)
+    event_check: bool = False        # event_driven debug: also keep per-step reference traces (RefP, RefG, RefDG)
+    prune_unused_traces: bool = False   # leave out e-prop's eligibility (epsilonA, e, eFiltered) when nothing in
+                                     # the generated rule reads it (e.g. the perturbation rule without e-prop,
+                                     # firing-rate gradient or adaptation factor): same results, 16 bytes less
+                                     # memory traffic per synapse per step; scripts reading vars["epsilonA"] need False
+    const_syn_sigma: bool = False    # SynSig as a constant model parameter instead of the per-synapse LogSynSig /
+                                     # SynSig variables (never learned): same values, 8 bytes less memory traffic
+                                     # per synapse per step; scripts that read vars["SynSig"] need it False
     noise_site: str = "synapse"      # WEIGHT_SHARED: where the neuron's noise sample Noise1 enters the membrane.
                                      # "synapse": every transmitting synapse delivers SynSig * Noise1 (the injected
                                      # noise grows with the number of inputs firing in a step). "soma": the neuron adds
@@ -688,12 +699,12 @@ PRESETS = {
     "original": HiddenRuleConfig(drift=1.0, gradient=-1.0, score_adaptation=True,
                                  local=LocalObjectives(route=LocalRoute.WHOLE_TRACE, dv_mode=DVMode.RESET)),
     "proposed": HiddenRuleConfig(drift=1.0, gradient=1.0),
-    "proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=5.0),
-    "proposed_full": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=5.0,
+    "proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0),
+    "proposed_full": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0,
                                       local=LocalObjectives(route=LocalRoute.GRADIENT_INSTANT)),
     "drift_only": HiddenRuleConfig(drift=1.0, gradient=0.0),
     "gradient_only": HiddenRuleConfig(drift=0.0, gradient=1.0),
-    "gradient_only_homeostat": HiddenRuleConfig(drift=0.0, gradient=1.0, homeostat=5.0),
+    "gradient_only_homeostat": HiddenRuleConfig(drift=0.0, gradient=1.0, homeostat=1.0),
     "unbiased": HiddenRuleConfig(estimator=Estimator.EXACT, drift=0.0, gradient=1.0),
     "node_proposed": HiddenRuleConfig(noise=NoisePlacement.NODE, drift=1.0, gradient=1.0),
     "ind_noise_proposed": HiddenRuleConfig(noise=NoisePlacement.WEIGHT_INDEPENDENT, drift=1.0, gradient=1.0),
@@ -705,7 +716,7 @@ PRESETS = {
     # symmetric e-prop where the readout gradient reaches (populations connected to the heads), the proposed rule
     # with the homeostat (centred) everywhere else; compile with feedback_type="symmetric" and no explicit feedback
     # connections, so that the forward readout weights are the only e-prop signal
-    "symmetric_hybrid": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, center_drift=True, eprop=1.0,
+    "symmetric_hybrid": HiddenRuleConfig(drift=1.0, gradient=1.0, eprop=1.0, 
                                          eprop_value=1.0, eprop_scope=EpropScope.SIGNAL_RECIPIENTS),
     "symmetric_hybrid_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, center_drift=True,
                                                    eprop=1.0, eprop_value=1.0, recipient_homeostat=True,
@@ -714,8 +725,8 @@ PRESETS = {
                                                     backprop=1.0),
     "eprop_plus_drift": HiddenRuleConfig(drift=1.0, gradient=0.0, eprop=1.0),
     "eprop_plus_proposed": HiddenRuleConfig(drift=1.0, gradient=1.0, eprop=1.0),
-    "eprop_plus_proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=5.0, eprop=1.0),
-    "eprop_plus_homeostat": HiddenRuleConfig(drift=0.0, gradient=0.0, homeostat=5.0, eprop=1.0),
+    "eprop_plus_proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, eprop=10.0),
+    "eprop_plus_homeostat": HiddenRuleConfig(drift=0.0, gradient=0.0, homeostat=1.0, eprop=1.0),
     # hidden layer learns only the firing-rate regulariser (the "baseline"; set f_target in the compiler)
     "baseline": HiddenRuleConfig(noise=NoisePlacement.NONE, drift=0.0, gradient=0.0),
     # reservoir: no hidden learning at all (the weights stay at their initial values); only the readout learns

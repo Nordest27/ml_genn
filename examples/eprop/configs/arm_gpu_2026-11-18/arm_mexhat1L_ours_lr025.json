@@ -1,10 +1,11 @@
 {
+ "probe": null,
  "monitor": false,
  "monitor_every": 10000,
  "backend": null,
- "gamma_env": 0.74,
- "td_lambda_env": 0.74,
- "episodic_traces": true,
+ "gamma_env": 0.8,
+ "td_lambda_env": 0.95,
+ "episodic_traces": false,
  "entropy_bonus": 0.0,
  "headless": {
   "seed": 0,
@@ -36,7 +37,7 @@
   "input_sigma_cells": 1.857,
   "inhibition_scale": 7.963,
   "feedforward_inhibition": true,
-  "p_global": 0.0,
+  "p_global": 0.01,
   "inhibition_sigma_ratio": 1.891,
   "input_sigma_ref": "source"
  },
@@ -47,7 +48,7 @@
     "mean_scale": 2.067815588166857,
     "sd_scale": 0.4135631176333714
    },
-   "shape": 4,
+   "shape": 15,
    "conn_i": {
     "sigma_cells": 1.124,
     "mean_scale": 0.25,
@@ -63,30 +64,32 @@
   ]
  },
  "ei_layers": 1,
- "hid_e": 6,
- "hid_i": 4,
- "fan_in": 50,
+ "hid_e": 20,
+ "hid_i": 15,
+ "fan_in": 300,
  "arm": {
   "joint_speed": 0.02,
   "continuous": true,
-  "episode_per_target": true,
+  "episode_per_target": false,
   "curriculum": {},
   "target_steps": 300,
   "reward_mode": "progress",
-  "progress_fade": 0.5,
+  "progress_fade": 1.0,
   "kinematics": "arm",
   "view": "hand",
-  "target_time": {},
+  "target_time": {"slack": 6.0, "slack_hard": 4.0, "min_steps": 40},
   "seed": 0,
-  "record_every": 1000,
+  "record_every": 100,
   "record_dir": "outputs/arm_episodes"
  },
- "lr": 5.34e-06,
+ "lr": 1e-05,
  "c_reg": 0.0,
  "intrinsic_plasticity": {
-  "eta": 1.362e-06,
-  "psi_target": 0.1677
- },
+    "eta": 1e-05, 
+    "psi_target": 0.07, 
+    "decay": 0.999, 
+    "max_bias": 1.0
+},
  "hidden_rule": {
   "preset": "proposed",
   "drift": 1.0,
@@ -96,18 +99,18 @@
   "local": {
    "route": "GRADIENT_INSTANT",
    "dv": 0.0,
-   "vreg": 0.007651,
-   "rate": 0.002149,
-   "decorr": 0.001316,
-   "contrast": 0.1401,
+   "vreg": 0.01,
+   "rate": 0.01,
+   "decorr": 0.1,
+   "contrast": 1.0,
    "contrast_route": "GRADIENT_TRACE"
   },
-  "log_syn_sigma": 1.122
+  "log_syn_sigma": -5
  },
  "seed": 0,
  "max_timesteps": 30000000,
  "min_episodes": 0,
- "csv_prefix": "arm_mexhat1L_ours_lr025",
- "repetition": 0,
+ "csv_prefix": "arm_ours",
+ "repetition": 1,
  "trace_log": false
 }

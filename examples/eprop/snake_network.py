@@ -291,6 +291,9 @@ class NetworkSpec:
     head_tau_mem: float = 10.0
     direct_readout_p: float = 0.1    # without fields: last layer -> heads (fixed probability)
     explicit_feedback: bool = True   # random feedback connections from every hidden population to the heads
+    # (headless: the motor pools' membership feedback, which carries the surrogate's policy error to the motor
+    # field, is built whatever explicit_feedback says; False then only drops the hidden layers' random feedback)
+    motor_feedback_fixed: bool = False   # headless: keep the motor pools' membership feedback at 1 (not adapted)
     feedback_p: float = 1.0          # ... from the EI layers (from the fields: readout_p)
     node_sigma: float = 1e-2         # membrane-noise s.d. of every hidden neuron (used by node-noise rules only)
     integrate_during_refrac: bool = True  # False: hidden ALIF neurons discard their input while refractory
@@ -885,9 +888,12 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                     size = np.bincount(pools, minlength=spec.num_actions).astype(np.float64)
                     Connection(readout_src, head, Explicit(pre_ind=np.arange(n_field), post_ind=pools,
                                                            weight=1.0 / size[pools]), exc_inh_sign=None)
-                    if spec.explicit_feedback:
-                        Connection(fld, head, Explicit(pre_ind=np.arange(n_field), post_ind=pools,
-                                                       weight=np.ones(n_field)), feedback_name=name, exc_inh_sign=None)
+                    # the surrogate's policy error back to the motor field through the pool membership: always built
+                    # (the motor pools learn only through it), whatever explicit_feedback says
+                    fb = Connection(fld, head, Explicit(pre_ind=np.arange(n_field), post_ind=pools,
+                                                        weight=np.ones(n_field)), feedback_name=name, exc_inh_sign=None)
+                    if spec.motor_feedback_fixed:
+                        fb.frozen_feedback = True          # the compiler leaves it out of the optimiser
                     continue
                 Connection(readout_src, head, connectivity(ConnSpec(type="fixed", p=fs.readout_p), fs.shape, None),
                            exc_inh_sign=None)
@@ -1465,6 +1471,7 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
             spec = replace(spec, motor_rule=base)
         if hl.get("motor_optimiser") is not None:
             spec = replace(spec, motor_optimiser=dict(hl["motor_optimiser"]))
+        spec = replace(spec, motor_feedback_fixed=bool(hl.get("feedback_fixed", False)))
         spec = replace(spec, motor_pool_layout=hl.get("pools", "random"),
                        motor_pool_credit=bool(hl.get("pool_credit", False)),
                        motor_pool_bias=float(hl.get("pool_homeo", 0.0)) > 0 or float(hl.get("joints_balance", 0.0)) > 0)

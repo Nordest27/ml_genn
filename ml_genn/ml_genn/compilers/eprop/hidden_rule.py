@@ -19,6 +19,29 @@ from pygenn import VarAccess
 from .variants import (HiddenRuleConfig, NoisePlacement, Estimator, LocalRoute, DVMode)
 
 
+def _prune_unused_eligibility(syn, vars_, var_vals, others):
+    """Drops e-prop's eligibility lines (and variables) that nothing else in the generated code reads: eFiltered,
+    then e, then epsilonA (each may be read only by the next). `vars_` / `var_vals` are edited in place."""
+    import re
+    roles = {"eF": lambda l: l.startswith("eFiltered = "), "e": lambda l: l.startswith("const scalar e = "),
+             "epsA_upd": lambda l: l.startswith("epsilonA = "), "epsA_def": lambda l: l == "const scalar epsA = epsilonA;"}
+    def rest(exclude):
+        return [l for l in syn if not any(roles[r](l) for r in exclude)] + [o for o in others if o]
+    dropped = set()
+    if not any("eFiltered" in l for l in rest({"eF"})):
+        dropped.add("eF")
+    if not any(re.search(r"\be\b", l) for l in rest(dropped | {"e"})):
+        dropped.add("e")
+    if not any(re.search(r"\b(epsA|epsilonA)\b", l) for l in rest(dropped | {"epsA_upd", "epsA_def"})):
+        dropped |= {"epsA_upd", "epsA_def"}
+    syn = [l for l in syn if not any(roles[r](l) for r in dropped)]
+    for name, role in (("eFiltered", "eF"), ("epsilonA", "epsA_upd")):
+        if role in dropped:
+            vars_[:] = [v for v in vars_ if v[0] != name]
+            var_vals.pop(name, None)
+    return syn
+
+
 def _f(x: float) -> str:
     """Float literal for generated code (12 significant digits, always with a decimal point)."""
     t = f"{float(x):.12g}"
@@ -167,6 +190,12 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     use_efiltered = cfg.fire_rate_gradient or use_eprop or use_backprop
     fn = cfg.factor_norm
     fn_td, fn_post, fn_pre = (fn is not None and fn.td), (fn is not None and fn.post), (fn is not None and fn.pre)
+    
+    # presynaptic factor of each part of the score: with or without e-prop's adaptation term
+    adapt = "(ZFilter - Beta_post * epsA)"
+    pre_P = adapt if cfg.score_adaptation in (True, "drift") else "ZFilter"
+    pre_G = adapt if cfg.score_adaptation in (True, "gradient") else "ZFilter"
+    pre = pre_G
 
     # --- normalised noise trace and the two scores -------------------------------------------------
     kappa = "(1.0 - Alpha * Alpha) * " if cfg.kappa else ""
@@ -175,14 +204,10 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     elif weight_noise:
         norm_xi = f"{kappa}NoiseTrace / (SynSig * SynSig + 1e-6)"
     elif node_noise:
-        norm_xi = f"{kappa}PertEpsTrace_post / (Sigma_post * Sigma_post + 1e-6)"
+        norm_xi = f"{pre} * {kappa}PertEpsTrace_post / (Sigma_post * Sigma_post + 1e-6)"
     else:
         norm_xi = None
-    # presynaptic factor of each part of the score: with or without e-prop's adaptation term
-    adapt = "(ZFilter - Beta_post * epsA)"
-    pre_P = adapt if cfg.score_adaptation in (True, "drift") else "ZFilter"
-    pre_G = adapt if cfg.score_adaptation in (True, "gradient") else "ZFilter"
-    pre = pre_G
+
     # centres of the drift gate and weight of the gradient score: the running mean psibar or the shadow's psi
     c_drift = "PsiS" if cfg.drift_centre == "shadow" else "PsiBar"
     c_grad = "PsiS" if cfg.gradient_gate == "shadow" else "PsiBar"
@@ -214,10 +239,15 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if use_efiltered:
         vars_.append(("eFiltered", "scalar")); var_vals["eFiltered"] = 0.0
     if weight_noise:
-        vars_ += [("LogSynSig", "scalar"), ("SynSig", "scalar")]
-        # soma noise: SynSig is the bookkeeping amplitude, equal to the soma's (exact Stein scaling of the score)
-        var_vals.update({"LogSynSig": cfg.log_syn_sigma + (float(np.log(cfg.soma_noise_gain))
-                                                           if cfg.noise_site == "soma" else 0.0), "SynSig": 0.0})
+        log_sig = cfg.log_syn_sigma + (float(np.log(cfg.soma_noise_gain)) if cfg.noise_site == "soma" else 0.0)
+        if cfg.const_syn_sigma:   # a (dynamic, so never constant-folded) parameter: no per-synapse storage, no
+            # per-step rewrite; SynSig is recomputed locally by the same expression, so the values are bit-identical
+            params.append(("LogSynSig", "scalar"))
+            param_vals["LogSynSig"] = log_sig
+        else:
+            vars_ += [("LogSynSig", "scalar"), ("SynSig", "scalar")]
+            # soma noise: SynSig is the bookkeeping amplitude, equal to the soma's (exact Stein scaling of the score)
+            var_vals.update({"LogSynSig": log_sig, "SynSig": 0.0})
         if not exact:
             vars_.append(("NoiseTrace", "scalar")); var_vals["NoiseTrace"] = 0.0
         if proxy:
@@ -442,6 +472,8 @@ else {
         post_dyn.append("PrevV = V_post;")
 
     # presynaptic spike: noise delivery
+    set_sig = ("const scalar SynSig = exp(LogSynSig - 5.0);\n" if cfg.const_syn_sigma
+               else "SynSig = exp(LogSynSig - 5.0);\n")
     accumulate = "FreshEps += eps;" if exact else "NoiseTrace += eps;"
     if cfg.noise is NoisePlacement.WEIGHT_SHARED:
         eps_expr = ("SynSig * SynSig * Noise1 / (NoiseAmp_post + 1e-12)" if cfg.noise_site == "soma"
@@ -453,12 +485,12 @@ else {
             eps_t = "const scalar epsT = " + eps_expr.replace("Noise1", "PoolNoise_post") + ";\n"
         else:
             eps_t = ""
-        pre_spike_syn = (f"SynSig = exp(LogSynSig - 5.0);\nconst scalar eps = {eps_expr};\n" + eps_t
+        pre_spike_syn = (f"{set_sig}const scalar eps = {eps_expr};\n" + eps_t
                          + ("addToPost(g + eps);\n" if cfg.inject_noise and cfg.noise_site == "synapse"
                             else "addToPost(g);\n")       # soma: the neuron injects it; the trace still records it
                          + ("ProxyFlag1 = 1.0;" if proxy else accumulate))
     elif cfg.noise is NoisePlacement.WEIGHT_INDEPENDENT:
-        pre_spike_syn = (_HASH_NOISE + "SynSig = exp(LogSynSig - 5.0);\nconst scalar eps = SynSig * synNoise;\n"
+        pre_spike_syn = (_HASH_NOISE + set_sig + "const scalar eps = SynSig * synNoise;\n"
                          f"addToPost(g + eps);\n{accumulate}")
     else:
         pre_spike_syn = "addToPost(g);"
@@ -466,7 +498,7 @@ else {
     # synapse dynamics
     syn = ["const scalar reward = TdE_post + PRew_post;", "const scalar epsA = epsilonA;"]
     if weight_noise:
-        syn.append("SynSig = exp(LogSynSig - 5.0);")
+        syn.append(set_sig.strip())
     if proxy:   # the synapses that transmitted add the neuron's noise estimate once it is in the voltage
         last = "ProxyFlag2" if cfg.noise_proxy_delay == 2 else "ProxyFlag1"
         # minus the synapse's own transmitted weight, which arrives in the voltage with the noise
@@ -609,7 +641,7 @@ else {
     syn.append("epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;")
     if use_efiltered:
         syn.append("eFiltered = (eFiltered * Kappa) + e;")
-    if cfg.fire_rate_gradient:
+    if cfg.fire_rate_gradient and c_reg != 0:   # (a zero coefficient would still read FAvg every step)
         syn.append("DeltaG += " + ("FnPost * FnPre * " if fn is not None else "") + "CReg * (FAvg - FTarget) * eFiltered;")
     if cfg.vreg_gradient != 0:
         # d/dW of 1/2 [max(0, V - th)^2 + max(0, -V - th)^2], th = Vthresh + Beta A, with dV/dW = ZFilter and
@@ -681,7 +713,8 @@ else {
             syn.append("RLTrace = Lambda * RLTrace + eFiltered * PG_post;")
             syn.append("RLValueTrace = Lambda * RLValueTrace + eFiltered * VE_post;")
         else:
-            syn.append(f"RLTrace = Lambda * RLTrace + eFiltered * (PG_post - {_f(cfg.eprop_value)} * VE_post);")
+            syn.append("RLTrace = Lambda * RLTrace + eFiltered * PG_post;" if cfg.eprop_value == 0 else
+                       f"RLTrace = Lambda * RLTrace + eFiltered * (PG_post - {_f(cfg.eprop_value)} * VE_post);")
     if use_backprop:
         syn.append("RLBackTrace = Lambda * RLBackTrace + eFiltered * Back_post;")
     if parts:   # the drift and gradient parts of the score, each scaled by its weight in the rule
@@ -699,6 +732,9 @@ else {
     if fn_pre:
         pre_vars.append(("ZSq", "scalar")); pre_var_vals["ZSq"] = 0.0
         pre_dyn += f"\nZSq = {_f(fn.decay)} * ZSq + {_f(1 - fn.decay)} * ZFilter * ZFilter;"
+    if cfg.prune_unused_traces:
+        syn = _prune_unused_eligibility(syn, vars_, var_vals,
+                                        others=[pre_dyn, "\n".join(post_dyn), "\n".join(post_spike), pre_spike_syn])
     model = {
         "params": params,
         "vars": vars_,
@@ -741,5 +777,6 @@ else {
             post_refs.update({"Vthresh_post": "Thr", "Alpha_post": "AlphaEff", "Rho_post": "RhoJ"})
         model["post_neuron_var_refs"] = [(k, "scalar") for k in post_refs]
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,
+                dynamic_params=["LogSynSig"] if (weight_noise and cfg.const_syn_sigma) else [],
                 pre_var_vals=pre_var_vals, post_var_vals=post_var_vals,
                 pre_neuron_var_refs=pre_refs, post_neuron_var_refs=post_refs)

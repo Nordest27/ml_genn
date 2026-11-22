@@ -112,6 +112,10 @@ import csv
 #     random flexor / extensor imbalance cannot hold the command saturated (the continuous counterpart of pool_homeo)
 #     "motor_log_syn_sigma": x - the policy field (motor pools) gets its own rule with weight noise exp(x - 5) (the
 #     default is x = 0, i.e. 0.0067): more of the variability that picks the action is noise the rule can credit
+#     "feedback_fixed": false - keep the motor pools' membership feedback (the surrogate's policy error back to the
+#     motor field) at 1 instead of adapting it with the feedback rule (optimise_feedback). That feedback is built
+#     whatever explicit_feedback says, so explicit_feedback false (no random feedback from the hidden layers, which
+#     the perturbation rules do not read and which cost GPU memory in deep networks) keeps the motor pools learning;
 #     "pools": "random" | "contiguous" - the motor pools: a random partition of the motor sheet, or contiguous regions
 #     (quadrants for 4 actions, else stripes); "pool_credit": true - the motor rule's eligibility records its pool's mean
 #     noise sample (relay synapses within each pool; every member credits the pool's perturbation, ~pool-size less
@@ -217,8 +221,34 @@ SNAKE_EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None
                         "policy_head": None, "code": None, "boolean_head": None, "cnn_head": None,
                         "headless": None, "selection": None, "diagnose_parts_every": None,
                         "move_log": None, "field_ei": None, "reach": None, "arm": None,
-                        "arm_readout": None}
+                        "arm_readout": None,
+                        "bench_batch": None,   # B: benchmark only: B independent copies of the network in one GeNN
+                        # model (batch, per-copy weights), stepped with random frames; prints steps/s and exits
+                        "visualize": True,   # False: no live plot / replay processes and no per-move frame
+                        # rendering, like run_headless.py (which never starts the viewers)
+                        "device_stats": True,   # the value head records E / V / PrevVal of every step on the GPU
+                        # (ring buffer) and the host reads them once per move: no per-step synchronisation for the
+                        # logged statistics (same values, same order; needs the modular compiler and batch 1)
+                        "move_steps": 30,   # integration steps per move: a spike needs >= 1 step per layer to
+                        # cross the stack, so deep stacks without skips need a longer window (e.g. >= 2-3 x layers)
+                        "exact_speedups": True,   # same arithmetic, less memory traffic per synapse and step:
+                        # AdaBelief's bias-correction step from the model time (no per-synapse Step) and no
+                        # per-synapse Surprise diagnostic; the hidden rule's SynSig as a constant parameter
+                        # (const_syn_sigma). False restores the per-synapse variables (e.g. for scripts that read
+                        # vars["SynSig"] or the optimiser's Step / Surprise)
+                        "genn_preferences": None,   # extra GeNN backend preferences, e.g.
+                        # {"constant_cache_overhead": 49152}: GeNN keeps its group structs in the 64 KB constant
+                        # cache only up to (64 KB - overhead), the rest in global memory. nvlink sums the constant
+                        # data of all generated modules into one 64 KB bank, so deep networks (many groups) fail
+                        # with "File uses too much global constant data" unless the overhead is raised
+                        "memory_report": None}   # True: print the estimated device memory per group and the
+                                                 # loop's steps/s; "profile": also GeNN's kernel timers (which
+                                                 # synchronise every step, so steps/s is then lower); after
+                                                 # compile; "exit": print it and stop before building
 HP = snake_hparams.load({**SNAKE_EXTRA_DEFAULTS, **snake_hparams.DEFAULTS})
+
+import json
+print(json.dumps(HP, indent=2))
 
 def compute_returns(rewards, gamma):
     """
@@ -432,7 +462,11 @@ class SnakeEnv:
         if apple_found is not None:
             self.apples.remove(apple_found)
             self.spawn_apples()
-            reward += 100.0
+            if len(self.snake) > 0:
+                reward += 100.0
+            else:
+                reward += 50.0
+
             if len(self.apples) == 0:
                 self.done = True
                 # reward += 500.0
@@ -645,7 +679,7 @@ CONNECTIVITY_TYPE = "toroidal"
 WINDOW_EPISODES = 100
 BOARD_SIZE = HP["board_size"]
 
-VISIBLE_RANGE = 5
+VISIBLE_RANGE = HP["visible_range"] 
 SCALE = 4
 
 # Camera mode:
@@ -656,7 +690,8 @@ SCALE = 4
 #            previous behavior (the viewport may extend beyond the board).
 BOUNDED_CAMERA = False
 
-WAIT_INC = 30
+WAIT_INC = int(HP["move_steps"])
+DEVICE_STATS_SLOTS = 4 * int(HP["move_steps"]) + 64   # > the most steps between two reads of the step record   # integration steps per move (decision window); discounts are per move
 
 # Same PoissonInput rate scaling as the Pong reference script. With the
 # default 1 ms timestep, an input value of 1.0 becomes a Poisson rate of
@@ -796,7 +831,10 @@ TRAIN = True
 CHECKPOINT_BOARD_SIZE = None # "7"
 if CHECKPOINT_BOARD_SIZE is not None:
     CONNECTIVITY_TYPE = "fixed"
-KERNEL_PROFILING = False
+# the live viewers run only when snake.py is the main script and "visualize" is on (run_headless.py imports snake:
+# no viewers, so no frame rendering either)
+VISUALIZE = bool(HP["visualize"]) and __name__ == "__main__"
+KERNEL_PROFILING = HP["memory_report"] == "profile"   # GeNN kernel timers (they synchronise every step)
 
 
 reward_decay = HP["reward_decay_env"] ** (1/WAIT_INC)
@@ -859,19 +897,41 @@ def build_compiled_network(connectivity_type="fixed"):
                                                           if k in HP["activity_rewiring"]}}
         else:
             rule_kwargs_rewiring = {}
+        if HP["exact_speedups"] and not HP["drift_check"]:  # (drift_check reads the per-synapse SynSig / epsilonA)
+            hidden_rule = hidden_rule if isinstance(hidden_rule, dict) else {"preset": hidden_rule}
+            extra = {"const_syn_sigma": True}
+            if not HP["monitor_score_factors"]:            # (the score-factor monitor reads epsilonA)
+                extra["prune_unused_traces"] = True
+            hidden_rule = {**extra, **hidden_rule}          # explicit settings in the config win
         compiler_cls, rule_kwargs = ModularEPropCompiler, {"hidden_rule": hidden_rule, **rule_kwargs_rewiring,
                                                            "optimise_feedback": HP["optimise_feedback"],
                                                            "train_readout": HP["train_readout"],
                                                            # the score-factor monitor reads each group's ZFilter
                                                            "fuse_weight_updates": not (HP["monitor_score_factors"]
                                                                                        or HP["drift_check"]),
-                                                           "population_rules": built.population_rules}
+                                                           "population_rules": built.population_rules,
+                                                           # the optimiser inside the hidden synapse dynamics (same
+                                                           # rule; needs one model step + one optimiser step per
+                                                           # timestep, which this loop does; Dale prunes the weights
+                                                           # between steps, drift_check inspects DeltaG)
+                                                           # 16-bit sparse indices (every population < 65536)
+                                                           "narrow_sparse_ind": bool(HP["exact_speedups"]),
+                                                           "step_record": DEVICE_STATS_SLOTS if HP["device_stats"]
+                                                           else 0,
+                                                           # spike delivery: 8 threads per spiking row
+                                                           "spike_threads": 8 if HP["exact_speedups"] else 0,
+                                                           "fuse_optimiser": bool(HP["exact_speedups"]
+                                                                                  and not HP["drift_check"])}
         if HP["value_afterglow"] is not None:
             rule_kwargs["value_afterglow"] = HP["value_afterglow"]
         if HP["value_transform"] is not None:
             rule_kwargs["value_transform"] = HP["value_transform"]
         if HP["reward_centring"] is not None:
             rule_kwargs["value_centring"] = HP["reward_centring"]
+        if HP["dale"] is None and HP["exact_speedups"]:
+            # no Dale rewiring is ever run (the loop calls DalePrune / DaleRewire only with "dale"): build none, so
+            # every hidden connection can fuse its optimiser (and fewer groups use the constant cache)
+            rule_kwargs["dale_connections"] = []
         if HP["dale"] is not None:
             rule_kwargs["dale_local_rewiring"] = bool(HP["dale"].get("local", True))
             which = HP["dale"].get("connections", "all")         # which connections keep their sign
@@ -908,7 +968,9 @@ def build_compiled_network(connectivity_type="fixed"):
         if kind == "sgd":                            # SGD with momentum (for factor-normalised rules)
             return SGD(lr, beta1=betas[0] if betas is not None else 0.99, l2_init_strength=l2)
         b1, b2 = betas if betas is not None else (0.99, 0.99999)
-        return AdaBelief(lr, beta1=b1, beta2=b2, l2_init_strength=1e-5 if HP["l2_init"] is None else l2)
+        return AdaBelief(lr, beta1=b1, beta2=b2, l2_init_strength=1e-5 if HP["l2_init"] is None else l2,
+                         # exact: the training loop runs the optimiser once per timestep from the start
+                         step_from_time=bool(HP["exact_speedups"]), diagnostics=not HP["exact_speedups"])
 
     optimiser = make_optimiser(HP["optimiser"], HP["lr"], HP["optimiser_betas"])
     if HP["readout_optimiser"] is not None:
@@ -980,6 +1042,14 @@ def build_compiled_network(connectivity_type="fixed"):
         rule_kwargs.update(count_spikes=True)
     if HP["move_log"] is not None and HP["move_log"].get("activity"):
         rule_kwargs.update(count_spikes=True)
+    if HP["probe"] and HP["probe"].get("counts"):
+        # the probe zeroes every hidden counter at each sample: no other reader of SpkCount may run alongside
+        if HEADLESS_COUNTS or (HP["move_log"] is not None and HP["move_log"].get("activity")):
+            raise ValueError("probe counts: not together with headless count decoders or move_log activity "
+                             "(they read and zero the same SpkCount counters)")
+        if HP["hidden_rule"] is None:
+            raise ValueError("probe counts need the modular compiler (set hidden_rule)")
+        rule_kwargs.update(count_spikes=True)
     if HP["readout_lambda_env"] is not None:
         if HP["hidden_rule"] is None:
             raise ValueError("readout_lambda_env needs the modular compiler (set hidden_rule)")
@@ -1019,8 +1089,10 @@ def build_compiled_network(connectivity_type="fixed"):
         c_reg=HP["c_reg"],
         # c_reg=1.0,
         # f_target=120,
-        batch_size=1,
+        batch_size=int(HP["bench_batch"] or 1),
+        independent_batch=bool(HP["bench_batch"]),
         kernel_profiling=KERNEL_PROFILING,
+        **(HP["genn_preferences"] or {}),
         feedback_type=HP["feedback_type"],
         reward_decay=reward_decay,
         gamma=gamma,
@@ -1043,6 +1115,19 @@ def build_compiled_network(connectivity_type="fixed"):
         network.load((CHECKPOINT_BOARD_SIZE,), serialiser)
 
     compiled_net = compiler.compile(network)
+    if HP["memory_report"]:
+        import genn_memory
+        genn_memory.report(compiled_net.genn_model)
+        if HP["memory_report"] == "debug":
+            gm = compiled_net.genn_model
+            print("[memdbg] model attrs", [a for a in dir(gm) if not a.startswith("__")])
+            name, sg = max(gm.synapse_populations.items(), key=lambda kv: kv[1].max_connections)
+            print("[memdbg] sg", name, type(sg), [a for a in dir(sg) if not a.startswith("__")])
+            print("[memdbg] vars", list(getattr(sg, "vars", {}).keys()), "pre", list(getattr(sg, "pre_vars", {}).keys()),
+                  "post", list(getattr(sg, "post_vars", {}).keys()))
+            raise SystemExit(0)
+        if HP["memory_report"] == "exit":
+            raise SystemExit(0)
 
     # return compiled_net, network, input_pop, hidden_layers, policy, value
     return (compiled_net, network, input_pop, {i: l for i, l in enumerate(built.layers[0] if built.layers else ())},
@@ -1054,11 +1139,37 @@ compiled_net, network, input_pop, hidden_layers, policy, value, built = \
 SPLIT_LEARN = any("DeltaGG" in sg.vars for sg in compiled_net.connection_populations.values())
 
 
+_HAS_GRADIENT_LEARN = any(cu.update_group_name == "GradientLearn"
+                          for cu in compiled_net.genn_model.custom_updates.values())
+
+
 def gradient_learn():
-    compiled_net.genn_model.custom_update("GradientLearn")
+    if _HAS_GRADIENT_LEARN:          # (with fuse_optimiser, the hidden weights are updated in the synapse dynamics)
+        compiled_net.genn_model.custom_update("GradientLearn")
     if SPLIT_LEARN:
         compiled_net.genn_model.custom_update("GradientLearnG")
 
+
+if HP["bench_batch"]:
+    _B = int(HP["bench_batch"])
+    _rng = np.random.default_rng(0)
+    with compiled_net:
+        _n = int(HP["max_timesteps"])
+        _sp = next(iter(compiled_net.genn_model.synapse_populations.values()))
+        for _k in range(_n):
+            if _k % WAIT_INC == 0:       # a new random frame per copy every move (~10% of pixels on)
+                _frames = (_rng.random((_B,) + tuple(INPUT_SHAPE)) < 0.1).astype(np.float32)
+                compiled_net.set_input({input_pop: _frames * INPUT_RATE_SCALE})
+            if _k == WAIT_INC:            # (the first move is left out of the timing)
+                _sp.vars["g"].pull_from_device()
+                _t0 = time.perf_counter()
+            compiled_net.step_time()
+            gradient_learn()
+        _sp.vars["g"].pull_from_device()           # synchronise before stopping the clock
+        _dt = time.perf_counter() - _t0
+        print(f"[bench] batch {_B}: {(_n - WAIT_INC) / _dt:.0f} steps/s per copy, "
+              f"{_B * (_n - WAIT_INC) / _dt:.0f} copy-steps/s in total", flush=True)
+    raise SystemExit(0)
 
 RELAY_POP = built.reward_relay
 
@@ -1305,14 +1416,16 @@ class MoveLog:
                                         **{k: np.stack(v).astype(np.float16) for k, v in self.probe["x"].items()})
                 self.probe = None
 
-    def td(self, e):
+    def td(self, e, prev_val=None):
         """Every step: adds the step's TD error to the pending decision's td_after, and the critic's value to the
         running mean V over the move that is being shown (value_mean of the next decision)."""
         if self.pending is not None:
             self.pending[-3] += float(e)
-        vgp = compiled_net.neuron_populations[value]
-        vgp.vars["PrevVal"].pull_from_device()
-        self.v_sum += float(np.asarray(vgp.vars["PrevVal"].view).ravel()[0]); self.v_n += 1
+        if prev_val is None:
+            vgp = compiled_net.neuron_populations[value]
+            vgp.vars["PrevVal"].pull_from_device()
+            prev_val = float(np.asarray(vgp.vars["PrevVal"].view).ravel()[0])
+        self.v_sum += float(prev_val); self.v_n += 1
 
     def end_episode(self):
         """After the drain: the last row is complete; the drain's increments are not a move of their own."""
@@ -2234,7 +2347,7 @@ def train_snake_agent_with_ipc(episodes=10000,
         probe = None
         if HP["probe"]:
             probe = snake_switch.ProbeRecorder(compiled_net, built.hidden, [built.labels[p] for p in built.hidden],
-                                               **HP["probe"])
+                                               num_actions=NUM_OUTPUT, **HP["probe"])
         best_reward = -np.inf
         shown_task = 0                     # snake_switch: task whose best run the viewers show
         best_run = []
@@ -2264,6 +2377,37 @@ def train_snake_agent_with_ipc(episodes=10000,
         # running mean of |TD error| (bias-corrected), for "entropy_scale": "abs_td"
         abs_td_decay = HP["entropy_td_decay_env"] ** (1 / WAIT_INC)
         abs_td_sum, abs_td_weight = 0.0, 0.0
+        # device_stats: per-step values recorded on the GPU (value head ring buffer), read once per move. The
+        # per-step bookkeeping is queued and replayed in the original order and with the original numeric types
+        _dev, _dev_q, _dev_v0 = None, [], None
+        if HP["device_stats"] and "StepRec" in compiled_net.neuron_populations[value].extra_global_params:
+            _dev = compiled_net.neuron_populations[value].extra_global_params["StepRec"]
+            _dev_v0 = (compiled_net.genn_model.timestep, compiled_net.get_readout(value)[0].mean())
+
+        def dev_flush():
+            nonlocal td_error_sum_abs, td_error_sum, abs_td_sum, abs_td_weight
+            if not _dev_q:
+                return
+            _dev.pull_from_device()
+            rec = np.asarray(_dev.view).reshape(DEVICE_STATS_SLOTS, -1, 3)
+            for entry in _dev_q:
+                kind, s_, extra = entry
+                if kind == "top":                 # V before step s_ = V recorded after step s_ - 1
+                    v = _dev_v0[1] if s_ - 1 < _dev_v0[0] else rec[(s_ - 1) % DEVICE_STATS_SLOTS, :, 1].mean()
+                    current_values.append(v)
+                    trace_logger.log(s_, v, extra)
+                    continue
+                e = rec[s_ % DEVICE_STATS_SLOTS, 0, 0]
+                pv = float(rec[s_ % DEVICE_STATS_SLOTS, 0, 2])
+                if extra:                         # a step of the episode (not of the drain)
+                    td_error_sum_abs += abs(e)
+                    td_error_sum += float(e)
+                if MOVE_LOG is not None:
+                    MOVE_LOG.td(e, pv)
+                if extra:
+                    abs_td_sum = abs_td_decay * abs_td_sum + abs(e)
+                    abs_td_weight = abs_td_decay * abs_td_weight + 1.0
+            _dev_q.clear()
         policy_monitor = snake_switch.PolicyMonitor(f"outputs/{CSV_PREFIX}({REPETITION})_policy.csv")
         ent_r = 0.0                        # entropy reward of the current decision (maximum-entropy RL)
         v_avg = 0
@@ -2271,6 +2415,7 @@ def train_snake_agent_with_ipc(episodes=10000,
         freq_avg = 0
         gamma_disc_reward = 0
         ep = 0
+        _loop_t0, _loop_ts0 = time.perf_counter(), compiled_net.genn_model.timestep
         # while compiled_net.genn_model.timestep < 30e6: 
         while ((ep < HP["min_episodes"] or compiled_net.genn_model.timestep < HP["max_timesteps"])
                and not getattr(env, "exhausted", False)):
@@ -2362,16 +2507,20 @@ def train_snake_agent_with_ipc(episodes=10000,
             while not done:
                 gamma_disc_reward *= gamma
                 action_label = 0
-                current_values.append(compiled_net.get_readout(value)[0].mean())
+                if _dev is not None:
+                    _dev_q.append(("top", compiled_net.genn_model.timestep, reward_trace))
+                else:
+                    current_values.append(compiled_net.get_readout(value)[0].mean())
+                    trace_logger.log(
+                        compiled_net.genn_model.timestep,
+                        current_values[-1],
+                        reward_trace,
+                    )
                 current_reward_traces.append(reward_trace)
 
-                trace_logger.log(
-                    compiled_net.genn_model.timestep,
-                    current_values[-1],
-                    reward_trace,
-                )
-
                 boundary = env.wait_count == 0          # a decision (Snake, selection) / the per-move bookkeeping (arm)
+                if _dev is not None and (boundary or ARM_STEP):
+                    dev_flush()                         # the decision reads the |TD| average and the move log
                 if boundary or ARM_STEP:
                     # compiled_net.neuron_populations[hidden_layers["E"]].vars["ISynSigmaEps"].pull_from_device()
                     # print(sum(compiled_net.neuron_populations[hidden_layers["E"]].vars["ISynSigmaEps"].view), sum(np.exp(compiled_net.neuron_populations[hidden_layers["E"]].vars["ISynSigmaEps"].view)) )
@@ -2445,6 +2594,8 @@ def train_snake_agent_with_ipc(episodes=10000,
                             cnn_state["prev"][2] = action_label
                         if MOVE_LOG is not None and boundary:
                             MOVE_LOG.decide(env, ep, action_label, logits)
+                        if probe is not None and boundary:
+                            probe.decision(logits, action_label, ep)
                         
                         # log_p = np.log(probs + 1e-8)
                         # entropy = -np.sum(probs * log_p)
@@ -2515,13 +2666,14 @@ def train_snake_agent_with_ipc(episodes=10000,
                 # else:
                 #     current_run.append(frame_img.copy())
                 if env.wait_count == env.wait_inc:
-                    frame_img = env.img(scale=25) 
-                    # frame_img = (obs*255).astype(int)
-                    if compress_frames:
-                        encoded = encode_frame(frame_img, compress=True, quality=compress_quality)
-                        current_run.append(encoded)
-                    else:
-                        current_run.append(frame_img.copy())
+                    if VISUALIZE:                       # frames only feed the best-run viewer
+                        frame_img = env.img(scale=25) 
+                        # frame_img = (obs*255).astype(int)
+                        if compress_frames:
+                            encoded = encode_frame(frame_img, compress=True, quality=compress_quality)
+                            current_run.append(encoded)
+                        else:
+                            current_run.append(frame_img.copy())
                     compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
                     feed_cue(env)
                     feed_code(obs, env)
@@ -2668,15 +2820,20 @@ def train_snake_agent_with_ipc(episodes=10000,
                     print("--------------Hid E TdE----------------")
                 """
                  
-                compiled_net.neuron_populations[value].vars["E"].pull_from_device() 
-                td_error_sum_abs += abs(compiled_net.neuron_populations[value].vars["E"].view[0])
-                td_error_sum += float(compiled_net.neuron_populations[value].vars["E"].view[0])
-                if MOVE_LOG is not None:
-                    MOVE_LOG.td(compiled_net.neuron_populations[value].vars["E"].view[0])
-                abs_td_sum = abs_td_decay * abs_td_sum + abs(compiled_net.neuron_populations[value].vars["E"].view[0])
-                abs_td_weight = abs_td_decay * abs_td_weight + 1.0
+                if _dev is not None:
+                    _dev_q.append(("after", compiled_net.genn_model.timestep - 1, True))
+                else:
+                    compiled_net.neuron_populations[value].vars["E"].pull_from_device() 
+                    td_error_sum_abs += abs(compiled_net.neuron_populations[value].vars["E"].view[0])
+                    td_error_sum += float(compiled_net.neuron_populations[value].vars["E"].view[0])
+                    if MOVE_LOG is not None:
+                        MOVE_LOG.td(compiled_net.neuron_populations[value].vars["E"].view[0])
+                    abs_td_sum = abs_td_decay * abs_td_sum + abs(compiled_net.neuron_populations[value].vars["E"].view[0])
+                    abs_td_weight = abs_td_decay * abs_td_weight + 1.0
                 ep_frames += 1
 
+            if _dev is not None:
+                dev_flush()
             compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
 
             feed_cue(env)
@@ -2708,14 +2865,16 @@ def train_snake_agent_with_ipc(episodes=10000,
                         probs = np.exp((logits-logits.max())) / (np.exp((logits-logits.max())).sum() + 1e-8)
                     current_probs.append(env.env_probs(probs) if isinstance(env, snake_switch.SwitchingEnv)
                                          else probs)
-                current_values.append(compiled_net.get_readout(value)[0].mean())
+                if _dev is not None:
+                    _dev_q.append(("top", compiled_net.genn_model.timestep, reward_trace))
+                else:
+                    current_values.append(compiled_net.get_readout(value)[0].mean())
+                    trace_logger.log(
+                        compiled_net.genn_model.timestep,
+                        current_values[-1],
+                        reward_trace,
+                    )
                 current_reward_traces.append(reward_trace)      
-
-                trace_logger.log(
-                    compiled_net.genn_model.timestep,
-                    current_values[-1],
-                    reward_trace,
-                )
 
                 reward_trace = reward_trace * reward_decay
                 relay_reward_context()
@@ -2724,7 +2883,9 @@ def train_snake_agent_with_ipc(episodes=10000,
                     cnn_accumulate()
                 if episodic_debug is not None:
                     episodic_debug.log(ep, "drain")
-                if MOVE_LOG is not None:
+                if _dev is not None:
+                    _dev_q.append(("after", compiled_net.genn_model.timestep - 1, False))
+                elif MOVE_LOG is not None:
                     compiled_net.neuron_populations[value].vars["E"].pull_from_device()
                     MOVE_LOG.td(compiled_net.neuron_populations[value].vars["E"].view[0])
                 
@@ -2732,6 +2893,8 @@ def train_snake_agent_with_ipc(episodes=10000,
                 for o, custom_updates in compiled_net.optimisers:
                     for c in custom_updates:
                         o.set_step(c, opt_updt := opt_updt+1)
+            if _dev is not None:
+                dev_flush()
             if CNN is not None:
                 cnn_terminal()                     # the final move's advantage includes the drain (terminal value 0)
             if MOVE_LOG is not None:
@@ -2887,6 +3050,24 @@ def train_snake_agent_with_ipc(episodes=10000,
 
             # optional checkpoint / early stop etc.
 
+        if HP["memory_report"]:
+            _dt = time.perf_counter() - _loop_t0
+            _n = compiled_net.genn_model.timestep - _loop_ts0
+            print(f"[memory] training loop: {_n} timesteps in {_dt:.1f} s = {_n / max(_dt, 1e-9):.0f} steps/s")
+            gm = compiled_net.genn_model
+            _k = {} if not KERNEL_PROFILING else {"neuron": gm.neuron_update_time, "presynaptic": gm.presynaptic_update_time,
+                  "postsynaptic": gm.postsynaptic_update_time, "synapse_dynamics": gm.synapse_dynamics_time}
+            for _g in (sorted({cu.update_group_name for cu in gm.custom_updates.values()}) if KERNEL_PROFILING
+                       else []):
+                try:
+                    _k[f"custom:{_g}"] = gm.get_custom_update_time(_g)
+                except Exception:
+                    pass
+            _gpu = sum(_k.values())
+            print(f"[memory] GPU kernel time {_gpu:.1f} s of {_dt:.1f} s wall ({100 * _gpu / max(_dt, 1e-9):.0f}%):")
+            for _name, _v in sorted(_k.items(), key=lambda kv: -kv[1]):
+                if _v > 0.01 * max(_gpu, 1e-9):
+                    print(f"[memory]   {_name:28s} {_v:8.2f} s")
         if probe is not None:
             probe.dump(f"outputs/{CSV_PREFIX}({REPETITION})_probe.npz")
 
@@ -2902,7 +3083,13 @@ def train_snake_agent_with_ipc(episodes=10000,
             except:
                 pass
 
-if __name__ == "__main__":
+if __name__ == "__main__" and not HP["visualize"]:
+    try:
+        train_snake_agent_with_ipc(episodes=int(20000), metrics_q=None, best_run_q=None, random_run_q=None,
+                                   sigma_q=None, compress_frames=True, compress_quality=80)
+    finally:
+        trace_logger.close()
+elif __name__ == "__main__":
     manager, metrics_q, best_run_q, random_run_q, sigma_q, stop_event, p_plots, p_runs, p_sigma = start_visualizers()
 
     try:

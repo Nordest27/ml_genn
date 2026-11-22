@@ -589,14 +589,33 @@ class ProbeRecorder:
     extra variables (`extra`: tail relative to the head, snake length, previous heading, episode index), so an
     analysis can pair the state at sample t with the frame and variables of sample t-1 of the same episode
     (layer_probe_tests.py). adapt=True also stores every neuron's adaptation variable A (float16; large for big
-    networks), the slow state that carries memory across frames."""
+    networks), the slow state that carries memory across frames.
+    counts=True (needs the compiler's count_spikes, so every hidden ALIF neuron counts its spikes in SpkCount) also
+    stores, per sample, every probed neuron's spike count since the previous sample (uint8, saturating; the counters
+    are zeroed at each sample, so the counts cover one move: the decision window of the frame before, shifted by the
+    one step between the decision and the sample) and the last decision: the pool activity the action was taken on
+    (`pools`, float32, one value per action) and the action (`action`, int8; -1 before the first decision of an
+    episode). The action is a deterministic function of `pools`, so they are the ceiling for decoding the action."""
     DIRS = {"left": (0, -1), "up": (-1, 0), "right": (0, 1), "down": (1, 0)}
     EXTRA = ["tail_dy", "tail_dx", "length", "prev_heading", "episode"]
 
-    def __init__(self, compiled_net, populations, labels, moves=5000, inputs=True, adapt=False):
+    def __init__(self, compiled_net, populations, labels, moves=5000, inputs=True, adapt=False, counts=False,
+                 num_actions=4):
         from collections import deque
         self.net, self.pops, self.labels, self.moves = compiled_net, list(populations), list(labels), int(moves)
-        self.inputs, self.adapt = bool(inputs), bool(adapt)
+        self.inputs, self.adapt, self.counts = bool(inputs), bool(adapt), bool(counts)
+        self.num_actions = int(num_actions)
+        self._decision = (np.full(self.num_actions, np.nan, np.float32), -1)
+        self._decision_episode = None
+        if self.counts:
+            missing = [l for p, l in zip(self.pops, self.labels)
+                       if "SpkCount" not in self.net.neuron_populations[p].vars]
+            if missing:
+                raise ValueError(f"probe counts: no SpkCount in {missing} (compile with count_spikes=True)")
+            for p in self.pops:                            # start the first window clean
+                v = self.net.neuron_populations[p].vars["SpkCount"]
+                v.view[:] = 0.0
+                v.push_to_device()
         self.first, self.last = [], deque(maxlen=self.moves)
         self._prev_heading, self._episode = -1, None
         self.board = 0
@@ -613,8 +632,24 @@ class ProbeRecorder:
         heading = list(ProbeRecorder.DIRS).index(env.direction)
         return np.array([ay - hy, ax - hx, *danger, heading], dtype=np.float32)
 
+    def decision(self, pool_activity, action, episode=None):
+        """The decision just taken: the pool activity it was taken on and the action (stored with the next sample of
+        the same episode)."""
+        a = np.full(self.num_actions, np.nan, np.float32)
+        pa = np.asarray(pool_activity, dtype=np.float32).ravel()[:self.num_actions]
+        a[:len(pa)] = pa
+        self._decision = (a, int(action))
+        self._decision_episode = episode
+
     def sample(self, env, obs=None, episode=None):
-        feats, adapt = [], []
+        feats, adapt, counts = [], [], []
+        if self.counts:
+            for p in self.pops:
+                v = self.net.neuron_populations[p].vars["SpkCount"]
+                v.pull_from_device()
+                counts.append(np.clip(np.asarray(v.view).ravel(), 0, 255).astype(np.uint8))
+                v.view[:] = 0.0
+                v.push_to_device()
         for p in self.pops:
             npop = self.net.neuron_populations[p]
             for v in ("V", "RefracTime") + (("A",) if self.adapt else ()):
@@ -639,7 +674,10 @@ class ProbeRecorder:
         body = np.full((env.size * env.size, 2), -1, np.int8)
         body[:len(env.snake)] = np.asarray(env.snake, np.int8)
         apple = np.asarray(env.apples[0] if env.apples else (-1, -1), np.int8)
-        row = (np.concatenate(feats), y, extra, inp, np.concatenate(adapt) if adapt else None, body, apple)
+        pools, action = self._decision if episode == self._decision_episode else (
+            np.full(self.num_actions, np.nan, np.float32), -1)
+        row = (np.concatenate(feats), y, extra, inp, np.concatenate(adapt) if adapt else None, body, apple,
+               np.concatenate(counts) if counts else None, pools, np.int8(action))
         if len(self.first) < self.moves:
             self.first.append(row)
         self.last.append(row)
@@ -659,6 +697,10 @@ class ProbeRecorder:
                 out[f"{name}_a"] = stack(rows, 4, np.float16, 0)
             out[f"{name}_body"] = stack(rows, 5, np.int8, 0)
             out[f"{name}_apple"] = stack(rows, 6, np.int8, 2)
+            if self.counts:
+                out[f"{name}_counts"] = stack(rows, 7, np.uint8, 0)
+            out[f"{name}_pools"] = stack(rows, 8, np.float32, self.num_actions)
+            out[f"{name}_action"] = (np.array([r[9] for r in rows], np.int8) if rows else np.zeros(0, np.int8))
         sizes = [int(np.prod(p.shape)) for p in self.pops]
         shapes = np.array([tuple(p.shape) + (1,) * (3 - len(p.shape)) for p in self.pops], dtype=np.int64)
         np.savez_compressed(path, **out, sizes=np.array(sizes), shapes=shapes, labels=np.array(self.labels),
@@ -999,6 +1041,8 @@ class ArmEnv:
         self.kinematics, self.view, self.point_reach = kinematics, view, float(point_reach)
         self.joint_sigma, self.elbow_amp = float(joint_sigma), float(elbow_amp)
         self.hand_span = float(l1) + float(l2) if hand_span is None else float(hand_span)
+        
+        self.reward_w = 0.0
         self.progress_fade = None if progress_fade is None else float(progress_fade)
         if self.progress_fade is not None and (self.progress_fade <= 0 or curriculum is None or reward_mode != "progress"):
             raise ValueError("arm progress_fade: > 0, with a curriculum and reward_mode 'progress'")
@@ -1007,7 +1051,7 @@ class ArmEnv:
         self.continuous, self.target_steps, self.segment_steps = bool(continuous), int(target_steps), int(segment_steps)
         self.reward_mode, self.sign_reward = reward_mode, float(sign_reward)
         if self.curriculum is not None:
-            self.curriculum = {"up": 0.05, "down": 0.05, **self.curriculum}
+            self.curriculum = {"up": 0.001, "down": 0.001, **self.curriculum}
         self._started, self._tsteps, self.reaches, self.timeouts = False, 0, 0, 0
         self.target_time = None if target_time is None else {"slack": 4.0, "slack_hard": 2.0, "min_steps": 20,
                                                              **dict(target_time)}
@@ -1344,8 +1388,11 @@ class ArmEnv:
         elif self.reward_mode == "reach":
             reward = 0.0
         else:
-            w = 1.0 if self.progress_fade is None else max(0.0, 1.0 - self.level / self.progress_fade)
-            reward = w * self.progress * (n0 - d1)
+            self.reward_w = min(
+                1.0 if self.progress_fade is None else max(0.0, 1.0 - self.level / self.progress_fade),
+                 self.reward_w
+            )
+            reward = self.reward_w  * self.progress * (n0 - d1)
         self._tsteps += 1
         if d1 < self.cur_radius:
             self._flash = 15

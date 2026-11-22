@@ -1,0 +1,14 @@
+[
+  {"name": "depth1_ours", "depth": 1, "seeds": [0, 1, 2],
+   "overrides": {"max_timesteps": 5000000, "min_episodes": 0, "trace_log": false,
+                 "probe": {"moves": 3000, "counts": true},
+                 "genn_preferences": {"constant_cache_overhead": 61440}}},
+  {"name": "depth4_ours", "depth": 4, "seeds": [0, 1, 2], "move_steps_per_layer": 2.5,
+   "overrides": {"max_timesteps": 5000000, "min_episodes": 0, "trace_log": false,
+                 "probe": {"moves": 3000, "counts": true},
+                 "genn_preferences": {"constant_cache_overhead": 61440}}},
+  {"name": "depth16_ours", "depth": 16, "seeds": [0, 1, 2], "move_steps_per_layer": 2.5,
+   "overrides": {"max_timesteps": 5000000, "min_episodes": 0, "trace_log": false,
+                 "probe": {"moves": 3000, "counts": true},
+                 "genn_preferences": {"constant_cache_overhead": 61440}}}
+]

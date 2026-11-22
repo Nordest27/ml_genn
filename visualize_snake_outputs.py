@@ -15,7 +15,7 @@ import matplotlib.ticker as mticker
 from scipy.ndimage import uniform_filter1d
 
 # ── Config ────────────────────────────────────────────────────────────────────
-INPUT_GLOB  = "outputs/*.csv"
+INPUT_GLOB  = "outputs/*9l(1).csv"
 OUT_DIR     = "outputs/renders"
 WINDOW          = 50        # rolling window for median / IQR smoothing
 RAW_ALPHA       = 0.15      # opacity of raw data trace

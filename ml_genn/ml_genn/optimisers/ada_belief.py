@@ -131,8 +131,16 @@ class AdaBelief(Optimiser):
                  clamp_var: Optional[Tuple[float, float]] = None,
                  clamp_grad: Optional[Tuple[float, float]] = None,
                  soft_grad_clip: Optional[float] = None,
-                 l2_init_strength: Optional[float] = None):
+                 l2_init_strength: Optional[float] = None,
+                 step_from_time: bool = False,
+                 diagnostics: bool = True):
 
+        # step_from_time: the bias correction's step count is the model's timestep (t / dt) instead of a
+        # per-synapse Step variable: identical when the update runs exactly once per timestep from the start
+        # (as Snake's training loop does), and saves a per-synapse read + write every step (the update is
+        # memory-bound). diagnostics False: no per-synapse Surprise (written every step, read by nothing).
+        self.step_from_time = step_from_time
+        self.diagnostics = diagnostics
         self.alpha = alpha
         self.task_steps = task_steps
 
@@ -172,6 +180,14 @@ class AdaBelief(Optimiser):
             l2_init_strength = self.l2_init_strength
 
         _genn_model = deepcopy(genn_model)
+        if self.step_from_time:
+            _genn_model["vars"] = [v for v in _genn_model["vars"] if v[0] != "Step"]
+            _genn_model["update_code"] = _genn_model["update_code"].replace(
+                "Step += 1.0;", "const scalar Step = t / dt;")
+        if not self.diagnostics:
+            _genn_model["vars"] = [v for v in _genn_model["vars"] if v[0] != "Surprise"]
+            _genn_model["update_code"] = _genn_model["update_code"].replace(
+                "Surprise = deviation * deviation;", "")
 
         if clamp_grad is not None:
             _genn_model["update_code"] = f"""
@@ -206,7 +222,9 @@ class AdaBelief(Optimiser):
             _genn_model,
             {"Beta1": self.beta1, "Beta2": self.beta2,
              "Epsilon": self.epsilon, "Alpha": self.alpha},
-            {"M": 0.0, "S": 0.0, "Step": 0.0, "Surprise": 0.0,
+            {"M": 0.0, "S": 0.0,
+             **({} if self.step_from_time else {"Step": 0.0}),
+             **({"Surprise": 0.0} if self.diagnostics else {}),
              **({"VarInit": 0.0, "InitDone": 0.0}
                 if l2_init_strength is not None else {})},
             {"Gradient": gradient_ref, "Variable": var_ref})
