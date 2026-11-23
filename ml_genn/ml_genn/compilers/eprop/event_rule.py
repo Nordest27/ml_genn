@@ -7,7 +7,8 @@ by a = Alpha^2. Every other factor of the per-step rule
 
     DeltaG += cp * P + cg * G - lb * u ;   P = Lambda * P + p * u ;   G = Lambda * G - b * u ;   NoiseTrace *= Alpha
 
-belongs to the postsynaptic neuron (cp = reward - TdMean, cg = cp + K (ContrR - ContrMean), p = Psi - PsiBar,
+belongs to the postsynaptic neuron (cp = reward - TdMean, or reward when the drift is not centred; cg = the same
+for the gradient + K (ContrR - ContrMean); p = Psi - PsiBar,
 b = PsiBar, lb = (LocR - LocMean) PsiBar). So the state after any number of steps is a closed form of its value at
 the last update and of 7 per-neuron cumulative sums over the window (archived per step in EvArc, one slot per
 step). A synapse is brought up to date (i) when its presynaptic spike is delivered (the one step whose ZFilter
@@ -26,7 +27,7 @@ ratio approaches 1 as S accumulates samples, 1.12 after 3200 steps), except that
 synapse's updates rather than every step.
 
 Supported: the configuration whose per-step synapse code matches the form above (WEIGHT_SHARED synapse noise, no
-e-prop / adaptation factor, drift and gradient centred, optional local GRADIENT_INSTANT and contrast GRADIENT_TRACE
+e-prop / adaptation factor, drift and gradient centred or not, optional local GRADIENT_INSTANT and contrast GRADIENT_TRACE
 terms), const_syn_sigma, AdaBelief, batch size 1, no episodic trace resets.
 """
 import re
@@ -45,7 +46,8 @@ _SYN_RE = re.compile(
     r"^const scalar reward = TdE_post \+ PRew_post; "
     r"const scalar SynSig = exp\(LogSynSig - 5\.0\); "
     r"const scalar normXi = \(1\.0 - Alpha \* Alpha\) \* NoiseTrace / \(SynSig \* SynSig \+ 1e-6\); "
-    r"DeltaG \+= \(\(\(reward - TdMean\)\) \* RLNoisePtrace\) \+ \(\(reward - TdMean\) \* RLNoiseGtrace\)"
+    r"DeltaG \+= \(\((?P<cd>\(reward - TdMean\)|reward)\) \* RLNoisePtrace\) "
+    r"\+ \((?P<cg>\(reward - TdMean\)|reward) \* RLNoiseGtrace\)"
     r"(?P<loc> \+ \(LocR - LocMean\) \* \(-PsiBar \* ZFilter \* normXi\))?"
     r"(?: \+ (?P<K>[-0-9.eE]+) \* \(ContrR - ContrMean\) \* RLNoiseGtrace)?; "
     r"RLNoisePtrace = Lambda \* RLNoisePtrace \+ \(Psi - PsiBar\) \* ZFilter \* normXi; "
@@ -86,7 +88,13 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
     a = alpha * alpha
     sig = float(np.exp(np.float32(log_syn_sigma) - np.float32(5.0)))
     c = (1.0 - alpha * alpha) / (sig * sig + 1e-6)
-    cg = "cp" + (f" + {K} * (ContrR - ContrMean)" if K is not None else "")
+    # the drift's and the gradient's reward factors: centred (reward - TdMean) or not (reward), independently
+    drift_c, grad_c = match.group("cd") != "reward", match.group("cg") != "reward"
+    cp_expr = "TdE_post + PRew_post" + (" - TdMean" if drift_c else "")
+    cpg_expr = "TdE_post + PRew_post" + (" - TdMean" if grad_c else "")
+    same = cp_expr == cpg_expr               # both centred or both not: the gradient reuses cp (the original code)
+    cg = ("cp" if same else "cpg") + (f" + {K} * (ContrR - ContrMean)" if K is not None else "")
+    cpg_line = "" if same else f"const scalar cpg = {cpg_expr};\n"
     lb = "(LocR - LocMean) * PsiBar" if loc else "0.0"
 
     # ---- per-postsynaptic-neuron archive (end of the post dynamics: the coefficients syndyn(t + dt) will read).
@@ -102,6 +110,15 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
 
     def arc(k, slot):                   # slot: an expression; result is an index expression
         return f"((({slot}) * {NP} + id) * {AW} + {k})"
+    # EvTab[n * 8 + k], n = 0..W + 1: the powers the catch-up needs, indexed by step offsets (instead of exp()):
+    # 0 Lambda^-n, 1 a^-n, 2 Lambda^n, 3 Alpha^n, 4 beta1^n, 5 beta2^n
+    tab = np.zeros((W + 2, 8))
+    nn = np.arange(W + 2, dtype=np.float64)
+    tab[:, 0], tab[:, 1], tab[:, 2] = lam ** -nn, a ** -nn, lam ** nn
+    tab[:, 3], tab[:, 4], tab[:, 5] = alpha ** nn, optimiser.beta1 ** nn, optimiser.beta2 ** nn
+
+    def T(k, n):
+        return f"EvTab[(int)(({n}) + 0.5) * 8 + {k}]"
     psi_upd = "\n".join(
         f"const scalar ps{n} = {_f(B1)} * EvArc[{arc(6 + n, 'evN')}] + f{n};\n"
         f"EvArc[{arc(6 + n, 'evN + 1')}] = ps{n};\n"
@@ -109,10 +126,12 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
     post = f"""
 {{
 const int evN = (int)fmod(t + dt + 0.5, {_f(W)});
+EvBc1 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(optimiser.beta1))}));
+EvBc2 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(optimiser.beta2))}));
 EvAn = (evN == 0) ? 1.0 : EvAn * {_f(a)};
 EvLn = (evN == 0) ? 1.0 : EvLn * Lambda;
-const scalar cp = TdE_post + PRew_post - TdMean;
-const scalar cgv = {cg};
+const scalar cp = {cp_expr};
+{cpg_line}const scalar cgv = {cg};
 const scalar pP = Psi - PsiBar;
 const scalar lbv = {lb};
 const scalar ap0 = EvArc[{arc(0, "evN")}];
@@ -131,8 +150,9 @@ const scalar f4 = cgv * ab0;
 const scalar f5 = lbv * EvAn;
 {psi_upd}
 }}"""
-    m["post_vars"] = m["post_vars"] + [("EvAn", "scalar"), ("EvLn", "scalar")]
-    kw["post_var_vals"].update({"EvAn": 1.0, "EvLn": 1.0})
+    m["post_vars"] = m["post_vars"] + [("EvAn", "scalar"), ("EvLn", "scalar"), ("EvBc1", "scalar"),
+                                       ("EvBc2", "scalar")]
+    kw["post_var_vals"].update({"EvAn": 1.0, "EvLn": 1.0, "EvBc1": 1.0, "EvBc2": 1.0})
     m["post_dynamics_code"] = m["post_dynamics_code"] + "\n" + post
 
     # ---- presynaptic bookkeeping: the last two delivered-or-pending spikes (delivery step, ZFilter after the jump)
@@ -172,16 +192,16 @@ const scalar evK = t - evR + 1.0;
 const int s0 = (int)(evR - evTs0 + 0.5);
 const int s1 = (int)(t - evTs0 + 1.5);
 const scalar q = {_f(c)} * evZr * exp((evR - evE) * {_f(np.log(alpha))}) * NoiseTrace;
-const scalar lr = exp(-(evR - evTs0) * {_f(np.log(lam))});
-const scalar ar = exp(-(evR - evTs0) * {_f(np.log(a))});
-const scalar lm = exp(evK * {_f(np.log(lam))});
+const scalar lr = {T(0, "evR - evTs0")};
+const scalar ar = {T(1, "evR - evTs0")};
+const scalar lm = {T(2, "evK")};
 const scalar y1 = lr * (RLNoisePtrace - q * ar * {A(0, "s0")});
 const scalar y2 = lr * (RLNoiseGtrace + q * ar * {A(1, "s0")});
 const scalar y3 = q * ar;
 {dg_check}
 RLNoisePtrace = lm * RLNoisePtrace + q * ar * ({A(0, "s1")} - lm * {A(0, "s0")});
 RLNoiseGtrace = lm * RLNoiseGtrace - q * ar * ({A(1, "s1")} - lm * {A(1, "s0")});
-NoiseTrace *= exp(evK * {_f(np.log(alpha))});"""
+NoiseTrace *= {T(3, "evK")};"""
 
     # optimiser over the k steps r..t: exact momentum path (end value and sum over the steps); the second moment
     # gets k times one step's exact squared deviation at a pseudo-random step tau (unbiased for the sum of the
@@ -191,7 +211,7 @@ NoiseTrace *= exp(evK * {_f(np.log(alpha))});"""
     chk_line = "EvDW -= dW; EvDGTot += DeltaG; DeltaG = 0.0;" if check else ""
     opt = f"""
 {{
-const scalar B1k = exp(evK * {_f(lb1)});
+const scalar B1k = {T(4, "evK")};
 const scalar G1 = {_f(B1)} * (1.0 - B1k) / {_f(1.0 - B1)};
 const scalar Qs0 = {Q("s0", 7)};
 scalar Mt = B1k * OptM + {_f(1.0 - B1)} * ({Q("s1", 7)} - B1k * Qs0);
@@ -206,7 +226,7 @@ hx = hx * 0x846ca68bu;
 hx = hx ^ (hx / 65536u);
 const scalar mtau = fmin(floor(((scalar)hx + 0.5) / 4294967296.0 * evK), evK - 1.0);
 const int ntau = s0 + (int)(mtau + 0.5);
-const scalar B1m = exp((mtau + 1.0) * {_f(lb1)});
+const scalar B1m = {T(4, "mtau + 1.0")};
 scalar dtau = {Q("ntau + 1", 7)} - {_f(B1)} * {Q("ntau", 7)};
 scalar Mtau = B1m * OptM + {_f(1.0 - B1)} * ({Q("ntau + 1", 7)} - B1m * Qs0);
 if (mtau > evK - 1.5) {{
@@ -214,15 +234,14 @@ if (mtau > evK - 1.5) {{
     Mtau += {_f(1.0 - B1)} * evX;
 }}
 const scalar devt = dtau - Mtau;
-const scalar B2k = exp(evK * {_f(lb2)});
+const scalar B2k = {T(5, "evK")};
 if (OptS == 0.0) {{
     {init_line}
 }}
-OptS = B2k * OptS + {_f(1.0 - optimiser.beta2)} * evK * exp((evK - 1.0 - mtau) * {_f(lb2)}) * devt * devt
+OptS = B2k * OptS + {_f(1.0 - optimiser.beta2)} * evK * {T(5, "evK - 1.0 - mtau")} * devt * devt
        + {_f(epsv)} * (1.0 - B2k) / {_f(1.0 - optimiser.beta2)};
 OptM = Mt;
-const scalar stp = t / dt + 1.0;
-const scalar dW = OptAlpha * SumM / (1.0 - exp(stp * {_f(lb1)})) / (sqrt(OptS / (1.0 - exp(stp * {_f(lb2)}))) + {_f(epsv)});
+const scalar dW = OptAlpha * SumM * EvBc1 / (sqrt(OptS * EvBc2) + {_f(epsv)});
 g -= dW;
 {l2_line}
 {chk_line}
@@ -233,12 +252,13 @@ g -= dW;
         shadow_vars = [("RefP", "scalar"), ("RefG", "scalar"), ("RefN", "scalar"), ("RefDG", "scalar"),
                        ("EvDGTot", "scalar"), ("RefM", "scalar"), ("RefS", "scalar"), ("RefDW", "scalar"),
                        ("EvDW", "scalar")]
-        cgr = cg.replace("cp", "(reward - TdMean)")
+        cgr = cg.replace("cpg" if not same else "cp", "(reward - TdMean)" if grad_c else "reward")
+        cpr = "(reward - TdMean)" if drift_c else "reward"
         shadow_step = f"""
 {{
 const scalar reward = TdE_post + PRew_post;
 const scalar u = {_f(c)} * ZFilter * RefN;
-const scalar dstep = (reward - TdMean) * RefP + ({cgr}) * RefG - ({lb}) * u;
+const scalar dstep = {cpr} * RefP + ({cgr}) * RefG - ({lb}) * u;
 RefDG += dstep;
 RefP = Lambda * RefP + (Psi - PsiBar) * u;
 RefG = Lambda * RefG - PsiBar * u;
@@ -249,34 +269,43 @@ const scalar stp0 = t / dt + 1.0;
 RefDW -= OptAlpha * (RefM / (1.0 - exp(stp0 * {_f(lb1)}))) / (sqrt(RefS / (1.0 - exp(stp0 * {_f(lb2)}))) + {_f(epsv)});
 }}"""
 
-    # All the synapse-side work runs in the synapse dynamics (one thread per synapse, so the event work is fully
-    # parallel; synapses whose presynaptic neuron did not spike exit after one cached read). At step t the synapse
-    # dynamics run before the presynaptic update, see the same postsynaptic values and noise sample, and the
-    # spike emitted at t - 1 (LastEvt == t) is delivered by the presynaptic update right after: so the catch-up,
-    # jump correction, optimiser and noise of a delivered spike are done here, and the presynaptic update only
-    # transmits g + eps (with the weight the optimiser just updated, as in the per-step model's order).
+    # Window-end syncs run in the synapse dynamics; the work of a delivered spike runs in the spike delivery
+    # (presynaptic update), which only creates threads for rows that spiked (PRESYNAPTIC parallelism, several
+    # threads per spike: full warps), at the same point of the step: right after the synapse dynamics, with the same
+    # postsynaptic values and noise sample. If this step's sync already caught the synapse up, the spike's one-step
+    # correction (part of step t's gradient) goes straight into the momentum and the weight step.
     dg_jump = "DeltaG += evX;" if check else ""
     refn = ("RefN += " + _f(sig) + " * Noise1;") if check else ""
+    jump = f"""
+const scalar du = {_f(c)} * NoiseTrace / Alpha;
+const scalar evX = -({lb}) * du;
+{dg_jump}
+RLNoisePtrace += (Psi - PsiBar) * du;
+RLNoiseGtrace += -PsiBar * du;"""
     m["synapse_dynamics_code"] = shadow_step + f"""
-const bool evSync = (fmod(t + 0.5, {_f(W)}) > {_f(W - 1)});
-const bool evSpk = (LastEvt == t);
-if (evSync || evSpk) {{
+if (fmod(t + 0.5, {_f(W)}) > {_f(W - 1)}) {{
 {catch}
-scalar evX = 0.0;
-if (evSpk) {{
-    const scalar du = {_f(c)} * NoiseTrace / Alpha;
-    evX = -({lb}) * du;
-    {dg_jump}
-    RLNoisePtrace += (Psi - PsiBar) * du;
-    RLNoiseGtrace += -PsiBar * du;
-}}
+const scalar evX = 0.0;
 {opt}
-if (evSpk) {{
-    NoiseTrace += {_f(sig)} * Noise1;
-    {refn}
-}}
 }}"""
-    m["pre_spike_syn_code"] = f"addToPost(g + {_f(sig)} * Noise1);"
+    m["pre_spike_syn_code"] = f"""
+if (fmod(t + 0.5, {_f(W)}) < {_f(W - 1)}) {{
+{catch}
+{jump}
+{opt}
+}}
+else {{
+{jump}
+OptM += {_f(1.0 - B1)} * evX;
+const scalar dWx = OptAlpha * {_f(1.0 - B1)} * evX * EvBc1 / (sqrt(OptS * EvBc2) + {_f(epsv)});
+g -= dWx;
+{"EvDW -= dWx;" if check else ""}
+}}
+NoiseTrace += {_f(sig)} * Noise1;
+{refn}
+addToPost(g + {_f(sig)} * Noise1);
+"""
+    kw.setdefault("egp_vals", {})["EvTab"] = tab.astype(np.float32).ravel()
     # variables: the per-step model's (minus SynSig, a constant here) plus the optimiser's and the archive
     m["vars"] = [(v[0], v[1], VarAccess.READ_WRITE) if v[0] == "g" else v for v in m["vars"]]
     m["vars"] = m["vars"] + [("OptM", "scalar"), ("OptS", "scalar")] + ([("OptVarInit", "scalar")] if l2 else []) \
@@ -286,6 +315,6 @@ if (evSpk) {{
     m["params"] = list(m["params"]) + [("OptAlpha", "scalar")]
     kw["param_vals"]["OptAlpha"] = optimiser.alpha
     kw.setdefault("dynamic_params", []).append("OptAlpha")
-    m["extra_global_params"] = list(m.get("extra_global_params", [])) + [("EvArc", "scalar*")]
+    m["extra_global_params"] = list(m.get("extra_global_params", [])) + [("EvArc", "scalar*"), ("EvTab", "scalar*")]
     kw.setdefault("egp_vals", {})["EvArc"] = np.zeros(stride, dtype=np.float32)
     return kw

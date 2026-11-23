@@ -266,6 +266,10 @@ class EPropCompiler(Compiler):
         fuse_weight_updates:         Let GeNN fuse identical pre/postsynaptic weight-update code
                                     (faster; False keeps every group's pre/post variables readable,
                                     e.g. for diagnostics)
+        freeze_zero_lr:              Build a hidden connection whose optimiser has a zero learning rate as
+                                    a static synapse with the rule's forward transmission (the same
+                                    weights and weight noise, so the same activity) and no eligibility
+                                    traces, gradient or optimiser (default True)
         fuse_optimiser:              Apply the weight optimiser inside the hidden connections' synapse
                                     dynamics instead of a separate "GradientLearn" custom update (one pass
                                     over the synapses per step; the same rule and weights, see
@@ -331,9 +335,11 @@ class EPropCompiler(Compiler):
                  count_spikes: bool = False,
                  episodic: bool = False,
                  fuse_weight_updates: bool = True,
+                 freeze_zero_lr: bool = True,
                  fuse_optimiser: bool = False,
                  narrow_sparse_ind: bool = False,
                  spike_threads: int = 0,
+                 event_spike_threads: int = 32,
                  independent_batch: bool = False,
                  step_record: int = 0,
                  population_rules: dict = None,
@@ -409,9 +415,11 @@ class EPropCompiler(Compiler):
         self.optimise_feedback = optimise_feedback
         self.train_readout = train_readout
         self.fuse_weight_updates = fuse_weight_updates
+        self.freeze_zero_lr = freeze_zero_lr
         self.fuse_optimiser = fuse_optimiser
         self.narrow_sparse_ind = narrow_sparse_ind
         self.spike_threads = spike_threads
+        self.event_spike_threads = event_spike_threads
         # batch_size > 1 as independent learners (seeds) instead of one learner averaging over a batch: every
         # plastic weight is per batch member (duplicated), gradients are not reduced across the batch
         self.independent_batch = independent_batch
@@ -690,6 +698,8 @@ StepRec[srI + 2] = PrevVal;
             pass                               # frozen readout: the readout weights keep their initial values
         elif conn in self.plastic_inhibition:
             pass                               # updated by its own local rule, not the optimiser
+        elif getattr(wum, "frozen", False):
+            pass                               # zero learning rate: a static synapse (freeze_zero_lr)
         elif getattr(wum, "optimiser_inside", False):
             self.fused_optimiser_connections.append(conn)   # event-driven rule: its updates apply the optimiser
         elif self._try_fuse_optimiser(conn, wum, readout_conn):
@@ -718,8 +728,8 @@ StepRec[srI + 2] = PrevVal;
             return False
         if conn in self.deep_r_conns or conn in self.plastic_inhibition or self.activity_rewiring is not None:
             return False
-        if conn.exc_inh_sign is not None and (self.dale_connections is None or conn in self.dale_connections):
-            return False                  # Dale pruning / rewiring changes this weight between steps
+        # (Dale pruning / rewiring runs between episodes: with the fused update it sees the weight before the last
+        # step's pending update, which is as valid a time to prune at as one step later)
         optimiser = self._population_optimisers.get(conn.target(), self._optimiser)
         if not fusable_optimiser(optimiser):
             return False
@@ -912,7 +922,10 @@ StepRec[srI + 2] = PrevVal;
             for genn_pop in genn_model.synapse_populations.values():
                 if genn_pop.matrix_type & SynapseMatrixConnectivity.SPARSE:
                     genn_pop.parallelism_hint = ParallelismHint.PRESYNAPTIC
-                    genn_pop.num_threads_per_spike = int(self.spike_threads)
+                    # event-driven groups do their catch-up per delivered spike: a full warp per spiking row
+                    event_group = "EvArc" in genn_pop.extra_global_params
+                    genn_pop.num_threads_per_spike = int(self.event_spike_threads if event_group
+                                                         else self.spike_threads)
 
         self._wire_feedback_targets(connection_populations, compile_state)
 
@@ -1036,17 +1049,7 @@ StepRec[srI + 2] = PrevVal;
                     deep_r_record_rewirings_ccus.append(
                         (deep_r_2_ccu, self.deep_r_record_rewirings[c]))
 
-            if dale_sign is not None and (self.dale_connections is None or c in self.dale_connections):
-                dale_rewiring_required = True
-                geometry = None
-                con = c.connectivity
-                if (self.dale_local_rewiring and getattr(con, "pre_ind", None) is not None
-                        and type(con).__name__ == "ToroidalGaussian2D"):
-                    geometry = local_rewiring_geometry(c.source().shape, c.target().shape, con.pre_ind, con.post_ind)
-                add_dale_rewiring(
-                    synapse_group=genn_pop, genn_model=genn_model,
-                    compiler=self, l1_strength=self.dale_rewiring_l1_strength,
-                    sign=dale_sign, weight_var_ref=weight_var_ref, geometry=geometry)
+            dale_rewiring_required |= self._add_dale(c, genn_pop, genn_model, weight_var_ref)
 
             readout = (self._readout_optimiser is not None
                        and c in compile_state.readout_optimiser_connections)
@@ -1069,7 +1072,28 @@ StepRec[srI + 2] = PrevVal;
                     f"WeightG{i}", weight_var_ref, create_wu_var_ref(genn_pop, "DeltaGG"), genn_model, True, o2,
                     group="GradientLearnG"))
 
+        # connections whose optimiser runs inside their synapse dynamics (fused or event-driven) get the same Dale
+        # pruning / rewiring (it runs between episodes; the event rule's state of an added synapse starts at zero,
+        # which contributes nothing until its next update, and its optimiser records its initial weight then)
+        for c in self.fused_optimiser_connections:
+            genn_pop = connection_populations[c]
+            dale_rewiring_required |= self._add_dale(c, genn_pop, genn_model, create_wu_var_ref(genn_pop, "g"))
         return dale_rewiring_required
+
+    def _add_dale(self, c, genn_pop, genn_model, weight_var_ref) -> bool:
+        """Dale pruning / rewiring for connection c if it has a sign to keep; returns whether it was added."""
+        dale_sign = c.exc_inh_sign
+        if dale_sign is None or not (self.dale_connections is None or c in self.dale_connections):
+            return False
+        geometry = None
+        con = c.connectivity
+        if (self.dale_local_rewiring and getattr(con, "pre_ind", None) is not None
+                and type(con).__name__ == "ToroidalGaussian2D"):
+            geometry = local_rewiring_geometry(c.source().shape, c.target().shape, con.pre_ind, con.post_ind)
+        add_dale_rewiring(synapse_group=genn_pop, genn_model=genn_model, compiler=self,
+                          l1_strength=self.dale_rewiring_l1_strength, sign=dale_sign,
+                          weight_var_ref=weight_var_ref, geometry=geometry)
+        return True
 
     # the lambda-traces that carry credit over time (hidden rule and readout); short filters such as ZFilter,
     # epsilonA, NoiseTrace and eFiltered follow the neuron's own state and are not reset

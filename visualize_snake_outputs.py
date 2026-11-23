@@ -1,8 +1,11 @@
 """
 plot_training.py
-Iterates over all CSVs in outputs/, renders a smoothed summary plot
-(median + IQR band with raw data faded in background) and saves PNGs to
+Iterates over the CSVs matching a pattern, renders a smoothed summary plot
+(rolling mean + 1 s.d. band with raw data faded in background) and saves PNGs to
 outputs/renders/.
+
+    python visualize_snake_outputs.py                                  # INPUT_GLOB below
+    python visualize_snake_outputs.py "outputs/deep*b_event(0).csv"    # any pattern(s)
 """
 
 import os
@@ -17,7 +20,7 @@ from scipy.ndimage import uniform_filter1d
 # ── Config ────────────────────────────────────────────────────────────────────
 INPUT_GLOB  = "outputs/*9l(1).csv"
 OUT_DIR     = "outputs/renders"
-WINDOW          = 50        # rolling window for median / IQR smoothing
+WINDOW          = 50        # rolling window (episodes) for the mean / s.d. smoothing
 RAW_ALPHA       = 0.15      # opacity of raw data trace
 BAND_ALPHA      = 0.25      # opacity of IQR shaded region
 DPI             = 200
@@ -60,20 +63,11 @@ PANELS = [
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def rolling_stats(y: np.ndarray, w: int):
-    """Return (median, q25, q75) via a simple rolling window."""
-    n = len(y)
-    med = np.empty(n)
-    q25 = np.empty(n)
-    q75 = np.empty(n)
-    half = w // 2
-    for i in range(n):
-        lo = max(0, i - half)
-        hi = min(n, i + half + 1)
-        chunk = y[lo:hi]
-        med[i] = np.median(chunk)
-        q25[i] = np.percentile(chunk, 25)
-        q75[i] = np.percentile(chunk, 75)
-    return med, q25, q75
+    """Return (mean, mean - s.d., mean + s.d.) over a centred rolling window (vectorised)."""
+    r = pd.Series(y).rolling(w, center=True, min_periods=1)
+    mean = r.mean().to_numpy()
+    sd = r.std(ddof=0).fillna(0.0).to_numpy()
+    return mean, mean - sd, mean + sd
 
 
 def find_col(df: pd.DataFrame, candidates: list[str]):
@@ -84,13 +78,13 @@ def find_col(df: pd.DataFrame, candidates: list[str]):
 
 
 def style_ax(ax, title: str, color: str, x, raw, med, q25, q75, win_mask=None):
-    """Draw one panel: faded raw + IQR band + median line, with optional win dots."""
+    """Draw one panel: faded raw + s.d. band + mean line, with optional win dots."""
     # raw trace
     ax.plot(x, raw, color=color, alpha=RAW_ALPHA, linewidth=0.6, zorder=1)
-    # IQR band
+    # s.d. band
     ax.fill_between(x, q25, q75, color=color, alpha=BAND_ALPHA, zorder=2, linewidth=0)
-    # median
-    ax.plot(x, med, color=color, linewidth=1.8, zorder=3, label="median")
+    # mean
+    ax.plot(x, med, color=color, linewidth=1.8, zorder=3, label="mean")
     # win dots on the raw score trace
     if win_mask is not None and win_mask.any():
         ax.scatter(x[win_mask], raw[win_mask],
@@ -150,8 +144,11 @@ def render(csv_path: str):
 
 
 def main():
+    import sys
     os.makedirs(OUT_DIR, exist_ok=True)
-    files = sorted(glob.glob(INPUT_GLOB))
+    patterns = sys.argv[1:] or [INPUT_GLOB]
+    files = sorted({f for p in patterns for f in glob.glob(p)
+                    if not f.endswith(("_policy.csv", "_neurons.csv", "_moves.csv"))})
 
     if not files:
         print(f"No CSV files found matching {INPUT_GLOB!r}.")

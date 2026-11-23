@@ -180,6 +180,64 @@ PsiBar = PsiBarDecay * PsiBar + (1.0 - PsiBarDecay) * Psi;"""
                              post_neuron_var_refs=post_refs)
 
 
+_FROZEN_SET_SIG = "const scalar SynSig = exp(LogSynSig - 5.0);"
+_FROZEN_IGNORED = ("NoiseTrace += eps;", "FreshEps += eps;", "ProxyFlag1 = 1.0;", "NoiseTrace += epsT;",
+                   "FreshEps += epsT;")
+
+
+def _frozen_transmission(kw):
+    """The forward transmission of hidden-rule model `kw` when its weights never change, as (code, needs): code is
+    the static presynaptic spike code (exactly what the rule's spike code delivers to the postsynaptic neuron),
+    `needs` the parameters / neuron variables it reads. None and the reason when the form is not one this knows."""
+    stmts = [st.strip() + ";" for st in kw["model"].get("pre_spike_syn_code", "").replace("\n", " ").split(";")
+             if st.strip()]
+    stmts = [st for st in stmts if st not in _FROZEN_IGNORED]          # trace bookkeeping: not transmitted
+    if stmts == ["addToPost(g);"]:
+        return "addToPost(g);", (), None
+    soma = ["const scalar eps = SynSig * SynSig * Noise1 / (NoiseAmp_post + 1e-12);", "addToPost(g);"]
+    if stmts in ([_FROZEN_SET_SIG] + soma, soma):                      # soma noise: the neuron injects it
+        return "addToPost(g);", (), None
+    if stmts == [_FROZEN_SET_SIG, "const scalar eps = SynSig * Noise1;", "addToPost(g + eps);"]:
+        if "LogSynSig" not in kw["param_vals"]:
+            return None, None, "the weight noise's LogSynSig is a per-synapse variable (const_syn_sigma off)"
+        return f"{_FROZEN_SET_SIG}\naddToPost(g + SynSig * Noise1);", ("LogSynSig", "Noise1"), None
+    return None, None, "its spike code is not a known transmission form"
+
+
+def freeze_hidden_wum(kw, weight):
+    """A static weight-update model with the same forward transmission as hidden-rule model `kw` (and the same
+    running rate FAvg, which the logs read), for a connection whose optimiser has a zero learning rate: no
+    eligibility traces, no gradient, no optimiser. Returns (WeightUpdateModel or None, reason)."""
+    from pygenn import VarAccess
+    code, needs, why = _frozen_transmission(kw)
+    if code is None:
+        return None, why
+    params, param_vals, dynamic = [], {}, []
+    if "LogSynSig" in needs:
+        params.append(("LogSynSig", "scalar"))
+        param_vals["LogSynSig"] = kw["param_vals"]["LogSynSig"]
+        if "LogSynSig" in kw.get("dynamic_params", []):
+            dynamic.append("LogSynSig")
+    model = {"params": params, "vars": [("g", "scalar", VarAccess.READ_ONLY)], "pre_spike_syn_code": code}
+    post_refs = {"Noise1": kw["post_neuron_var_refs"]["Noise1"]} if "Noise1" in needs else {}
+    if post_refs:
+        model["post_neuron_var_refs"] = [(k, "scalar") for k in post_refs]
+    post_var_vals = {}
+    if any(v[0] == "FAvg" for v in kw["model"].get("post_vars", [])):   # the logged running rate, as the rule keeps it
+        model["params"].append(("AlphaFAv", "scalar"))
+        param_vals["AlphaFAv"] = kw["param_vals"]["AlphaFAv"]
+        model["post_vars"] = [("FAvg", "scalar")]
+        model["post_spike_code"] = "FAvg += (1.0 - AlphaFAv);"
+        model["post_dynamics_code"] = "FAvg *= AlphaFAv;"
+        post_var_vals["FAvg"] = kw["post_var_vals"].get("FAvg", 0.0)
+    wum = WeightUpdateModel(model=model, param_vals=param_vals, var_vals={"g": weight},
+                            post_var_vals=post_var_vals, post_neuron_var_refs=post_refs)
+    for name in dynamic:
+        wum.set_param_dynamic(name)
+    wum.frozen = True
+    return wum, None
+
+
 def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neuron, alpha):
     """Weight-update model for a connection targeting a hidden LIF/ALIF neuron."""
     if conn in compiler.plastic_inhibition:
@@ -240,23 +298,37 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         refrac_gated=(isinstance(target_neuron, AdaptiveLeakyIntegrateFire) and target_neuron.tau_refrac is not None
                       and not target_neuron.integrate_during_refrac))
     kw["var_vals"]["g"] = connect_snippet.weight
+    optimiser = compiler._population_optimisers.get(conn.target(), compiler._optimiser)
+    if compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0:
+        # a zero learning rate: the weights never change, so only the forward transmission is built
+        why = ("activity rewiring changes the connectivity" if compiler.activity_rewiring is not None
+               else "deep rewiring changes the connectivity" if conn in compiler.deep_r_conns else None)
+        frozen, why = (None, why) if why else freeze_hidden_wum(kw, connect_snippet.weight)
+        if frozen is not None:
+            return frozen
+        print(f"[frozen] {conn.name}: lr 0 but the plastic model is kept ({why})")
     event = False
     if rule.event_driven:
         from .event_rule import make_event_driven, event_supported
-        why = event_supported(kw, rule)
-        if why is None and (compiler.full_batch_size != 1 or compiler.episodic):
+        from .event_eprop import make_event_driven_eprop, eprop_supported
+        lam = rule.trace_lambda if rule.trace_lambda is not None else compiler.td_lambda
+        optimiser = compiler._population_optimisers.get(conn.target(), compiler._optimiser)
+        num_post = int(np.prod(conn.target().shape))
+        why = None
+        if compiler.full_batch_size != 1 or compiler.episodic:
             why = "batch size 1 and no episodic trace resets are required"
-        if why is None and conn.exc_inh_sign is not None and (compiler.dale_connections is None
-                                                              or conn in compiler.dale_connections):
-            why = "Dale pruning changes its weights between steps"
-        if why is None:
-            make_event_driven(kw, window=rule.event_driven, num_post=int(np.prod(conn.target().shape)),
-                              alpha=alpha, lam=rule.trace_lambda if rule.trace_lambda is not None
-                              else compiler.td_lambda, log_syn_sigma=rule.log_syn_sigma,
-                              optimiser=compiler._population_optimisers.get(conn.target(), compiler._optimiser),
-                              check=rule.event_check)
+        elif event_supported(kw, rule) is None:
+            make_event_driven(kw, window=rule.event_driven, num_post=num_post, alpha=alpha, lam=lam,
+                              log_syn_sigma=rule.log_syn_sigma, optimiser=optimiser, check=rule.event_check)
+            event = True
+        elif eprop_supported(kw, rule) is None:
+            make_event_driven_eprop(kw, rule=rule, window=rule.event_driven, num_post=num_post, alpha=alpha, lam=lam,
+                                    kappa=kw["param_vals"].get("Kappa", alpha), optimiser=optimiser,
+                                    check=rule.event_check)
             event = True
         else:
+            why = f"{event_supported(kw, rule)}; e-prop: {eprop_supported(kw, rule)}"
+        if not event:
             print(f"[event_driven] {conn.name}: per-step rule kept ({why})")
     dynamic = kw.pop("dynamic_params", [])
     wum = WeightUpdateModel(**kw)

@@ -869,6 +869,20 @@ def plastic_inhibition_connections(built):
     return out
 
 
+def genn_backend_preferences(prefs, backend):
+    """The GeNN preferences the chosen backend knows (e.g. the CUDA-only constant_cache_overhead is dropped for the
+    CPU backend, so one config serves both)."""
+    if not prefs:
+        return {}
+    import importlib
+    mod = importlib.import_module(f"pygenn.{(backend or 'cuda')}_backend")
+    known = {a for a in dir(mod.Preferences()) if not a.startswith("_")}
+    dropped = sorted(set(prefs) - known)
+    if dropped:
+        print(f"genn_preferences: {dropped} not used by the {backend or 'cuda'} backend")
+    return {k: v for k, v in prefs.items() if k in known}
+
+
 def build_compiled_network(connectivity_type="fixed"):
     global dale_l1_reg
     spec = snake_network.spec_from_hparams(HP, INPUT_SHAPE, NUM_OUTPUT, channels=INPUT_C)
@@ -1092,7 +1106,7 @@ def build_compiled_network(connectivity_type="fixed"):
         batch_size=int(HP["bench_batch"] or 1),
         independent_batch=bool(HP["bench_batch"]),
         kernel_profiling=KERNEL_PROFILING,
-        **(HP["genn_preferences"] or {}),
+        **genn_backend_preferences(HP["genn_preferences"], HP["backend"]),
         feedback_type=HP["feedback_type"],
         reward_decay=reward_decay,
         gamma=gamma,
@@ -1114,7 +1128,10 @@ def build_compiled_network(connectivity_type="fixed"):
     if CHECKPOINT_BOARD_SIZE is not None:
         network.load((CHECKPOINT_BOARD_SIZE,), serialiser)
 
-    compiled_net = compiler.compile(network)
+    # each run builds into its own code folder (<name>_CODE): concurrent runs (e.g. a CPU test while a queue runs
+    # on the GPU) no longer overwrite each other's generated code
+    import re as _re
+    compiled_net = compiler.compile(network, name=_re.sub(r"\W", "_", f"snake_{HP['csv_prefix']}_{HP['repetition']}"))
     if HP["memory_report"]:
         import genn_memory
         genn_memory.report(compiled_net.genn_model)
@@ -1141,9 +1158,72 @@ SPLIT_LEARN = any("DeltaGG" in sg.vars for sg in compiled_net.connection_populat
 
 _HAS_GRADIENT_LEARN = any(cu.update_group_name == "GradientLearn"
                           for cu in compiled_net.genn_model.custom_updates.values())
+# Dale pruning exists only for plastic connections (frozen ones, freeze_zero_lr, have none)
+_HAS_DALE = any(cu.update_group_name == "DalePrune" for cu in compiled_net.genn_model.custom_updates.values())
+
+
+_EVC = {"n": 0, "at": [int(x) for x in (os.environ.get("EVENT_CHECK_AT") or (
+    "3200,20000,60000,150000" if isinstance(HP["hidden_rule"], dict) and HP["hidden_rule"].get("event_check")
+    else "")).split(",") if x]}
 
 
 def gradient_learn():
+    _EVC["n"] += 1
+    if _EVC["at"] and _EVC["n"] in _EVC["at"]:            # TEMP: event-driven rule vs its per-step shadow
+        if os.environ.get("EVENT_NANS"):
+            _sg = compiled_net.genn_model.synapse_populations["Conn_Pop0_Pop1"]
+            for k in ("g", "epsilonA", "eFiltered", "RLTrace", "OptM", "OptS"):
+                _sg.vars[k].pull_from_device()
+            gg = np.array(_sg.vars["g"].values); pre = np.array(_sg.get_sparse_pre_inds()); post = np.array(_sg.get_sparse_post_inds())
+            prev_ok = {}
+            for k in ("LastEvt", "PrevEvt", "ZAtEvt", "PrevZ", "ZFilter"):
+                try:
+                    _sg.pre_vars[k].pull_from_device(); prev_ok[k] = np.asarray(_sg.pre_vars[k].view).ravel()
+                except Exception:
+                    pass
+            _sg.extra_global_params["EvArc"].pull_from_device()
+            arcv = np.asarray(_sg.extra_global_params["EvArc"].view).reshape(17, -1, 24)
+            i0 = int(np.flatnonzero(~np.isfinite(gg))[0]) if not np.all(np.isfinite(gg)) else 123
+            ip, jp = pre[i0], post[i0]
+            print(f"[dbg] step {_EVC['n']} syn {i0} pre {ip} post {jp}: " +
+                  " ".join(f"{k}={np.array(_sg.vars[k].values)[i0]:.4g}" for k in ("g", "epsilonA", "eFiltered", "RLTrace", "OptM", "OptS")) +
+                  " | " + " ".join(f"{k}={v_[ip]:.4g}" for k, v_ in prev_ok.items()) +
+                  f" | arc P diag slots: {[tuple(np.round(arcv[sl, jp, [0,2,5]],3)) for sl in range(0, 6)]}", flush=True)
+            for _name, _sg in compiled_net.genn_model.synapse_populations.items():
+                bad = []
+                for k in ("g", "epsilonA", "eFiltered", "RLTrace", "OptM", "OptS"):
+                    if k in _sg.vars:
+                        _sg.vars[k].pull_from_device(); a_ = np.array(_sg.vars[k].values)
+                        if not np.all(np.isfinite(a_)): bad.append(f"{k}:{int(np.sum(~np.isfinite(a_)))}")
+                if "EvArc" in _sg.extra_global_params:
+                    e_ = _sg.extra_global_params["EvArc"]; e_.pull_from_device(); a_ = np.asarray(e_.view)
+                    if not np.all(np.isfinite(a_)): bad.append(f"EvArc:{int(np.sum(~np.isfinite(a_)))}")
+                    bad.append(f"slot0 p11={a_[0]:.3f}")
+                if bad: print(f"[nan] step {_EVC['n']} {_name}: {bad}", flush=True)
+        worst, ev, ref = {}, [], []
+        for _name, _sg in compiled_net.genn_model.synapse_populations.items():
+            if "RefP" in _sg.vars:
+                pairs = (("RLNoisePtrace", "RefP", "P"), ("RLNoiseGtrace", "RefG", "G"))
+            elif "RefEps" in _sg.vars:
+                pairs = (("epsilonA", "RefEps", "eps"), ("eFiltered", "RefEF", "eF"), ("RLTrace", "RefR", "R"))
+            else:
+                continue
+            v = {}
+            for k in [x for pr in pairs for x in pr[:2]] + ["DeltaG", "EvDGTot", "RefDG", "EvDW", "RefDW"]:
+                _sg.vars[k].pull_from_device(); v[k] = np.array(_sg.vars[k].values, dtype=np.float64)
+            for a_, b_, lab in pairs:
+                worst[lab] = max(worst.get(lab, 0), np.abs(v[a_] - v[b_]).max() / (np.abs(v[b_]).max() + 1e-30))
+            tot = v["EvDGTot"] + v["DeltaG"]
+            worst["DG"] = max(worst.get("DG", 0), np.abs(tot - v["RefDG"]).max() / (np.abs(v["RefDG"]).max() + 1e-30))
+            ev.append(v["EvDW"]); ref.append(v["RefDW"])
+        ev, ref = np.concatenate(ev), np.concatenate(ref)
+        big = np.abs(ref) > np.percentile(np.abs(ref), 50)
+        print(f"[evcheck] after {_EVC['n']} steps: traces max rel err " +
+              " ".join(f"{k}={x:.2e}" for k, x in worst.items()) +
+              f" | dW ratio {np.sum(np.abs(ev[big])) / np.sum(np.abs(ref[big])):.3f}, corr {np.corrcoef(ev, ref)[0, 1]:.4f},"
+              f" same sign {np.mean(np.sign(ev[big]) == np.sign(ref[big])):.3f}", flush=True)
+        if _EVC["n"] == max(_EVC["at"]):
+            raise SystemExit(0)
     if _HAS_GRADIENT_LEARN:          # (with fuse_optimiser, the hidden weights are updated in the synapse dynamics)
         compiled_net.genn_model.custom_update("GradientLearn")
     if SPLIT_LEARN:
@@ -2266,11 +2346,12 @@ with open(CSV_OUTPUT, "w", newline="") as f:
         "rho_bar"                # reward centring: the running average-reward estimate (0 without centring)
     ])
 
+# per-timestep value trace (hundreds of MB per run): only with trace_log on, which is off by default
 TRACE_LOG_PATH = f"outputs/complete_value_traces/{CSV_PREFIX}({REPETITION}).csv"
-os.makedirs(os.path.dirname(TRACE_LOG_PATH), exist_ok=True)
-
-if os.path.exists(TRACE_LOG_PATH):
-    os.remove(TRACE_LOG_PATH)
+if HP["trace_log"]:
+    os.makedirs(os.path.dirname(TRACE_LOG_PATH), exist_ok=True)
+    if os.path.exists(TRACE_LOG_PATH):
+        os.remove(TRACE_LOG_PATH)
 
 trace_logger = AsyncTraceLogger(TRACE_LOG_PATH) if HP["trace_log"] else snake_hparams.NullLogger()
 
@@ -2923,7 +3004,7 @@ def train_snake_agent_with_ipc(episodes=10000,
                                               max_frac=float(ar.get("max_frac", 0.005)),
                                               log_path=f"outputs/{CSV_PREFIX}({REPETITION})_rewiring.csv")
                 rewirer()
-            if HP["dale"] is not None and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
+            if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")
 

@@ -13,3 +13,8 @@ runner_*_Release.*
 ml_genn/build
 
 personal
+outputs/
+snake_checkpoints*
+img/
+arch_search/
+.vscode/

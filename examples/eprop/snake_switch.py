@@ -689,7 +689,7 @@ class ProbeRecorder:
             return np.stack([r[i] for r in rows])
         out = {}
         for name, rows in (("first", self.first), ("last", list(self.last))):
-            out[f"{name}_x"] = stack(rows, 0, np.float32, 0)
+            out[f"{name}_x"] = stack(rows, 0, np.float16, 0)      # float16: half the file, ample for decoding
             out[f"{name}_y"] = stack(rows, 1, np.float32, 7)
             out[f"{name}_extra"] = stack(rows, 2, np.float32, len(self.EXTRA))
             out[f"{name}_inp"] = stack(rows, 3, np.uint8, 0)

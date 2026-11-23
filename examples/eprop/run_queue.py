@@ -10,7 +10,8 @@ queue.json: a list of jobs (later edits and appended jobs are picked up between 
       {"name": "deep8_event", "config": "configs/foo.json",          # optional base config (json of hparams)
        "overrides": {"hidden_rule": {"event_driven": 16}},           # optional: merged over the base config
        "seeds": [0, 1, 2],                                           # one job per seed (default [0])
-       "min_episodes_out": 100},                                     # optional: done only with >= this many rows
+       "min_episodes_out": 100,                                      # optional: done only with >= this many rows
+       "env": {"SOME_VAR": "1"}},                                    # optional: extra environment for this job
       {"name": "baseline", "overrides": {"lr": 1e-6}, "seeds": [0, 1]},
       {"name": "depth16", "depth": 16, "move_steps_per_layer": 2.5, "seeds": [0, 1, 2]}
     ]
@@ -189,7 +190,8 @@ def cmd_run(args):
             state.save()
             print(f"{now()} start {key} (attempt {st['attempts']})", flush=True)
             t0 = time.time()
-            code, pid = run_job(job, seed, cfg, runs_dir / f"{key}.log", args.env)
+            code, pid = run_job(job, seed, cfg, runs_dir / f"{key}.log",
+                                {**args.env, **{k: str(v) for k, v in job.get("env", {}).items()}})
             rows, last = output_rows(job["name"], seed)
             need = int(job.get("min_episodes_out", 1))
             ok = code == 0 and rows >= need
