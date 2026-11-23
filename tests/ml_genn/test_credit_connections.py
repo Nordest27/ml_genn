@@ -1,24 +1,24 @@
-"""network.credit (snake_network.add_credit_connections): credit connections for the learned learning signal."""
+"""network.credit (netspec.add_credit_connections): credit connections for the learned learning signal."""
 import os
 import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
 
 
 def _built(credit, layers=1, reward_pool=None, reward_links=None):
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(0)
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": layers, "hid_e": 6, "hid_i": 4, "fan_in": 50,
                "network": {"fields": {"shape": 4}, "credit": credit, "reward_pool": reward_pool,
                                        "reward_links": reward_links}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
-    return snake_network.build_network(spec, default_params)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
+    return netspec.build_network(spec, default_params)
 
 
 def test_credit_connections_wiring():
@@ -153,7 +153,7 @@ def test_route_links_reverse_the_network_wiring():
 
 
 def test_route_links_local_topology_prefers_near_neurons():
-    import snake_network
+    from rl.agent import network as netspec
     b = _built(None, reward_links={"channel": "route", "topology": "local", "k": 6, "sigma": 1.0, "init": "zero"})
     links = [c for c in b.network.connections if getattr(c, "is_route", False)]
     assert links
@@ -161,8 +161,8 @@ def test_route_links_local_topology_prefers_near_neurons():
     dists, rnd = [], []
     rng = np.random.default_rng(0)
     for c in links:
-        sp = snake_network.volume_positions(tuple(c.source().shape) + (1,) * (3 - len(c.source().shape)), side, False)
-        tp = snake_network.volume_positions(tuple(c.target().shape) + (1,) * (3 - len(c.target().shape)), side, False)
+        sp = netspec.volume_positions(tuple(c.source().shape) + (1,) * (3 - len(c.source().shape)), side, False)
+        tp = netspec.volume_positions(tuple(c.target().shape) + (1,) * (3 - len(c.target().shape)), side, False)
         pre, post = np.asarray(c.connectivity.pre_ind), np.asarray(c.connectivity.post_ind)
         assert not np.any((c.source() is c.target()) & (pre == post))          # no self links
         d = np.abs(sp[pre, :2] - tp[post, :2]); d = np.minimum(d, side - d); dists.append(np.hypot(*d.T))
@@ -177,38 +177,38 @@ def test_route_links_local_topology_prefers_near_neurons():
 
 
 def test_motor_pools_contiguous_and_pool_relay():
-    import snake_network
-    p = snake_network.motor_pools(4 * 4 * 2, 4, 0, "contiguous", (4, 4, 2))
+    from rl.agent import network as netspec
+    p = netspec.motor_pools(4 * 4 * 2, 4, 0, "contiguous", (4, 4, 2))
     assert np.array_equal(np.bincount(p), [8, 8, 8, 8])
     q = p.reshape(4, 4, 2)
     assert np.all(q[:2, :2] == 0) and np.all(q[:2, 2:] == 1) and np.all(q[2:, :2] == 2) and np.all(q[2:, 2:] == 3)
-    s = snake_network.motor_pools(6 * 4, 2, 0, "contiguous", (6, 4))
+    s = netspec.motor_pools(6 * 4, 2, 0, "contiguous", (6, 4))
     assert np.array_equal(np.bincount(s), [12, 12])
-    r = snake_network.motor_pools(40, 4, 3)
+    r = netspec.motor_pools(40, 4, 3)
     assert np.array_equal(np.bincount(r), [10, 10, 10, 10])
     with pytest.raises(ValueError):
-        snake_network.motor_pools(40, 4, 3, "stripes", (4, 10))
+        netspec.motor_pools(40, 4, 3, "stripes", (4, 10))
 
 
 def test_headless_pool_credit_builds_relays_and_motor_rule():
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(0)
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": 1, "hid_e": 6, "hid_i": 4, "fan_in": 50,
                "network": {"fields": {"shape": 4}},
                "headless": {"seed": 0, "pools": "contiguous", "pool_credit": True, "pool_homeo": 1e-4}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     assert spec.motor_pool_layout == "contiguous" and spec.motor_pool_credit and spec.motor_pool_bias
     assert spec.motor_rule["pool_noise"] is True
-    b = snake_network.build_network(spec, default_params)
+    b = netspec.build_network(spec, default_params)
     relays = [c for c in b.network.connections if getattr(c, "is_pool", False)]
     assert len(relays) == 1
     fld = b.fields[0]
     assert relays[0].source() is fld and relays[0].target() is fld and getattr(fld, "pool_bias", False)
     n = int(np.prod(fld.shape))
-    pools = snake_network.motor_pools(n, 4, 0, "contiguous", tuple(fld.shape))
+    pools = netspec.motor_pools(n, 4, 0, "contiguous", tuple(fld.shape))
     pre, post = np.asarray(relays[0].connectivity.pre_ind), np.asarray(relays[0].connectivity.post_ind)
     assert np.all(pools[pre] == pools[post]) and len(pre) == sum(np.bincount(pools) ** 2)
 
@@ -216,11 +216,11 @@ def test_headless_pool_credit_builds_relays_and_motor_rule():
 @pytest.mark.parametrize("mode", ["credit", "inject"])
 def test_local_noise_relays(mode):
     b = _built(None)
-    import snake_network
+    from rl.agent import network as netspec
     spec_ln = {"sigma": 1.0, "mode": mode}
-    snake_network.add_local_noise(b, spec_ln, None)
+    netspec.add_local_noise(b, spec_ln, None)
     relays = [c for c in b.network.connections if getattr(c, "is_pool", False)]
-    alif = [p for p in b.hidden if isinstance(p.neuron, snake_network.AdaptiveLeakyIntegrateFire)]
+    alif = [p for p in b.hidden if isinstance(p.neuron, netspec.AdaptiveLeakyIntegrateFire)]
     assert len(relays) == len(alif) and all(c.source() is c.target() for c in relays)
     for c in relays:
         n = int(np.prod(c.target().shape))
@@ -246,23 +246,23 @@ def test_headless_route_pool_overlay_without_fields():
     """The generalised e-prop overlay on a headless network without fields: the motor pools are the last layer's E
     neurons, which get the motor rule (pool_noise + overrides), pool relays, and route links back along the wiring."""
     import json, pathlib
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(0)
-    over = json.loads((pathlib.Path(snake_network.__file__).parent / "configs" / "route_pool_2026-11-16" /
+    over = json.loads((pathlib.Path(netspec.__file__).parents[2] / "configs" / "route_pool_2026-11-16" /
                        "route_pool.json").read_text())
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": 2, "hid_e": 6, "hid_i": 4, "fan_in": 50})
     for k, v in over.items():
         hp[k] = {**(hp.get(k) or {}), **v} if isinstance(v, dict) and isinstance(hp.get(k), dict) else v
     hp["headless"] = {"seed": 0, **over["headless"]}
     hp["network"] = {**hp["network"], "fields": None}         # no fields: the last layer is the motor population
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     assert spec.fields is None
     assert spec.motor_rule["pool_noise"] is True and spec.motor_rule["gradient"] == 1.0
     assert spec.motor_rule["route_msg_own"] is False          # inherited from the hidden rule (unused: pool noise)
-    b = snake_network.build_network(spec, default_params)
+    b = netspec.build_network(spec, default_params)
     last_e = b.layers[-1][0]
     assert b.population_rules[last_e] is spec.motor_rule
     relays = [c for c in b.network.connections if getattr(c, "is_pool", False)]
@@ -274,25 +274,25 @@ def test_headless_route_pool_overlay_without_fields():
 def test_direct_route_links_fill_the_influence_cone():
     """topology 'direct': feedback links only from the motor population, into every hidden population that can reach
     it, at most k per neuron, all within cutoff * sigma_h (sheet distance), and wider cones for deeper populations."""
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(0)
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": 3, "hid_e": 8, "hid_i": 4, "fan_in": 50,
                "network": {"fields": None, "reward_links": {"channel": "route", "topology": "direct", "init": "random",
                                                            "k": 6, "sigma": 1.0, "sigma_per_hop": 1.5, "cutoff": 2.0}},
                "hidden_rule": {"preset": "proposed", "route": 1.0, "route_eta": 0.0, "route_msg_own": False,
                                "route_gate": "activity", "route_trust": "scale"},
                "headless": {"seed": 0, "pool_credit": True}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
-    b = snake_network.build_network(spec, default_params)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    b = netspec.build_network(spec, default_params)
     motor = b.motor_population
     assert motor is b.layers[-1][0]
     links = [c for c in b.network.connections if getattr(c, "is_route", False)]
     assert links and all(c.source() is motor for c in links)
-    hops = snake_network._forward_hops(b, motor)
-    pos, side = snake_network._hidden_positions(b, spec, {c.target() for c in links} | {motor})
+    hops = netspec._forward_hops(b, motor)
+    pos, side = netspec._hidden_positions(b, spec, {c.target() for c in links} | {motor})
     mean_d = {}
     for c in links:
         tgt = c.target(); h = hops[tgt]; sg = 1.0 + 1.5 * (h - 1)
@@ -314,15 +314,15 @@ def test_direct_route_links_fill_the_influence_cone():
 def test_headless_pool_options_with_a_noise_free_rule_explain_themselves(headless):
     """pool_credit / noise terms in motor_rule on top of the noise-free e-prop rule (surrogate e-prop): a clear error
     that says why; pool_homeo alone is fine."""
-    import snake_hparams
-    import snake_network
-    hp = dict(snake_hparams.DEFAULTS)
+    from rl import config
+    from rl.agent import network as netspec
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": 1, "hid_e": 6, "hid_i": 4, "fan_in": 50, "hidden_rule": "eprop",
                "headless": {"seed": 0, "surrogate_tau": "auto", **headless}})
     with pytest.raises(ValueError, match="surrogate already feeds back"):
-        snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+        netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     hp["headless"] = {"seed": 0, "surrogate_tau": "auto", "pool_homeo": 1e-4}
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     assert spec.motor_pool_bias and spec.motor_rule is None
 
 
@@ -330,21 +330,21 @@ def test_headless_motor_feedback_without_explicit_feedback():
     """Headless with fields: the motor pools' membership feedback is built even with explicit_feedback False (which
     then only drops the hidden layers' random feedback); headless feedback_fixed marks it frozen, and the compiler
     leaves frozen feedback out of the optimiser."""
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(0)
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": 2, "hid_e": 6, "hid_i": 4, "fan_in": 50,
                "network": {"fields": {"shape": 4}}, "explicit_feedback": False,
                "headless": {"seed": 0, "feedback_fixed": True}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3)
     assert spec.explicit_feedback is False and spec.motor_feedback_fixed
-    b = snake_network.build_network(spec, default_params)
+    b = netspec.build_network(spec, default_params)
     fb = [c for c in b.network.connections if c.is_feedback and c.name.endswith("policy_feedback")]
     assert len(fb) == 1 and fb[0].source() is b.fields[0] and getattr(fb[0], "frozen_feedback", False)
     assert not [c for c in b.network.connections if c.is_feedback and c.name.endswith("value_feedback")]
     hp["explicit_feedback"] = True; hp["headless"] = {"seed": 0}
-    b2 = snake_network.build_network(snake_network.spec_from_hparams(hp, (20, 20, 3), 4, channels=3), default_params)
+    b2 = netspec.build_network(netspec.spec_from_hparams(hp, (20, 20, 3), 4, channels=3), default_params)
     fb2 = [c for c in b2.network.connections if c.is_feedback and c.name.endswith("policy_feedback")]
     assert len(fb2) > len(fb) and not any(getattr(c, "frozen_feedback", False) for c in fb2)

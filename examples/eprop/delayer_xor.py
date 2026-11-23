@@ -66,7 +66,9 @@ from ml_genn.compilers.eprop_compiler import default_params
 from ml_genn.utils.data import preprocess_spikes
 from ml_genn.utils.callback_list import CallbackList
 
-from performance_visualizer import PerformanceVisualizer
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))     # the rl package (its visualiser)
+from rl.utils.performance_visualizer import PerformanceVisualizer
 
 
 # ===========================================================================

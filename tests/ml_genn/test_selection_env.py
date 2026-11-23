@@ -3,8 +3,9 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
-import snake_switch  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
+from rl import envs, monitors  # noqa
+from rl.agent import motor  # noqa: E402
 
 
 def _play(env, policy, episodes):
@@ -20,7 +21,7 @@ def _play(env, policy, episodes):
 
 
 def test_selection_env_rewards_and_episode_structure():
-    env = snake_switch.SelectionEnv(30, (10, 10, 3), n_candidates=8, seed=0)
+    env = envs.SelectionEnv(30, (10, 10, 3), n_candidates=8, seed=0)
     obs = env.reset()
     assert obs.shape == (10, 10, 3) and env.wait_count == 30
     # the oracle commits exactly to good candidates: 1 - P(no good among 8) = 1 - 0.75^8
@@ -32,13 +33,13 @@ def test_selection_env_rewards_and_episode_structure():
 
 
 def test_motor_pools_are_a_balanced_partition():
-    import snake_network
-    pools = snake_network.motor_pools(48, 4, seed=3)
+    from rl.agent import network as netspec
+    pools = netspec.motor_pools(48, 4, seed=3)
     assert sorted(np.bincount(pools).tolist()) == [12, 12, 12, 12]
 
 
 def test_selection_env_switch_changes_the_required_features():
-    env = snake_switch.SelectionEnv(0, (10, 10, 3), n_candidates=8, seed=0, switch_moves=50, required_after=[(2, 3)])
+    env = envs.SelectionEnv(0, (10, 10, 3), n_candidates=8, seed=0, switch_moves=50, required_after=[(2, 3)])
     seen = []                              # (switches, ctype, good) at each decision, judged before the step
     for _ in range(200):
         env.reset()

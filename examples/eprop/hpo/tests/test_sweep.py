@@ -8,7 +8,7 @@ import pytest
 HPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HPO)); sys.path.insert(0, str(HPO.parent))
 import sweep          # noqa: E402
-import snake_hparams  # noqa: E402
+from rl import config  # noqa: E402
 
 SMALL = {"n": 8, "rungs": [2e5, 6e5], "seeds": [1, 2], "keep": 1 / 4, "window": 1 / 3, "gates": {}}
 
@@ -49,8 +49,8 @@ def test_study_runs_resumes_and_writes_a_usable_best(env, monkeypatch):
     assert best["_meta"]["config"] == max(r1, key=r1.get)
     # usable by the Snake script and the compiler
     path = env / "best.json"; path.write_text(json.dumps(best))
-    monkeypatch.setenv("SNAKE_CONFIG", str(path))
-    hp = snake_hparams.load()
+    monkeypatch.setenv("RL_CONFIG", str(path))
+    hp = config.load()
     from ml_genn.compilers.eprop import get_hidden_rule
     rule = get_hidden_rule(hp["hidden_rule"])
     assert rule.drift == 1.0 and rule.gradient == 1.0
@@ -86,7 +86,7 @@ def test_window_rate_is_per_env_step():
 
 def test_promoted_runs_reuse_their_build(env):
     sweep.run_study("toy", env, jobs=2)
-    links = {p.resolve() for p in (env / "toy" / "runs").glob(f"*/{sweep.CODE_DIR}")}
+    links = {p.resolve() for p in (env / "toy" / "runs").glob("*/*EPropCompiler_CODE")}
     # rung 0: 8 configs x seed 0; rung 1: 2 configs x seeds 0, 1 -> seed 0 reuses rung 0's build
     assert len(links) == 8 + 2
     assert sweep.code_key({"lr": 1, "seed": 0, "max_timesteps": 5}) == sweep.code_key({"lr": 1, "seed": 0})
@@ -159,11 +159,11 @@ def test_whole_variant_grid(env):
     assert {c["hidden_rule"]["preset"] for c in cfgs} == {"proposed", "eprop"}
     assert any(c.get("optimise_feedback") for c in cfgs) and all(c["lr"] == 1e-5 for c in cfgs)
     path = env / "cfg.json"; path.write_text(json.dumps(cfgs[0]))
-    import os; os.environ["SNAKE_CONFIG"] = str(path)
+    import os; os.environ["RL_CONFIG"] = str(path)
     try:
-        snake_hparams.load()                                 # _meta is accepted by the Snake script
+        config.load()                                 # _meta is accepted by the Snake script
     finally:
-        del os.environ["SNAKE_CONFIG"]
+        del os.environ["RL_CONFIG"]
 
 
 def test_switch_sequence_follows_the_run_seed():

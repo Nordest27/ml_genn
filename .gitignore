@@ -18,3 +18,4 @@ snake_checkpoints*
 img/
 arch_search/
 .vscode/
+rl_checkpoints/

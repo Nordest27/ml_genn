@@ -1,9 +1,9 @@
-"""Stand-in for run_headless.py in the tests: writes a Snake-like CSV whose reward rate rises over time
+"""Stand-in for rl/run_headless.py in the tests: writes a Snake-like CSV whose reward rate rises over time
 towards a level that peaks at lr = 8e-6 and LogSynSig = 0.3 (plus seed noise)."""
 import json, math, os
 import numpy as np
 
-cfg = json.load(open(os.environ["SNAKE_CONFIG"]))
+cfg = json.load(open(os.environ["RL_CONFIG"]))
 rule = cfg.get("hidden_rule") or {}
 sig = rule.get("log_syn_sigma", 0.0) if isinstance(rule, dict) else 0.0
 if cfg.get("lr", 1e-5) > 4.5e-5:

@@ -5,22 +5,22 @@ import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
 
 
 def _built(layers, fields_extra=None):
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": layers, "hid_e": 6, "hid_i": 4, "fan_in": 50,
                "local": {"sigma_cells": 0.75, "p_max": 0.791, "input_sigma_cells": 1.857, "inhibition_scale": 7.963,
                          "feedforward_inhibition": True, "p_global": 0.0, "inhibition_sigma_ratio": 1.891,
                          "input_sigma_ref": "source"},
                "network": {"fields": {"shape": 4, "conn": {"sigma_cells": 1.124, "mean_scale": 1.03},
                                       **(fields_extra or {})}}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
-    return spec, snake_network.build_network(spec, default_params)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
+    return spec, netspec.build_network(spec, default_params)
 
 
 def _into_policy_field(built):

@@ -3,8 +3,8 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
-import cnn_head  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
+from rl.agent import cnn_head  # noqa: E402
 
 
 def test_cnn_head_gradients_match_finite_differences():

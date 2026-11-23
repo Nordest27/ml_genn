@@ -1,18 +1,19 @@
-"""The two-link arm task (snake_switch.ArmEnv), its agonist-antagonist decoder and its Gaussian surrogate."""
+"""The two-link arm task (envs.ArmEnv), its agonist-antagonist decoder and its Gaussian surrogate."""
 import os
 import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
-import snake_switch  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
+from rl import envs, monitors  # noqa
+from rl.agent import motor  # noqa: E402
 
 SHAPE = (20, 20, 3)
 
 
 def _env(**kw):
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, **kw)
+    e = envs.ArmEnv(0, SHAPE, seed=0, **kw)
     e.reset()
     return e
 
@@ -27,7 +28,7 @@ def test_forward_kinematics_and_limits():
 
 
 def test_targets_are_reachable_and_away_from_the_hand():
-    e = snake_switch.ArmEnv(0, SHAPE, seed=1)
+    e = envs.ArmEnv(0, SHAPE, seed=1)
     for _ in range(200):
         e.reset()
         r = np.linalg.norm(e.target)
@@ -66,7 +67,7 @@ def test_view_channels():
 
 
 def test_the_arm_moves_every_step_and_the_bookkeeping_window_cycles():
-    e = snake_switch.ArmEnv(2, SHAPE, seed=0, max_steps=1000)
+    e = envs.ArmEnv(2, SHAPE, seed=0, max_steps=1000)
     e.reset()
     e.target = np.array([10.0, 10.0])                     # never reached
     counts = []
@@ -77,7 +78,7 @@ def test_the_arm_moves_every_step_and_the_bookkeeping_window_cycles():
         assert not np.allclose(e.theta, t0)               # every step moves the shoulder
     assert counts == [2, 1, 0, 2, 1, 0]                   # wait_count only cycles (the loop's per-move cadence)
     # the move log's cosine: the hand's displacement over the last window
-    e2 = snake_switch.ArmEnv(0, SHAPE, seed=0, max_steps=1000)
+    e2 = envs.ArmEnv(0, SHAPE, seed=0, max_steps=1000)
     e2.reset(); h0, o0 = e2.hand(), e2.offset
     e2.step([0.5, -0.5])
     dh = e2.hand() - h0
@@ -85,12 +86,12 @@ def test_the_arm_moves_every_step_and_the_bookkeeping_window_cycles():
 
 
 def test_joint_velocities_decoder():
-    w = snake_switch.joint_velocities([3.0, 1.0, 0.0, 0.0], gain=1.0)
+    w = motor.joint_velocities([3.0, 1.0, 0.0, 0.0], gain=1.0)
     assert np.allclose(w, [0.5, 0.0])                     # silent joint: 0
-    w = snake_switch.joint_velocities([1.0, 3.0, 2.0, 2.0], gain=3.0)
+    w = motor.joint_velocities([1.0, 3.0, 2.0, 2.0], gain=3.0)
     assert np.allclose(w, [-1.0, 0.0])                    # clipped
     with pytest.raises(ValueError):
-        snake_switch.joint_velocities([1.0, 2.0, 3.0], gain=1.0)
+        motor.joint_velocities([1.0, 2.0, 3.0], gain=1.0)
 
 
 def test_joint_surrogate_score():
@@ -98,7 +99,7 @@ def test_joint_surrogate_score():
     omega = np.array([0.2, -0.4])
     acts, pgs = [], []
     for _ in range(4000):
-        a, pg, _ = snake_switch.joint_surrogate(omega, 0.3, rng)
+        a, pg, _ = motor.joint_surrogate(omega, 0.3, rng)
         acts.append(a); pgs.append(pg)
     acts, pgs = np.array(acts), np.array(pgs)
     assert np.allclose(pgs[:, 0], -pgs[:, 1]) and np.allclose(pgs[:, 2], -pgs[:, 3])   # flexor / extensor
@@ -111,16 +112,16 @@ def test_joint_surrogate_score():
     class Fixed:
         def standard_normal(self, shape):
             return np.array([1.0, -2.0])
-    a, pg, _ = snake_switch.joint_surrogate(np.array([0.2, -0.9]), 0.3, Fixed())
+    a, pg, _ = motor.joint_surrogate(np.array([0.2, -0.9]), 0.3, Fixed())
     assert np.allclose(pg, [-1.0, 1.0, 2.0, -2.0])
     assert np.allclose(a, [0.5, -1.0])                     # 0.2 + 0.3, and -0.9 - 0.6 clipped to -1
 
 
 def test_bad_arm_parameters():
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, l1=0.6, l2=0.6)
+        envs.ArmEnv(0, SHAPE, l1=0.6, l2=0.6)
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, min_reach=0.9)
+        envs.ArmEnv(0, SHAPE, min_reach=0.9)
 
 
 def test_joint_surrogate_ornstein_uhlenbeck_noise():
@@ -136,15 +137,15 @@ def test_joint_surrogate_ornstein_uhlenbeck_noise():
             x = rng.standard_normal(shape); xs.append(x.copy()); return x
     r = Rec()
     for _ in range(40000):
-        a, pg, state = snake_switch.joint_surrogate(omega, sig, r, rho=rho, state=state)
+        a, pg, state = motor.joint_surrogate(omega, sig, r, rho=rho, state=state)
         ns.append(state.copy()); pgs.append(pg)
     ns, pgs, xs = np.array(ns), np.array(pgs), np.array(xs)
     assert np.allclose(ns[1000:].var(0), 1.0, atol=0.15)
     lag1 = [np.corrcoef(ns[1000:-1, j], ns[1001:, j])[0, 1] for j in range(2)]
     assert np.allclose(lag1, rho, atol=0.02)
     assert np.allclose(pgs[:, [0, 2]], -xs) and np.allclose(pgs[:, [1, 3]], xs)
-    a0, pg0, n0 = snake_switch.joint_surrogate(np.array([0.1, 0.2]), 0.3, np.random.default_rng(5))
-    a1, pg1, n1 = snake_switch.joint_surrogate(np.array([0.1, 0.2]), 0.3, np.random.default_rng(5), rho=0.0,
+    a0, pg0, n0 = motor.joint_surrogate(np.array([0.1, 0.2]), 0.3, np.random.default_rng(5))
+    a1, pg1, n1 = motor.joint_surrogate(np.array([0.1, 0.2]), 0.3, np.random.default_rng(5), rho=0.0,
                                                state=np.array([3.0, 3.0]))
     assert np.allclose(a0, a1) and np.allclose(pg0, pg1)       # rho = 0 ignores the state
 
@@ -152,7 +153,7 @@ def test_joint_surrogate_ornstein_uhlenbeck_noise():
 def test_curriculum_raises_the_level_with_the_reach_rate():
     """The level starts at `start`; while it is low, targets start close and the radius is large; it rises by `step`
     once the reach rate over `window` episodes reaches `threshold`, up to 1 (the task's own radius and full reach)."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, max_steps=300,
+    e = envs.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, max_steps=300,
                             curriculum={"window": 10, "threshold": 0.5, "step": 0.5})
     e.reset()
     assert e.level == 0.0 and np.isclose(e.cur_radius, 0.25)
@@ -173,7 +174,7 @@ def test_curriculum_raises_the_level_with_the_reach_rate():
 def test_continuous_mode_staircase_and_sign_reward():
     """continuous: no reset on a reach or a timeout (a new target appears, the level steps up / down), done only every
     segment_steps, and reset() keeps the pose and the target; reward_mode "sign": +-sign_reward per step."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, target_steps=20, segment_steps=50,
+    e = envs.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, target_steps=20, segment_steps=50,
                             reward_mode="sign", sign_reward=0.1, curriculum={"up": 0.2, "down": 0.1, "start": 0.5})
     e.reset()
     t0 = e.target.copy()
@@ -197,7 +198,7 @@ def test_continuous_mode_staircase_and_sign_reward():
 def test_episode_per_target_with_reach_only_reward():
     """continuous + episode_per_target: a reach (reward = reach_reward only) or a timeout ends the episode; reset() keeps
     the pose and draws the next target; reward_mode "reach" pays nothing on the way."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, episode_per_target=True,
+    e = envs.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, episode_per_target=True,
                             target_steps=10, reward_mode="reach", curriculum={"start": 0.5})
     e.reset()
     for _ in range(9):
@@ -214,11 +215,11 @@ def test_episode_per_target_with_reach_only_reward():
     pose = e.theta.copy(); e.reset()
     assert np.allclose(e.theta, pose)
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, episode_per_target=True)
+        envs.ArmEnv(0, SHAPE, episode_per_target=True)
 
 
 def test_progress_reward_fades_with_the_level():
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, episode_per_target=True,
+    e = envs.ArmEnv(0, SHAPE, seed=0, joint_speed=0.02, continuous=True, episode_per_target=True,
                             curriculum={"start": 0.25}, progress_fade=0.5)
     e.reset()
     d0 = np.linalg.norm(e.offset); _, r, _ = e.step([0.4, -0.2]); d1 = np.linalg.norm(e.offset)
@@ -227,13 +228,13 @@ def test_progress_reward_fades_with_the_level():
     _, r, d = e.step([0.4, -0.2])
     assert r == 0.0 or d                                          # faded out: only a reach pays
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, progress_fade=0.5)          # needs a curriculum
+        envs.ArmEnv(0, SHAPE, progress_fade=0.5)          # needs a curriculum
 
 
 def test_point_mode_egocentric():
     """kinematics "point" + view "ego": the action is the hand's velocity on an open plane; the hand sits at the centre
     of the view and the target at its offset; targets start within the band; an ideal controller climbs to level 1."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, kinematics="point", view="ego", joint_speed=0.02, continuous=True,
+    e = envs.ArmEnv(0, SHAPE, seed=0, kinematics="point", view="ego", joint_speed=0.02, continuous=True,
                             episode_per_target=True, curriculum={}, blob=3)
     e.reset()
     obs = e.get_local_img_observation()
@@ -249,14 +250,14 @@ def test_point_mode_egocentric():
             e.reset()
     assert e.level == 1.0 and e.timeouts == 0
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, view="ego")                        # ego with the arm: not supported
+        envs.ArmEnv(0, SHAPE, view="ego")                        # ego with the arm: not supported
 
 
 def test_polar_mode():
     """kinematics "polar": a telescoping arm (angle, length); joint 0 turns it by joint_speed radians, joint 1 extends
     it by joint_speed x mid-reach; length clipped to [min_reach / 2, l1 + l2]; a controller that turns toward the
     target's angle and extends toward its distance climbs to level 1."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, kinematics="polar", joint_speed=0.02, continuous=True,
+    e = envs.ArmEnv(0, SHAPE, seed=0, kinematics="polar", joint_speed=0.02, continuous=True,
                             episode_per_target=True, curriculum={})
     e.reset()
     th = e.theta.copy()
@@ -286,7 +287,7 @@ def test_target_time_tracks_ideal_movement(kin):
     """target_time: the limit is slack x ideal_steps + min_steps (slack from `slack` at level 0 to `slack_hard` at
     level 1); ideal_steps is attainable: driving every motor at full speed toward the target's pose reaches it within
     ideal_steps + 1 steps."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=1, kinematics=kin, joint_speed=0.02, continuous=True, episode_per_target=True,
+    e = envs.ArmEnv(0, SHAPE, seed=1, kinematics=kin, joint_speed=0.02, continuous=True, episode_per_target=True,
                             target_time={"slack": 3.0, "slack_hard": 1.5, "min_steps": 10}, radius=0.02)
     for _ in range(20):
         e.reset()
@@ -316,11 +317,11 @@ def test_target_time_tracks_ideal_movement(kin):
                 break
         assert len(e.snake) > 1, (kin, ideal, k)
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, target_time={})                  # needs continuous
+        envs.ArmEnv(0, SHAPE, target_time={})                  # needs continuous
 
 
 def test_target_time_slack_follows_level():
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, continuous=True, curriculum={}, target_time={"slack": 4, "slack_hard": 2,
+    e = envs.ArmEnv(0, SHAPE, seed=0, continuous=True, curriculum={}, target_time={"slack": 4, "slack_hard": 2,
                                                                                             "min_steps": 0})
     e.reset()
     assert e._tlimit == int(np.ceil(4 * e.ideal_steps()))
@@ -333,7 +334,7 @@ def test_joint_view(kin):
     """view "joint": channel 0 a bump at the current pose, channel 1 at the target's pose, channel 2 at the pose error
     (centre = none); the error bump moves right / up when the target's angle / joint 1 is ahead; the pose bumps wrap
     around in the angle; target_pose puts the hand on the target."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=3, kinematics=kin, view="joint", joint_speed=0.02, continuous=True,
+    e = envs.ArmEnv(0, SHAPE, seed=3, kinematics=kin, view="joint", joint_speed=0.02, continuous=True,
                             episode_per_target=True)
     e.reset()
     assert np.allclose(e.hand(e.target_pose()), e.target)
@@ -349,14 +350,14 @@ def test_joint_view(kin):
     e.theta[0] = np.pi - 1e-3; e._render(); obs = e.get_local_img_observation()
     assert obs[peak(0)[0], 0, 0] > 0.3                                                   # the angle wraps
     with pytest.raises(ValueError):
-        snake_switch.ArmEnv(0, SHAPE, kinematics="point", view="joint")
+        envs.ArmEnv(0, SHAPE, kinematics="point", view="joint")
 
 
 @pytest.mark.parametrize("kin", ["arm", "polar"])
 def test_body_view(kin):
     """view "body": channel 0 the joint-space pose bump, channel 1 the hand (and, for the arm, the elbow at elbow_amp)
     in the workspace, channel 2 the target in the workspace; at the target the hand and target bumps coincide."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=3, kinematics=kin, view="body", joint_speed=0.02, continuous=True,
+    e = envs.ArmEnv(0, SHAPE, seed=3, kinematics=kin, view="body", joint_speed=0.02, continuous=True,
                             episode_per_target=True)
     e.reset()
     obs = e.get_local_img_observation()
@@ -375,12 +376,12 @@ def test_surrogate_gain_learns_the_decoder_jacobian():
     decoder's local Jacobian (shape: normalised to the mean |J|), and a saturated joint's gain decays toward 0;
     joint_surrogate with gains scales each pool's score by its gain (gains [1, -1] = the fixed surrogate)."""
     rng = np.random.default_rng(0)
-    sg = snake_switch.SurrogateGain(2, rate=0.1)
+    sg = motor.SurrogateGain(2, rate=0.1)
     base = np.array([0.30, 0.10, 2.0, 0.05])        # joint 0 in range (gain 1), joint 1 saturated (gain 3)
     for _ in range(3000):
         tr = base + 0.01 * rng.standard_normal(4)
-        sg.update(tr, np.concatenate([snake_switch.joint_velocities(tr[:2], 1.0),     # in range (0.5)
-                                      snake_switch.joint_velocities(tr[2:], 3.0)]))   # saturated (> 1)
+        sg.update(tr, np.concatenate([motor.joint_velocities(tr[:2], 1.0),     # in range (0.5)
+                                      motor.joint_velocities(tr[2:], 3.0)]))   # saturated (> 1)
     J = sg.J
     f, e = 0.30, 0.10
     true0 = np.array([2 * e, -2 * f]) / (f + e) ** 2
@@ -388,11 +389,11 @@ def test_surrogate_gain_learns_the_decoder_jacobian():
     assert np.abs(J[1]).max() < 0.05 * np.abs(J[0]).max()      # clipped at +1: no effect, no credit
     g = sg.gains()
     assert np.isclose(np.abs(g[0]).mean() * 2, np.abs(g[0]).sum()) and np.abs(g).mean() > 0
-    _, pg_fixed, _ = snake_switch.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1))
-    _, pg_unit, _ = snake_switch.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1),
+    _, pg_fixed, _ = motor.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1))
+    _, pg_unit, _ = motor.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1),
                                                  gains=np.array([[1.0, -1.0], [1.0, -1.0]]))
     assert np.allclose(pg_fixed, pg_unit)
-    _, pg, _ = snake_switch.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1), gains=g)
+    _, pg, _ = motor.joint_surrogate(np.zeros(2), 0.1, np.random.default_rng(1), gains=g)
     assert np.allclose(pg.reshape(2, 2), pg_fixed.reshape(2, 2)[:, :1] * g)
 
 
@@ -401,7 +402,7 @@ def test_hand_view(kin):
     """view "hand": the camera on the hand, the shoulder straight below; turning the whole scene about the shoulder
     leaves the image unchanged; for the polar arm extending moves the target down the frame and turning moves it
     sideways."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=4, kinematics=kin, view="hand", joint_speed=0.02, continuous=True,
+    e = envs.ArmEnv(0, SHAPE, seed=4, kinematics=kin, view="hand", joint_speed=0.02, continuous=True,
                             episode_per_target=True)
     e.reset()
     obs = e.get_local_img_observation().copy()
@@ -425,7 +426,7 @@ def test_coin_lights():
     """CoinGazeEnv: a body-centred frame of fixed size; only lit places (the player light around the body, the gaze
     light around the joystick's gaze point) show coins and floor; the gaze returns to the body when released and its
     reach is fixed; a touched coin pays and respawns; segments end every segment_steps; img() shows world and view."""
-    e = snake_switch.CoinGazeEnv(0, SHAPE, seed=0, n_coins=2, reach=0.6, light=0.3, segment_steps=500)
+    e = envs.CoinGazeEnv(0, SHAPE, seed=0, n_coins=2, reach=0.6, light=0.3, segment_steps=500)
     obs = e.reset()
     assert e.half == pytest.approx(0.9)
     assert obs[..., 0][9:11, 9:11].min() == 1.0 and obs[..., 0].sum() == 9          # the body at the centre
@@ -448,7 +449,7 @@ def test_coin_lights():
     e.body = np.array([0.95, 0.0]); e._render()
     o = e.get_local_img_observation()
     assert o[10, 9, 2] == 1.0 and o[10, 13, 2] == 0.0                                # the floor ends at the wall
-    b = snake_switch.CoinGazeEnv(0, SHAPE, seed=0, render="bumps"); b.reset()
+    b = envs.CoinGazeEnv(0, SHAPE, seed=0, render="bumps"); b.reset()
     assert 0.8 < b.get_local_img_observation()[..., 0].max() <= 1.0              # a bump between pixels
     frame = e.img(scale=4)
     assert frame.shape == (80, 80 + 4 + 80, 3) and frame.dtype == np.uint8
@@ -460,7 +461,7 @@ def test_coin_lights():
 def test_coin_curriculum():
     """The staircase: a rich segment raises the level (fewer coins, both lights smaller, the gaze's reach and the
     frame unchanged), a poor one lowers it; "time" follows the step count."""
-    e = snake_switch.CoinGazeEnv(0, SHAPE, seed=0, segment_steps=10, reach=0.6,
+    e = envs.CoinGazeEnv(0, SHAPE, seed=0, segment_steps=10, reach=0.6,
                                  curriculum={"step": 0.5, "up": 1, "down": 0})
     e.reset()
     assert len(e.coins) == 8 and e.light == 0.3 and e.half == pytest.approx(0.9)
@@ -470,7 +471,7 @@ def test_coin_curriculum():
     assert e.half == pytest.approx(0.9)
     e.reset()                                              # an empty segment: back down
     assert e.level == 0.0 and len(e.coins) == 8 and e.light == 0.3
-    t = snake_switch.CoinGazeEnv(0, SHAPE, seed=0, segment_steps=10 ** 6, curriculum={"mode": "time", "steps": 1000})
+    t = envs.CoinGazeEnv(0, SHAPE, seed=0, segment_steps=10 ** 6, curriculum={"mode": "time", "steps": 1000})
     t.reset()
     for _ in range(1000):
         t.step([0, 0, 0, 0])
@@ -482,7 +483,7 @@ def test_shooter():
     """ShooterEnv: the aim past the threshold fires a projectile (cooldown respected) that kills the enemy it hits
     (+1, respawn); an enemy reaching the body costs -1; the view shows body, enemies and floor; the curriculum adds
     enemies and speed after a good segment; a scripted aim-and-shoot policy scores well, a still one is hit."""
-    e = snake_switch.ShooterEnv(0, SHAPE, seed=0, segment_steps=400)
+    e = envs.ShooterEnv(0, SHAPE, seed=0, segment_steps=400)
     e.reset()
     e.enemies = np.array([[0.5, 0.0]])
     o = e.get_local_img_observation()
@@ -498,13 +499,13 @@ def test_shooter():
     _, r, _ = e.step([0, 0, 0, 0])
     assert r == -1.0 and e.hits == 1
     def play(policy, seed):
-        env = snake_switch.ShooterEnv(0, SHAPE, seed=seed, segment_steps=3000); env.reset(); tot = 0.0
+        env = envs.ShooterEnv(0, SHAPE, seed=seed, segment_steps=3000); env.reset(); tot = 0.0
         for _ in range(3000):
             tot += env.step(policy(env))[1]
         return tot
     aim = lambda env: np.r_[0, 0, env.nearest() / (np.linalg.norm(env.nearest()) + 1e-9)]
     assert play(aim, 1) > 20 and play(lambda env: np.zeros(4), 1) < 0
-    c = snake_switch.ShooterEnv(0, SHAPE, seed=0, curriculum={"step": 0.5, "up": 1, "down": 0})
+    c = envs.ShooterEnv(0, SHAPE, seed=0, curriculum={"step": 0.5, "up": 1, "down": 0})
     c.reset(); c.snake.append(None); c.reset()
     assert c.level == 0.5 and len(c.enemies) == 2 and c.enemy_speed == pytest.approx(0.01)
     assert c.img(scale=4).shape == (80, 164, 3)
@@ -514,7 +515,7 @@ def test_arena():
     """ArenaEnv: an RGB picture centred on the body: lit floor grey, dark floor at `dark`, outside black; coins yellow
     and enemies red, lit at full colour and glowing at `glow` in the dark; the gaze stick past the threshold fires
     toward the gaze and kills an enemy; coins pay; the curriculum thins coins, adds enemies and shrinks the lights."""
-    e = snake_switch.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=1, segment_steps=500, render="pixels")
+    e = envs.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=1, segment_steps=500, render="pixels")
     e.reset()
     e.coins = np.array([[0.0, 0.8]]); e.enemies = np.array([[0.8, 0.0]]); e._render()
     o = e.get_local_img_observation()
@@ -532,7 +533,7 @@ def test_arena():
     assert e.kills == k + 1
     e.body = np.array([0.95, 0.0]); e._render(); o = e.get_local_img_observation()
     assert np.allclose(o[10, 19], 0.0)                                             # outside the world: black
-    c = snake_switch.ArenaEnv(0, SHAPE, seed=0, curriculum={"step": 1.0, "up": 1, "down": -1})
+    c = envs.ArenaEnv(0, SHAPE, seed=0, curriculum={"step": 1.0, "up": 1, "down": -1})
     c.reset(); c.n_got = 1; c.reset()
     assert c.level == 1.0 and len(c.coins) == 2 and len(c.enemies) == 3 and c.light == pytest.approx(0.2)
     assert c.img(scale=4).shape == (80, 164, 3)
@@ -542,7 +543,7 @@ def test_arena_bumps():
     """render "bumps" (default): an object is a Gaussian bump at its exact position, so moving it by a fraction of a
     cell shifts the brightness between neighbouring cells (sub-pixel information); colours as with pixels; the floor
     stays as cells."""
-    e = snake_switch.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=0)
+    e = envs.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=0)
     e.reset()
     cell = 2 * e.half / SHAPE[1]
     e.coins = np.array([[0.2, 0.0]]); e._render(); a = e.get_local_img_observation().copy()
@@ -556,7 +557,7 @@ def test_arena_bumps():
 
 def test_arena_records_segments(tmp_path):
     """record_every: every that many segments the arena saves the segment's trajectory for replays."""
-    e = snake_switch.ArenaEnv(0, SHAPE, seed=0, n_enemies=2, segment_steps=50, record_every=2, record_dir=str(tmp_path))
+    e = envs.ArenaEnv(0, SHAPE, seed=0, n_enemies=2, segment_steps=50, record_every=2, record_dir=str(tmp_path))
     for _ in range(3):
         e.reset()
         while not e.step([0.5, 0, 1, 0])[2]:
@@ -565,8 +566,8 @@ def test_arena_records_segments(tmp_path):
     assert files == ["seg000000.npz", "seg000002.npz"]
     z = np.load(tmp_path / "seg000000.npz")
     assert z["body"].shape == (50, 2) and z["enemies"].shape[1:] == (2, 2) and z["coins"].shape == (50, 8, 2)
-    snake_switch.CoinGazeEnv(0, SHAPE, record_every=5)          # accepted (ignored)
-    snake_switch.ShooterEnv(0, SHAPE, record_every=5)
+    envs.CoinGazeEnv(0, SHAPE, record_every=5)          # accepted (ignored)
+    envs.ShooterEnv(0, SHAPE, record_every=5)
 
 
 def test_beta_policy_score():
@@ -574,7 +575,7 @@ def test_beta_policy_score():
     log pi with respect to the readout (checked by finite differences), and 0 where the concentration cap binds."""
     from scipy.stats import beta as B
     r = np.array([0.3, -0.8, 2.0, 0.5])
-    a, pg, mean = snake_switch.beta_policy(r, np.random.default_rng(0), scale=1.5)
+    a, pg, mean = motor.beta_policy(r, np.random.default_rng(0), scale=1.5)
     assert np.all(np.abs(a) <= 1) and mean.shape == (2,)
     x = (a + 1) / 2
     def logp(rr):
@@ -582,9 +583,9 @@ def test_beta_policy_score():
         return sum(B.logpdf(x[j], sp[j, 0], sp[j, 1]) for j in range(2))
     num = np.array([(logp(r + 1e-6 * np.eye(4)[k]) - logp(r - 1e-6 * np.eye(4)[k])) / 2e-6 for k in range(4)])
     assert np.allclose(-pg, num, rtol=1e-4, atol=1e-6)
-    _, pg2, _ = snake_switch.beta_policy(np.array([100.0, 0.0]), np.random.default_rng(0), max_conc=50)
+    _, pg2, _ = motor.beta_policy(np.array([100.0, 0.0]), np.random.default_rng(0), max_conc=50)
     assert pg2[0] == 0.0 and pg2[1] != 0.0
-    means = np.mean([snake_switch.beta_policy(np.array([2.0, -1.0]), np.random.default_rng(s))[0] for s in range(3000)], 0)
+    means = np.mean([motor.beta_policy(np.array([2.0, -1.0]), np.random.default_rng(s))[0] for s in range(3000)], 0)
     al, be = 1 + np.logaddexp(0, 2.0), 1 + np.logaddexp(0, -1.0)
     assert abs(means[0] - (2 * al / (al + be) - 1)) < 0.03
 
@@ -594,7 +595,7 @@ def test_joint_beta_surrogate():
     probabilistic form (alpha / (alpha + beta)); PG is minus the exact gradient of log pi w.r.t. each pool's trace."""
     from scipy.stats import beta as B
     tr = np.array([0.10, 0.02, 0.0, 0.05])
-    a, pg, mean = snake_switch.joint_beta(tr, 50.0, np.random.default_rng(1))
+    a, pg, mean = motor.joint_beta(tr, 50.0, np.random.default_rng(1))
     x = (a + 1) / 2
     def logp(t):
         ab = 1 + 50.0 * t.reshape(-1, 2)
@@ -607,7 +608,7 @@ def test_joint_beta_surrogate():
 
 def test_arena_decoys():
     """Decoys glow like coins / enemies in the dark, vanish in the light, and touching them does nothing."""
-    e = snake_switch.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=0, n_coin_decoys=1, n_enemy_decoys=1,
+    e = envs.ArenaEnv(0, SHAPE, seed=0, n_coins=1, n_enemies=0, n_coin_decoys=1, n_enemy_decoys=1,
                               render="pixels")
     e.reset()
     e.coins = np.array([[0.9, -0.9]]); e.coin_decoys = np.array([[0.0, 0.8]]); e.enemy_decoys = np.array([[0.8, 0.0]])
@@ -619,7 +620,7 @@ def test_arena_decoys():
     e.coin_decoys = np.array([[0.02, 0.0]]); e.enemy_decoys = np.array([[0.03, 0.0]])
     _, r, _ = e.step([0, 0, 0, 0])
     assert r == 0.0 and e.hits == 0 and e.n_got == 0
-    c = snake_switch.ArenaEnv(0, SHAPE, seed=0, curriculum={"d0": 0, "d1": 4, "step": 1.0, "up": 1, "down": -1})
+    c = envs.ArenaEnv(0, SHAPE, seed=0, curriculum={"d0": 0, "d1": 4, "step": 1.0, "up": 1, "down": -1})
     c.reset(); assert len(c.coin_decoys) == 0
     c.n_got = 1; c.reset(); assert len(c.coin_decoys) == 4 and len(c.enemy_decoys) == 4
 
@@ -627,7 +628,7 @@ def test_arena_decoys():
 @pytest.mark.parametrize("kin", ["arm", "polar", "point"])
 def test_arm_img_shows_world_and_view(kin):
     """ArmEnv.img: the arm from above next to the network's input (as the arena's), uint8 RGB."""
-    e = snake_switch.ArmEnv(0, SHAPE, seed=0, kinematics=kin, view="ego" if kin == "point" else "hand",
+    e = envs.ArmEnv(0, SHAPE, seed=0, kinematics=kin, view="ego" if kin == "point" else "hand",
                             joint_speed=0.02, continuous=True, episode_per_target=True)
     e.reset()
     for _ in range(20):

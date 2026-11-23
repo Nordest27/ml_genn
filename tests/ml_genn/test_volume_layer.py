@@ -5,20 +5,20 @@ import sys
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "eprop"))  # the rl package
 
 
 def _built(volume, layers=1, seed=0):
-    import snake_hparams
-    import snake_network
+    from rl import config
+    from rl.agent import network as netspec
     from ml_genn.compilers.eprop_compiler import default_params
     np.random.seed(seed)
-    hp = dict(snake_hparams.DEFAULTS)
+    hp = dict(config.defaults_with_local())
     hp.update({"toroidal": "local", "ei_layers": layers, "hid_e": 6, "hid_i": 4, "fan_in": 50,
                "local": {"feedforward_inhibition": True},
                "network": {"fields": {"shape": 4}, "layers": [{"volume": volume}] + [{}] * (layers - 1)}})
-    spec = snake_network.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
-    return snake_network.build_network(spec, default_params)
+    spec = netspec.spec_from_hparams(hp, (20, 20, 3), 2, channels=3)
+    return netspec.build_network(spec, default_params)
 
 
 def _conn(built, src_label, tgt_label):
@@ -74,7 +74,7 @@ def test_volume_z_shift_makes_excitation_flow_forward():
 
 def test_volume_k_global_counts():
     """k_global: an exact long-range count on top of the local connections, in- or out-degree, no duplicates/self."""
-    import snake_network as sn
+    from rl.agent import network as sn
     rng = np.random.RandomState(0)
     pos = sn.volume_positions((8, 8, 6), 8, True, 1.0)
     n = len(pos)

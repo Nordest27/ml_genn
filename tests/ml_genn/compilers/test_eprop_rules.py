@@ -2217,7 +2217,7 @@ def test_activity_rewiring_relocates_presynaptic_partners_and_preserves_fan_in(r
     """Low co-activity synapses get a new presynaptic neuron for the same postsynaptic neuron: fan-in and the
     total synapse count are unchanged, the planned pairs exist and start tiny, the removed pairs are gone."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "eprop"))
-    from activity_rewiring import ActivityRewirer
+    from rl.agent.activity_rewiring import ActivityRewirer
     rng = np.random.default_rng(0)
     net = Network(default_params)
     with net:
@@ -2280,7 +2280,7 @@ def test_activity_rewiring_new_synapses_start_from_the_row_mean_of_the_noise_sta
     """Under factor normalisation a new synapse's XiSq starts from the mean over its presynaptic row (0 would
     divide its noise factor by the floor alone)."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "eprop"))
-    from activity_rewiring import ActivityRewirer
+    from rl.agent.activity_rewiring import ActivityRewirer
     net = Network(default_params)
     with net:
         inp = Population(PoissonInput(), N_IN)

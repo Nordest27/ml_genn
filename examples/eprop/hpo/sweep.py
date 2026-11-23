@@ -10,10 +10,10 @@
 Each study (studies.py) samples `n` configurations (the inherited/hand-tuned point plus a scrambled Sobol
 sequence over `space`; or, with "sampler": "mutate", a parent point and mutants of it, each gene mutating with its
 own probability and step from "mutate": {gene: (probability, step)}), runs all of them for rungs[0] timesteps, keeps the best `keep` fraction, reruns those
-for rungs[1] timesteps with more seeds, and so on. Every run is an independent `run_headless.py` process with
-its own folder and a complete SNAKE_CONFIG json. The study's winner is written to studies/<study>/best.json:
+for rungs[1] timesteps with more seeds, and so on. Every run is an independent `rl/run_headless.py` process with
+its own folder and a complete RL_CONFIG json. The study's winner is written to studies/<study>/best.json:
 
-    SNAKE_CONFIG=hpo/studies/proposed/best.json python run_headless.py
+    RL_CONFIG=hpo/studies/proposed/best.json python rl/run_headless.py
 
 Score of a run: reward per environment step over the last `window` fraction of its timesteps (from the
 CSV the Snake script writes; independent of episode length). Runs are compared on common seeds. A study with
@@ -39,13 +39,18 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE)); sys.path.insert(0, str(EXAMPLES))   # hpo, the rl package
 from studies import STUDIES, DEFAULT_SCHEDULE  # noqa: E402
 
 WAIT_INC = 30                     # simulation timesteps per environment step (snake.py)
 POLL_S = float(os.environ.get("HPO_POLL_S", "20"))
 BUILD_JOBS = os.environ.get("BUILD_JOBS", "4")   # parallel compile jobs per GeNN build
-CODE_DIR = "snakeEPropCompiler_CODE"              # GeNN build folder of snake.py (model name + compiler)
+def code_dir(cfg):
+    """The run's GeNN build folder (rl/run.py: model_name + compiler)."""
+    import re
+    from rl import config
+    hp = {**config.defaults_with_local(), **cfg}
+    return re.sub(r"\W", "_", f"rl_{hp['csv_prefix']}_{hp['repetition']}") + "EPropCompiler_CODE"
 RUNTIME_KEYS = {"max_timesteps", "min_episodes", "csv_prefix", "repetition", "trace_log", "_meta"}
 
 
@@ -250,10 +255,10 @@ def window_rate(score, steps, t_end, frac):
 # ------------------------------------------------------------------------------------------------
 
 def trainer_cmd():
-    """Command that trains with SNAKE_CONFIG (HPO_TRAINER overrides it, e.g. for tests)."""
+    """Command that trains with RL_CONFIG (HPO_TRAINER overrides it, e.g. for tests)."""
     if os.environ.get("HPO_TRAINER"):
         return os.environ["HPO_TRAINER"].split()
-    return [os.environ.get("PYTHON", sys.executable), str(EXAMPLES / "run_headless.py")]
+    return [os.environ.get("PYTHON", sys.executable), str(EXAMPLES / "rl" / "run_headless.py")]
 
 
 class Job:
@@ -265,7 +270,7 @@ class Job:
         if self.csv.exists():
             self.csv.unlink()
         link_build_cache(self.dir, cfg)
-        env = dict(os.environ, SNAKE_CONFIG=str(self.dir / "config.json"), MPLBACKEND="Agg", BUILD_JOBS=BUILD_JOBS)
+        env = dict(os.environ, RL_CONFIG=str(self.dir / "config.json"), MPLBACKEND="Agg", BUILD_JOBS=BUILD_JOBS)
         self.log = open(self.dir / "log.txt", "w")
         self.t0 = time.time()
         # own process group (stopped as a whole) and SIGTERM to the run if the sweep itself dies
@@ -390,7 +395,7 @@ def link_build_cache(run_dir, cfg):
     if cache is None:
         return
     cache.mkdir(parents=True, exist_ok=True)
-    link = run_dir / CODE_DIR
+    link = run_dir / code_dir(cfg)
     if link.is_symlink() or link.exists():
         return
     link.symlink_to(cache, target_is_directory=True)
