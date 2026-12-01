@@ -1,0 +1,58 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": "single_threaded_cpu",
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed"
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "seed": 0,
+ "max_timesteps": 1000000,
+ "min_episodes": 0,
+ "csv_prefix": "ours_plat_d1_s0",
+ "repetition": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "surrogate_tau": 0.05,
+  "motor_rule": {
+   "eprop": 1.0,
+   "drift": 0.0,
+   "gradient": 0.0,
+   "local": null
+  }
+ },
+ "probe": null,
+ "_meta": {
+  "local_config": false,
+  "note": "delayed cue delay 1; ours + surrogate; 2 layers, L2 E = PlateauALIF memory layer (g 0.1, theta 0.3)"
+ },
+ "delayed_cue": {
+  "delay": 1,
+  "segment_trials": 50
+ },
+ "ei_layers": 2,
+ "network": {
+  "layers": [
+   {},
+   {
+    "plateau": {
+     "g": 0.1,
+     "theta_p": 0.3,
+     "s": 0.05,
+     "tau_p": 30.0,
+     "gain": 1.0
+    }
+   }
+  ]
+ }
+}

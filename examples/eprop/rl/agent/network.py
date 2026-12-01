@@ -23,8 +23,9 @@ import numpy as np
 
 from ml_genn import Connection, Network, Population
 from ml_genn.connectivity import Dense, Explicit, FixedProbability, LocalPermutation, ToroidalGaussian2D
-from ml_genn.initializers import Normal
+from ml_genn.initializers import Normal, Uniform
 from ml_genn.neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, BooleanUnit, LeakyIntegrate, PlateauALIF,
+                             DualWeightLIF, LatchLIF,
                              PoissonInput, ResonatorALIF)
 
 Shape = Tuple[int, int, int]
@@ -143,7 +144,11 @@ class LayerSpec:
     rule: Optional[Union[str, dict]] = None                    # learning rule of this layer (None: the default)
     optimiser: Optional[dict] = None                           # {"type", "lr", "betas"}: own optimiser for the
                                                                # synapses onto this layer (None: the main optimiser)
-    to_next_targets: str = "both"                              # "both": this layer projects to the next layer's E and
+    ip: Optional[Union[dict, bool]] = None                     # this layer's intrinsic plasticity: None inherits the
+                                                               # run's intrinsic_plasticity, False switches it off
+                                                               # here, a dict overrides keys of it (or is the whole
+                                                               # setting when the run has none)
+    to_next_targets: str = "both"                             # "both": this layer projects to the next layer's E and
                                                                # I populations (disynaptic feedforward inhibition:
                                                                # E_n -> I_n+1 -> E_n+1); "e": to its E population only,
                                                                # so the next layer's I cells are driven by their own
@@ -157,7 +162,37 @@ class LayerSpec:
                                                                # its I population only (top-down signals then regulate
                                                                # the previous layer through its inhibition, never drive it)
     slow: Optional[SlowSpec] = None                            # a slow excitatory sub-population (None: none)
+    plateau: Optional[Union[dict, bool]] = None                # this layer's bistable memory neurons: None inherits the
+                                                               # network's plateau (every population), False switches it
+                                                               # off here, a dict ({"g", "theta_p", "s", "tau_p",
+                                                               # "gain"}) makes this layer's E population PlateauALIF
+                                                               # while its I population stays standard (it can release
+                                                               # them): a memory layer whose hold is built in
     volume: Optional[VolumeSpec] = None                        # the layer as a 3D volume (see VolumeSpec)
+    from_input: bool = False                                   # layer k >= 1 also receives the input directly (the same
+                                                               # input projection as layer 0, its own fan-in / sigma):
+                                                               # e.g. a memory module as layer 0 written from the input,
+                                                               # read by layer 1, which also sees the input itself
+    latch: Optional[dict] = None                               # this layer's E population as LatchLIF: a self-latch P
+                                                               # in the threshold with per-neuron gain kappa (negative:
+                                                               # adapting; small: fading; >= ~0.6: bistable memory
+                                                               # cell). Keys: kappa (0), kappa_sd (0: all equal; > 0:
+                                                               # drawn N(kappa, kappa_sd) per neuron; kappa_range
+                                                               # [lo, hi]: uniform per neuron), learn (per-neuron
+                                                               # kappa learning: eta, sigma, eprop, drift, gradient,
+                                                               # lam, k_min, k_max), theta_p (0.45),
+                                                               # s (0.05), tau_p (30)
+    dual: Optional[dict] = None                                # this layer's E population as DualWeightLIF (two
+                                                               # integrators: V and the threshold integrator M,
+                                                               # z = H(V - Vthresh + M)); every connection into it gets
+                                                               # a threshold twin (same pre/post pairs, own signed
+                                                               # weight into M). Keys: tau_thr (300), m_min (-Vthresh),
+                                                               # m_max (0.9 Vthresh), sd_scale (0.05: twin weights
+                                                               # N(b_post / sqrt(fan), sd_scale / sqrt(fan-in))),
+                                                               # init "iid" (b = 0) / "neuron" (b per neuron) /
+                                                               # "smooth" (b a smooth field, smooth_sigma cells),
+                                                               # bias_scale (s.d. of b); src_mean {"rec_e", "rec_i",
+                                                               # "ff"}: absolute twin mean per source kind
 
 
 @dataclass
@@ -239,16 +274,21 @@ def motor_pools(n, num_actions, seed, layout="random", shape=None):
 
 
 def pool_relay(built, pop, pools):
-    """headless pool credit: fixed relay synapses within every motor pool (all pairs, self included, weight 1 / pool
-    size): each member receives the pool's mean noise sample (marked is_pool; the compiler routes them to ISynPool)."""
+    """headless pool credit: every member of a motor pool receives the pool's noise sample (marked is_pool; the
+    compiler routes it to ISynPool): one member's own sample Noise1 / sqrt(pool size), the same distribution as the
+    pool's mean sample (the mean of n independent N(0, 1) is N(0, 1 / n)). One relay synapse per member (from the
+    pool's first member), instead of all pairs: n synapses per pool rather than n^2, and each target receives one
+    (no contended atomic additions)."""
     size = np.bincount(pools).astype(np.float64)
     pre, post = [], []
     for k in range(len(size)):
         idx = np.nonzero(pools == k)[0]
-        pre.append(np.repeat(idx, len(idx))); post.append(np.tile(idx, len(idx)))
+        if len(idx) == 0:
+            continue
+        pre.append(np.full(len(idx), idx[0])); post.append(idx)
     pre, post = np.concatenate(pre), np.concatenate(post)
     with built.network:
-        c = Connection(pop, pop, Explicit(pre_ind=pre, post_ind=post, weight=1.0 / size[pools[post]]),
+        c = Connection(pop, pop, Explicit(pre_ind=pre, post_ind=post, weight=1.0 / np.sqrt(size[pools[post]])),
                        name="pool_relay", exc_inh_sign=None)
         c.is_pool = True
 
@@ -318,9 +358,11 @@ class NetworkSpec:
                                      # same rule as the others) reading the network through plastic excitatory synapses
                                      # and sending fixed random reward synapses (both signs) into the targets' ISynReward
     credit: Optional[dict] = None    # learned learning signal (hidden_rule.credit): {"sources": ["policy_field",
-                                     # "value_field"], "k": 16, "self_k": 16, "seed": 0} - every hidden ALIF neuron gets
-                                     # k credit connections from each source population (labels) and self_k from its
-                                     # own population (random, no self-connection), weights 0, into ISynCredit
+                                     # "value_field"], "k": 16, "self_k": 16, "seed": 0, "targets": "all"} - every
+                                     # hidden ALIF neuron (or only the "targets" populations, labels, e.g.
+                                     # ["policy_field"]: the motor neurons) gets k credit connections from each source
+                                     # population (labels) and self_k from its own population (random, no
+                                     # self-connection), weights 0, into ISynCredit
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
@@ -363,6 +405,7 @@ class Built:
     boolean: list = field(default_factory=list)            # Boolean head populations (policy, value), if any
     population_optimisers: dict = field(default_factory=dict)   # Population -> (owner, settings), e.g. ("L2", {...})
     extra_hidden: list = field(default_factory=list)       # further hidden populations (e.g. the reward pool)
+    input_connections: list = field(default_factory=list)  # input -> first layer (excitatory, exc_inh_sign +1)
 
     @property
     def hidden(self):
@@ -551,7 +594,28 @@ def volume_connectivity(src_pos, tgt_pos, period, sigma, p_max, p_global, sign, 
 
 
 def _alif(neuron: NeuronSpec, node_sigma, black_box=None, integrate_during_refrac=True, resonator=None,
-         plateau=None):
+         plateau=None, dual=None, latch=None):
+    if latch is not None:
+        if dual is not None or plateau is not None or resonator is not None or black_box is not None:
+            raise ValueError("latch: not together with dual / plateau / resonator / black_box")
+        k, ksd = float(latch.get("kappa", 0.0)), float(latch.get("kappa_sd", 0.0))
+        if latch.get("kappa_range") is not None:          # uniform over [lo, hi] per neuron
+            lo, hi = (float(v) for v in latch["kappa_range"])
+            kinit = Uniform(min=lo, max=hi)
+        else:
+            kinit = Normal(mean=k, sd=ksd) if ksd > 0 else k
+        return LatchLIF(v_thresh=neuron.v_thresh, tau_mem=neuron.tau_mem, tau_refrac=neuron.tau_refrac,
+                        integrate_during_refrac=integrate_during_refrac,
+                        kappa=kinit, learn=latch.get("learn"), theta_p=float(latch.get("theta_p", 0.45)),
+                        s=float(latch.get("s", 0.05)), tau_p=float(latch.get("tau_p", 30.0)))
+    if dual is not None:
+        if plateau is not None or resonator is not None or black_box is not None:
+            raise ValueError("dual: not together with plateau / resonator / black_box")
+        return DualWeightLIF(v_thresh=neuron.v_thresh, tau_mem=neuron.tau_mem, tau_refrac=neuron.tau_refrac,
+                             integrate_during_refrac=integrate_during_refrac,
+                             tau_thr=float(dual.get("tau_thr", 300.0)),
+                             m_min=float(dual.get("m_min", -neuron.v_thresh)),
+                             m_max=float(dual.get("m_max", 0.9 * neuron.v_thresh)))
     kw = dict(v_thresh=neuron.v_thresh, tau_mem=neuron.tau_mem, tau_refrac=neuron.tau_refrac,
               tau_adapt=neuron.tau_adapt, beta=neuron.beta, perturbation_eps_std=node_sigma,
               integrate_during_refrac=integrate_during_refrac)
@@ -603,10 +667,16 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                 vs = ls.volume
                 ls = replace(ls, e_shape=tuple(ls.e_shape[:2]) + (vs.depth,), i_shape=tuple(ls.i_shape[:2]) + (vs.depth,))
                 spec = replace(spec, layers=[ls])
-            e = Population(_alif(ls.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac, spec.resonator,
-                         spec.plateau), ls.e_shape)
+            pl_e = spec.plateau if ls.plateau is None else (None if ls.plateau is False else ls.plateau)
+            pl_i = spec.plateau if ls.plateau is None else None      # a memory layer's I population stays standard
+            special = ls.dual is not None or ls.latch is not None
+            if special:
+                pl_e = None
+            e = Population(_alif(ls.neuron, spec.node_sigma, None if special else spec.black_box,
+                                 spec.integrate_during_refrac, None if special else spec.resonator,
+                                 pl_e, dual=ls.dual, latch=ls.latch), ls.e_shape)
             i = Population(_alif(ls.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac, spec.resonator,
-                         spec.plateau), ls.i_shape)
+                         pl_i), ls.i_shape)
             for pre, post, src_shape, fan, sign in ((e, e, ls.e_shape, ls.fan_in_e, +1), (e, i, ls.e_shape, ls.fan_in_e, +1),
                                                     (i, e, ls.i_shape, ls.fan_in_i, -1), (i, i, ls.i_shape, ls.fan_in_i, -1)):
                 spec_c = ls.internal_i if (sign < 0 and ls.internal_i is not None) else ls.internal
@@ -734,19 +804,32 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                          slow=slows, inhibitory_to_slow=i_to_s, population_optimisers=optimisers, cue=cue, code=code)
         # input -> first layer (excitatory)
         first = spec.layers[0]
+        input_conns = []
         for target in (lpops(0) if first.volume is None else []):
-            Connection(inp, target, connectivity(into(target, spec.input, 0, +1), spec.input_shape, +1, first.fan_in_e,
-                                                 first.sigma, tgt_shape=target.shape, tgt_sheet=first.e_shape),
-                       exc_inh_sign=+1)
+            input_conns.append(Connection(inp, target, connectivity(into(target, spec.input, 0, +1), spec.input_shape,
+                                                                    +1, first.fan_in_e, first.sigma,
+                                                                    tgt_shape=target.shape, tgt_sheet=first.e_shape),
+                                          exc_inh_sign=+1))
+        for k in range(1, len(spec.layers)):  # direct input into later layers (from_input)
+            lk = spec.layers[k]
+            if not lk.from_input:
+                continue
+            if lk.volume is not None:
+                raise ValueError("from_input: not for volume layers")
+            for target in lpops(k):
+                input_conns.append(Connection(inp, target, connectivity(into(target, spec.input, k, +1),
+                                                                        spec.input_shape, +1, lk.fan_in_e, lk.sigma,
+                                                                        tgt_shape=target.shape, tgt_sheet=lk.e_shape),
+                                              exc_inh_sign=+1))
         if first.volume is not None:          # input -> the volume's front slabs (2D kernel on the sheet)
             vs, side = first.volume, first.e_shape[0]
             for target in layers[0]:
                 tp = volume_positions(target.shape, side, True, vs.z_spacing)
-                Connection(inp, target, volume_connectivity(
+                input_conns.append(Connection(inp, target, volume_connectivity(
                     volume_positions(spec.input_shape, side, False), tp * np.array([1.0, 1.0, 0.0]), side,
                     vs.input_sigma_cells, vs.input_p_max, 0.0, +1, spec.input.mean_scale, spec.input.sd_scale,
                     spec.input.inh_scale, tgt_mask=tp[:, 2] < vs.input_depth * vs.z_spacing - 1e-9),
-                    exc_inh_sign=+1)
+                    exc_inh_sign=+1))
         # reward relay -> first layer (its own connections; excitatory, plastic like the input)
         relay = None
         if spec.reward_relay is not None:
@@ -939,6 +1022,9 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                                    feedback_name=name, exc_inh_sign=None)
     built = Built(network, inp, layers, fields, policy, value, labels, rules, i_to_e, i_to_i, reward_relay=relay,
                   slow=slows, inhibitory_to_slow=i_to_s, population_optimisers=optimisers, cue=cue, boolean=booleans)
+    built.input_connections = input_conns
+    if any(ls.dual is not None for ls in spec.layers):
+        add_threshold_twins(built, spec)
     if spec.reward_pool is not None:
         add_reward_pool(built, spec, spec.reward_pool)
     built.motor_population = motor_pop[0] if motor_pop is not None else None   # headless: the vote population
@@ -1026,7 +1112,7 @@ def add_local_noise(built, cfg, spec):
 def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
-    special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool")
+    special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1068,8 +1154,8 @@ def add_reward_links(built, cfg, spec=None):
     if unknown:
         raise KeyError(f"network.reward_links: unknown keys {sorted(unknown)}")
     channel = cfg.get("channel", "reward")
-    if channel not in ("reward", "signal", "route"):
-        raise ValueError(f"network.reward_links.channel must be 'reward', 'signal' or 'route', not {channel!r}")
+    if channel not in ("reward", "signal", "route", "back"):
+        raise ValueError(f"network.reward_links.channel must be 'reward', 'signal', 'route' or 'back', not {channel!r}")
     by_label = {lab: pop for pop, lab in built.labels.items()}
     alif = [p for p in built.hidden if isinstance(p.neuron, AdaptiveLeakyIntegrateFire)]
     pick = lambda v: alif if v == "all" else [by_label[lab] for lab in v]
@@ -1091,11 +1177,13 @@ def add_reward_links(built, cfg, spec=None):
             c.is_reward = True
         elif channel == "route":      # routed credit: learned computation sensitivities (hidden_rule.route)
             c.is_route = True
+        elif channel == "back":       # the sender's activity deviation into the receiver's ISynBack (backprop_source links)
+            c.is_back = True
         else:
             c.is_signal = True
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
-        special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool")
+        special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1119,8 +1207,8 @@ def add_reward_links(built, cfg, spec=None):
                 link(src, tgt, pre, post, indeg[tgt])
         return
     if topology == "direct":
-        if channel != "route":
-            raise ValueError("network.reward_links topology 'direct' is for the route channel")
+        if channel not in ("route", "back"):
+            raise ValueError("network.reward_links topology 'direct' is for the route and back channels")
         motor = getattr(built, "motor_population", None)
         if motor is None:
             raise ValueError("network.reward_links topology 'direct' needs headless motor pools (its source)")
@@ -1260,7 +1348,7 @@ def add_credit_connections(built, cfg):
     """Credit connections for the learned learning signal (see NetworkSpec.credit and HiddenRuleConfig.credit): fixed
     in-degree, uniformly random sources, weight 0, marked is_credit (the compiler gives them their own learning rule and
     routes them to ISynCredit)."""
-    unknown = set(cfg) - {"sources", "k", "self_k", "seed"}
+    unknown = set(cfg) - {"sources", "k", "self_k", "seed", "targets"}
     if unknown:
         raise KeyError(f"network.credit: unknown keys {sorted(unknown)}")
     by_label = {lab: pop for pop, lab in built.labels.items()}
@@ -1271,6 +1359,13 @@ def add_credit_connections(built, cfg):
     k, self_k = int(cfg.get("k", 16)), int(cfg.get("self_k", 16))
     rng = np.random.default_rng(int(cfg.get("seed", 0)))
     targets = [p for p in built.hidden if isinstance(p.neuron, AdaptiveLeakyIntegrateFire)]
+    if cfg.get("targets", "all") != "all":   # e.g. ["policy_field"]: only the motor neurons learn a signal
+        wanted = list(cfg["targets"])
+        bad = [lab for lab in wanted if lab not in by_label or by_label[lab] not in targets]
+        if bad:
+            raise KeyError(f"network.credit.targets: {bad} are not hidden ALIF populations "
+                           f"(have {sorted(built.labels[p] for p in targets)})")
+        targets = [by_label[lab] for lab in wanted]
     with built.network:
         for tgt in targets:
             n_t = int(np.prod(tgt.shape))
@@ -1322,7 +1417,9 @@ def _merge(obj, d):
         if off and k == "skip_conn_i" and isinstance(v, dict):
             cur = kw.get("skip_conn", obj.skip_conn) or kw.get("conn_i", obj.conn_i) or kw.get("conn", obj.conn)
         if off and k == "internal_i" and isinstance(v, dict):
-            cur = obj.internal
+            cur = kw.get("internal", obj.internal) or ConnSpec()
+        if cur is None and k in ("internal", "internal_ei") and isinstance(v, dict):
+            cur = ConnSpec()                        # e.g. FieldSpec.internal (None by default: plain fields)
         if cur is None and k == "slow" and isinstance(v, dict):
             cur = SlowSpec()
         if cur is None and k == "volume" and isinstance(v, dict):
@@ -1500,7 +1597,8 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
                     "headless pool_credit / motor_rule build the motor pools' rule from the hidden (or fields') rule "
                     f"and add to it; the result is invalid: {e}. With a noise-free rule (e.g. the e-prop surrogate) "
                     "drop pool_credit and any noise terms in motor_rule: the surrogate already feeds back the pools' "
-                    "exact score (pool_homeo and pools work without noise)") from e
+                    "exact score (pool_homeo and pools work without noise); or give the motor rule its own noise "
+                    "(motor_rule noise 'WEIGHT_SHARED', pool_noise_inject) and headless pool_score") from e
     if hp.get("code"):
         if hp["ei_layers"] != 0:
             raise ValueError("code: only with ei_layers 0 (the heads read the code instead of the input)")
@@ -1534,3 +1632,66 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
             internal_i=_gain(ls.internal_i or ls.internal, float(fe.get("gain_i", 1.0))),
             i_shape=(int(side), int(side), fs.shape[2])))
     return spec
+
+
+def _twin_bias(dual, shape, rng):
+    """The mean threshold-twin weight of every target neuron (times sqrt(fan-in)), flattened like the population:
+    init "iid" (default): 0; "neuron": N(0, bias_scale) per neuron (each neuron leans towards remembering or
+    forgetting); "smooth": a smooth random field over the sheet (white noise filtered by a toroidal Gaussian of
+    smooth_sigma cells along the two sheet axes, each channel its own field), scaled to standard deviation
+    bias_scale (regions that remember and regions that forget)."""
+    init, scale = dual.get("init", "iid"), float(dual.get("bias_scale", 0.0))
+    n = int(np.prod(shape))
+    if init == "iid" or scale == 0.0:
+        return np.zeros(n)
+    if init == "neuron":
+        return rng.normal(0.0, scale, n)
+    if init != "smooth":
+        raise ValueError(f"dual init: 'iid', 'neuron' or 'smooth', not {init!r}")
+    shp = tuple(shape) + (1,) * (3 - len(shape))
+    h, w, c = shp
+    sig = float(dual.get("smooth_sigma", 1.5))
+    ky, kx = np.fft.fftfreq(h)[:, None], np.fft.fftfreq(w)[None, :]
+    kernel = np.exp(-2.0 * (np.pi * sig) ** 2 * (ky ** 2 + kx ** 2))       # Gaussian on the torus, in Fourier space
+    field = np.stack([np.real(np.fft.ifft2(np.fft.fft2(rng.standard_normal((h, w))) * kernel)) for _ in range(c)], -1)
+    field = (field - field.mean()) / (field.std() + 1e-12)
+    return scale * field.reshape(-1)
+
+
+def add_threshold_twins(built, spec, seed=12345):
+    """Every plastic connection into a DualWeightLIF population gets a threshold twin: the same (pre, post) pairs,
+    its own signed weight (no Dale sign: each synapse decides whether it writes or forgets), added to the target's
+    threshold integrator M (connection flag is_threshold; the compiler routes it to ISynM)."""
+    from ml_genn.connectivity import Explicit
+    rng = np.random.default_rng(seed)
+    skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold")
+    with built.network:
+        for k, ls in enumerate(spec.layers):
+            if ls.dual is None:
+                continue
+            e = built.layers[k][0]
+            sd = float(ls.dual.get("sd_scale", 0.05))
+            bias = _twin_bias(ls.dual, e.shape, rng)        # per target neuron: its tendency to remember (+) / forget (-)
+            made = []
+            for c in list(built.network.connections):
+                if c.target() is not e or c.is_feedback or any(getattr(c, f, False) for f in skip):
+                    continue
+                conn = c.connectivity
+                pre, post = getattr(conn, "pre_ind", None), getattr(conn, "post_ind", None)
+                if pre is None or post is None:
+                    raise NotImplementedError(f"dual: connectivity {type(conn).__name__} of {c.name} has no explicit "
+                                              "indices (pre_ind / post_ind)")
+                pre, post = np.asarray(pre), np.asarray(post)
+                fan = max(1.0, len(pre) / max(1, int(np.prod(e.shape))))
+                # per source kind, an absolute mean added to every twin (a designed initial write / forget pattern):
+                # "rec_e" this layer's E (self-sustaining hold when > 0), "rec_i" this layer's I (competition / release
+                # when < 0), "ff" any other source (what is written)
+                src = c.source()
+                kind = "rec_e" if src is e else ("rec_i" if src is built.layers[k][1] else "ff")
+                m0 = float((ls.dual.get("src_mean") or {}).get(kind, 0.0))
+                w = rng.normal(bias[post] / np.sqrt(fan) + m0, sd / np.sqrt(fan), len(pre))
+                t = Connection(c.source(), e, Explicit(pre_ind=pre, post_ind=post, weight=w),
+                               name=f"{c.name}_thr", exc_inh_sign=None)
+                t.is_threshold = True
+                made.append(f"{built.labels.get(c.source(), '?')}:{len(pre)}")
+            print(f"[dual] {built.labels.get(e, e)}: threshold twins of {made}", flush=True)

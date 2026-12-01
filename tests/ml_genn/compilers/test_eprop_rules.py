@@ -56,6 +56,8 @@ def _compile(compiler_cls, name, policy_type, net_tuple=None, **kw):
     net, inp, hid, pol, val = net_tuple if net_tuple is not None else _network()
     if "population_optimisers" in kw and callable(kw["population_optimisers"]):
         kw["population_optimisers"] = kw["population_optimisers"](hid)   # needs the hidden population itself
+    if "population_ip" in kw and callable(kw["population_ip"]):
+        kw["population_ip"] = kw["population_ip"](hid)
     gamma, lam = 0.5 ** (1 / K), 0.8 ** (1 / K)
     optimiser = kw.pop("optimiser", None) or AdaBelief(1e-3, beta1=0.99, beta2=0.99999)
     compiler = compiler_cls(
@@ -346,7 +348,9 @@ def test_soma_noise_site_keeps_the_synaptic_bookkeeping():
     # the step's noise over its own variance (with a constant amplitude NoiseAmp = SynSig: SynSig * Noise1)
     assert "const scalar eps = SynSig * SynSig * Noise1 / (NoiseAmp_post + 1e-12);" in code
     assert "NoiseAmp_post" in [r[0] for r in soma["model"]["post_neuron_var_refs"]]
-    assert soma["var_vals"]["LogSynSig"] == pytest.approx(syn["var_vals"]["LogSynSig"] + np.log(4.0))
+    # per-synapse LogSynSig is a deviation (0) from the base LogSigBase, which carries the soma gain
+    assert soma["var_vals"]["LogSynSig"] == syn["var_vals"]["LogSynSig"] == 0.0
+    assert soma["param_vals"]["LogSigBase"] == pytest.approx(syn["param_vals"]["LogSigBase"] + np.log(4.0))
     # the scores are unchanged (same per-synapse trace, same normalisation)
     assert soma["model"]["synapse_dynamics_code"] == syn["model"]["synapse_dynamics_code"]
     for bad in (dict(noise_site="dendrite"), dict(noise_site="soma", soma_noise_gain=0.0),
@@ -534,8 +538,24 @@ def test_credit_rule_code_and_validation():
     assert "- 2.0 * CreditL_post * ZFilter" in m["model"]["synapse_dynamics_code"]
     assert m["post_neuron_var_refs"]["CreditL_post"] == "CreditL"
     assert "CreditL" not in build_td_hidden_model(PRESETS["proposed"], **kw)["model"]["synapse_dynamics_code"]
+    # credit_trace "eprop": the learned signal times e-prop's eligibility with the adaptation term (eFiltered)
+    code = build_td_hidden_model(replace(PRESETS["proposed"], credit=1.0, credit_trace="eprop"),
+                                 **kw)["model"]["synapse_dynamics_code"]
+    assert "- 1.0 * CreditL_post * eFiltered" in code
+    assert "Psi * Beta_post * epsA" in code and "eFiltered = (eFiltered * Kappa) + e;" in code
+    # credit_td: the signal is a policy-gradient-like factor, the TD error multiplies its trace (e-prop form)
+    td_rule = replace(PRESETS["proposed"], drift=0.0, gradient=0.0, center_gradient=False, local=None, credit=1.0,
+                      credit_td=True, credit_trace="eprop")
+    assert "- 1.0 * reward * RLCreditTrace" in build_td_hidden_model(td_rule, **kw)["model"]["synapse_dynamics_code"]
+    m = build_td_hidden_model(replace(td_rule, center_drift=True), **kw)        # centred TD error
+    code = m["model"]["synapse_dynamics_code"]
+    assert "- 1.0 * (reward - TdMean) * RLCreditTrace" in code
+    assert "RLCreditTrace = Lambda * RLCreditTrace + CreditL_post * eFiltered;" in code
+    assert "CreditL_post * eFiltered;" in code and "- 1.0 * CreditL_post * eFiltered" not in code
+    assert ("RLCreditTrace", "scalar") in m["model"]["vars"]
     from ml_genn.compilers.eprop.variants import NoisePlacement
-    for bad in (dict(credit=-1.0), dict(credit=1.0, credit_eta=-1.0), dict(credit=1.0, noise=NoisePlacement.NODE)):
+    for bad in (dict(credit=-1.0), dict(credit=1.0, credit_eta=-1.0), dict(credit=1.0, noise=NoisePlacement.NODE),
+                dict(credit=1.0, credit_trace="nope")):
         with pytest.raises(ValueError):
             replace(PRESETS["proposed"], **bad)
 
@@ -863,6 +883,26 @@ def test_intrinsic_plasticity_moves_the_bias_towards_the_psi_target(request):
         bias = p.vars["IPBias"].values.copy()
     assert np.all(bias > 0.0) and np.all(bias <= 0.5 + 1e-6)
     assert np.allclose(bias, bias[0], rtol=0.2)               # the same push for every silent neuron
+
+
+def test_population_ip_switches_ip_per_population(request):
+    """population_ip replaces intrinsic_plasticity for the populations it names: None switches IP off there, a
+    dict switches it on (with its own settings) even when the run has none; unknown keys are an error."""
+    on = {"eta": 1e-2, "psi_target": 0.4, "decay": 0.9, "max_bias": 0.5}
+
+    def has_ip(tag, **kw):
+        compiled, inp, hid, pol, val = _compile(EPropCompiler, request.node.name + tag, PolicyType.GENERIC,
+                                                hidden_rule={"preset": "drift_only", "drift": 0.0}, **kw)
+        with compiled:
+            return "IPBias" in compiled.neuron_populations[hid].vars
+    assert has_ip("a", intrinsic_plasticity=on)
+    assert not has_ip("b", intrinsic_plasticity=on, population_ip=lambda hid: {hid: None})
+    assert has_ip("c", population_ip=lambda hid: {hid: on})
+    assert not has_ip("d")
+    with pytest.raises(ValueError):
+        _compile(EPropCompiler, request.node.name + "e", PolicyType.GENERIC,
+                 hidden_rule={"preset": "drift_only", "drift": 0.0},
+                 population_ip=lambda hid: {hid: {"eta": 1.0, "bogus": 1}})
 
 
 def test_td_as_a_local_reward_term_and_ip_floor_mode():
@@ -1669,9 +1709,9 @@ def test_surprise_drift_modulator():
     kw = dict(c_reg=1e-4, alpha=0.9, rho=0.99, f_target=0.01, alpha_fav=0.998, v_thresh=0.61, td_lambda=0.99)
     model = lambda cfg: build_td_hidden_model(cfg, **kw)["model"]
     syn = lambda cfg: model(cfg)["synapse_dynamics_code"]
-    base = syn(HiddenRuleConfig())
-    mixed = model(HiddenRuleConfig(surprise_drift=0.5))
-    only = syn(HiddenRuleConfig(drift_td=0.0, surprise_drift=1.0))
+    base = syn(HiddenRuleConfig(drift=1.0, gradient=1.0))
+    mixed = model(HiddenRuleConfig(drift=1.0, gradient=1.0, surprise_drift=0.5))
+    only = syn(HiddenRuleConfig(drift=1.0, gradient=1.0, drift_td=0.0, surprise_drift=1.0))
     assert "AbsTd" not in base
     assert "(reward + 0.5 * (fabs(reward) - AbsTd)) * RLNoisePtrace" in mixed["synapse_dynamics_code"]
     assert "AbsTd = " in mixed["post_dynamics_code"]                        # running mean |delta| is tracked
@@ -2928,3 +2968,59 @@ def test_center_gradient_uses_the_centred_td_error_with_the_trace(request):
                                             hidden_rule={"preset": "proposed", "center_gradient": True})
     h = _run(compiled, inp, pol, val, steps=100)
     assert np.all(np.isfinite(h)) and np.any(h[-1] != h[0])
+
+
+def test_random_walk_control_code():
+    """random_walk: a reward-free update with the noise-credited terms' structure (ZFilter * normXi), alone."""
+    kw = dict(c_reg=1e-4, alpha=0.9, rho=0.99, f_target=0.01, alpha_fav=0.998, v_thresh=0.61, td_lambda=0.99)
+    rule = replace(PRESETS["proposed"], drift=0.0, gradient=0.0, center_drift=False, center_gradient=False,
+                   local=None, random_walk=1.0)
+    code = build_td_hidden_model(rule, **kw)["model"]["synapse_dynamics_code"]
+    assert "+ 1.0 * ZFilter * normXi" in code and "const scalar normXi" in code
+    assert "reward" not in code.split("DeltaG += ")[1].split(";")[0]
+
+
+def test_log_syn_sigma_is_the_log_of_the_weight_noise():
+    """SynSig = exp(log_syn_sigma) (no offset); default -5. Per synapse, LogSynSig is a deviation from the base
+    LogSigBase that starts at 0, so synapses added later (rewiring sets new synapses' variables to 0) get the base."""
+    kw = dict(c_reg=1e-4, alpha=0.9, rho=0.99, f_target=0.01, alpha_fav=0.998, v_thresh=0.61, td_lambda=0.99)
+    assert PRESETS["proposed"].log_syn_sigma == -5.0
+    per = build_td_hidden_model(replace(PRESETS["proposed"], log_syn_sigma=-3.0), **kw)
+    assert "SynSig = exp(LogSigBase + LogSynSig);" in per["model"]["pre_spike_syn_code"]
+    assert per["param_vals"]["LogSigBase"] == -3.0 and per["var_vals"]["LogSynSig"] == 0.0
+    const = build_td_hidden_model(replace(PRESETS["proposed"], log_syn_sigma=-3.0, const_syn_sigma=True), **kw)
+    assert "const scalar SynSig = exp(LogSynSig);" in const["model"]["pre_spike_syn_code"]
+    assert const["param_vals"]["LogSynSig"] == -3.0
+    for m in (per, const):
+        assert "- 5" not in m["model"]["pre_spike_syn_code"]
+
+
+def test_backprop_from_links_code():
+    """backprop_source "links": the backward signal comes from the back links (ISynBack), the synapse sends nothing
+    back through its weight, no noise is needed, and the term has the activity form (centred TD error)."""
+    kw = dict(c_reg=1e-4, alpha=0.9, rho=0.99, f_target=0.01, alpha_fav=0.998, v_thresh=0.61, td_lambda=0.99)
+    rule = replace(PRESETS["eprop"], backprop=1.0, backprop_source="links", center_drift=True)
+    m = build_td_hidden_model(rule, send_back=True, **kw)
+    code = m["model"]["synapse_dynamics_code"]
+    assert "RLBackTrace = Lambda * RLBackTrace + eFiltered * Back_post;" in code
+    assert "- 1.0 * (reward - TdMean) * RLBackTrace" in code
+    assert "addToPre" not in code
+    with pytest.raises(ValueError):
+        replace(PRESETS["eprop"], backprop=1.0, backprop_source="nope")
+
+
+def test_spike_cost_is_a_constant_per_spike_penalty_in_the_local_reward():
+    """local.spike_cost: r_i -= w * (z - zbar) in LocR, no rate target; works without decorr (own ZDec state)."""
+    from ml_genn.compilers.eprop.variants import LocalObjectives, LocalRoute
+    kw = dict(c_reg=1e-4, alpha=0.9, rho=0.99, f_target=0.01, alpha_fav=0.998, v_thresh=0.61, td_lambda=0.99)
+    loc = LocalObjectives(route=LocalRoute.GRADIENT_INSTANT, dv=0.0, vreg=0.0, rate=0.0, spike_cost=0.5)
+    model = build_td_hidden_model(replace(PRESETS["drift_only"], local=loc), **kw)["model"]
+    post = model["post_dynamics_code"]
+    assert {"ZDec", "ZDecMean", "LocR"} <= {v[0] for v in model["post_vars"]}
+    assert "ZDec = 1.0;" in model["post_spike_code"]
+    locr = post[post.index("LocR = "):].split(";")[0]
+    assert "- 0.5 * (ZDec - ZDecMean)" in locr and "FTarget" not in locr
+    assert post.index("LocR = ") < post.index("ZDecMean = ") < post.index("ZDec = 0.0;")
+    with pytest.raises(ValueError):
+        build_td_hidden_model(replace(PRESETS["drift_only"], local=LocalObjectives(
+            route=LocalRoute.WHOLE_TRACE, dv=0.0, vreg=0.0, rate=0.0, spike_cost=0.5)), **kw)

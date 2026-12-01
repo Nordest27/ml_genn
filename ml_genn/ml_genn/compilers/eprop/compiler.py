@@ -18,7 +18,7 @@ from ...callbacks import (BatchProgressBar, CustomUpdateOnBatchBegin,
 from ...communicators import Communicator
 from ...losses import Loss, SparseCategoricalCrossentropy, default_losses
 from ...metrics import MetricsType
-from ...neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, ResonatorALIF, PlateauALIF, BooleanUnit, Input, LeakyIntegrate,
+from ...neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, ResonatorALIF, PlateauALIF, DualWeightLIF, LatchLIF, BooleanUnit, Input, LeakyIntegrate,
                         LeakyIntegrateFire, LeakyIntegrateFireInput)
 from ...optimisers import Optimiser, default_optimisers
 from ...synapses import Delta
@@ -38,9 +38,15 @@ from . import connection_logic as conn_logic
 
 logger = logging.getLogger(__name__)
 
+# hidden spiking neurons the RL rules support: ALIF and the dual-weight LIF (threshold Vthresh - M, see
+# neuron_logic.retarget_dual_threshold / connection_logic.retarget_dual_synapse)
+_HIDDEN = (AdaptiveLeakyIntegrateFire, DualWeightLIF, LatchLIF)
+
 default_params = {
     AdaptiveLeakyIntegrateFire: {"relative_reset": True,
                                  "integrate_during_refrac": True},
+    DualWeightLIF: {"relative_reset": True, "integrate_during_refrac": True},
+    LatchLIF: {"relative_reset": True, "integrate_during_refrac": True},
     LeakyIntegrate: {"scale_i": False},
     LeakyIntegrateFire: {"relative_reset": True,
                          "integrate_during_refrac": True,
@@ -64,6 +70,7 @@ def _has_feedback_from_output(pop):
     return False
 
 
+
 class CompileState:
     def __init__(self, losses, readouts):
         self.losses = get_object_mapping(losses, readouts,
@@ -78,6 +85,7 @@ class CompileState:
         self.pert_eps_transport_connections = []
         self.backprop_connections = []           # hidden -> hidden synapses sending the backward signal
         self.inhibitory_connections = []         # inhibitory hidden synapses (conductance-like inhibition)
+        self.threshold_connections = []          # synapses onto a DualWeightLIF's threshold integrator (ISynM)
         self.pi_scaled_connections = []          # plastic inhibitory synapses with local scaling (-> ISynPI)
         self.value_feedback_connections = []
         self.policy_feedback_connections = []
@@ -217,6 +225,9 @@ class EPropCompiler(Compiler):
                                     (plain ALIF only), homeostatic on the neuron's own psi (neuron_logic.
                                     add_intrinsic_plasticity): keeps neurons near threshold without touching
                                     the weights
+        population_ip:              {Population: dict or None}: that population's own intrinsic plasticity
+                                    (None: off there), replacing intrinsic_plasticity for it (e.g. IP off in
+                                    deep drift layers, on in the layers near the output)
         inhibitory_reversal:         None (default): current-based synapses. A value E_inh < 0
                                     (rest 0, threshold ~0.61): inhibitory hidden synapses
                                     (exc_inh_sign -1) act through the driving force
@@ -241,6 +252,7 @@ class EPropCompiler(Compiler):
                                     the optimised feedback weights (None: ``optimiser``), e.g.
                                     Adam on the raw readout gradient when the hidden rule is
                                     factor-normalised and uses SGD
+        frozen_connections:         connections built as static synapses (never trained), e.g. the input projection
         population_optimisers:       {Population: Optimiser} own optimiser for the hidden synapses onto a
                                     population (e.g. a fast optimiser for the field layers of a nonlinear
                                     readout, a slow one for the reservoir layers); readout and feedback
@@ -323,6 +335,7 @@ class EPropCompiler(Compiler):
                  value_feedback_ret_e: float = 0.0,
                  inhibitory_reversal: Optional[float] = None,
                  intrinsic_plasticity: Optional[dict] = None,
+                 population_ip: Optional[dict] = None,
                  dale_local_rewiring: bool = False,
                  activity_rewiring: dict = None,
                  dale_connections=None,
@@ -330,6 +343,7 @@ class EPropCompiler(Compiler):
                  train_readout=True,
                  readout_optimiser=None,
                  population_optimisers: dict = None,
+                 frozen_connections=None,
                  readout_lambda: float = None,
                  external_td: bool = False,
                  count_spikes: bool = False,
@@ -348,6 +362,9 @@ class EPropCompiler(Compiler):
                  value_afterglow: dict = None,
                  value_transform: str = None,
                  value_centring: dict = None,
+                 value_reward_input: bool = False,
+                 policy_pg_input: bool = False,
+                 model_extension=None,
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.SPARSE,
                                   SynapseMatrixType.DENSE]
@@ -402,11 +419,13 @@ class EPropCompiler(Compiler):
                     raise ValueError("plastic inhibition scaling: one scaling_tau / scaling_warmup per population")
         self.value_feedback_ret_e = value_feedback_ret_e
         self.inhibitory_reversal = inhibitory_reversal
-        if intrinsic_plasticity is not None:
-            unknown = set(intrinsic_plasticity) - {"eta", "psi_target", "decay", "max_bias", "mode"}
-            if unknown:
-                raise ValueError(f"intrinsic_plasticity: unknown keys {sorted(unknown)}")
+        for ip in [intrinsic_plasticity, *(population_ip or {}).values()]:
+            if ip is not None:
+                unknown = set(ip) - {"eta", "psi_target", "decay", "max_bias", "mode"}
+                if unknown:
+                    raise ValueError(f"intrinsic_plasticity: unknown keys {sorted(unknown)}")
         self.intrinsic_plasticity = intrinsic_plasticity
+        self.population_ip = dict(population_ip or {})
         self.dale_local_rewiring = dale_local_rewiring
         # {"max_add": 8, "headroom": 1.5}: an "ActRewire" pass on every sparse optimised connection whose rule keeps
         # a co-activity trace (hidden rule coactivity_decay), planned on the host (examples/eprop/activity_rewiring.py)
@@ -437,10 +456,17 @@ class EPropCompiler(Compiler):
         # one Optimiser object per distinct setting: populations sharing an object share one optimiser group
         self._population_optimisers = {p: get_object(o, Optimiser, "Optimiser", default_optimisers)
                                        for p, o in (population_optimisers or {}).items()}
+        # hidden connections built as static synapses (their initial weights, never trained), e.g. the input
+        # projection, whatever the optimiser of their target population
+        self.frozen_connections = set(frozen_connections or [])
         self.value_reg = value_reg
         self.value_afterglow = value_afterglow
         self.value_transform = value_transform
         self.value_centring = value_centring
+        self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
+        self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
+        self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
+                                                         # adds raw GeNN groups (e.g. a device-side environment)
         self._configure_rl(gamma, td_lambda, self.policy_heads, value_head)
 
     @property
@@ -514,7 +540,7 @@ class EPropCompiler(Compiler):
         for c in list(network.connections):
             tgt = c.target()
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
-                    or getattr(c, "is_reward", False) or getattr(c, "is_signal", False)
+                    or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
                     or type(tgt.neuron) is not AdaptiveLeakyIntegrateFire or tgt.neuron.readout is not None
@@ -554,7 +580,7 @@ class EPropCompiler(Compiler):
                 model_copy.add_egp("StepRec", "scalar*", np.zeros(K * n * 3, dtype=np.float32))
                 model_copy.append_sim_code(f"""
 {{
-const int srI = (((int)fmod(t + 0.5, {float(K)})) * {n} + id) * 3;
+const int srI = ((int)((unsigned int)rint(t / dt) % {int(K)}u) * {n} + id) * 3;
 StepRec[srI] = E;
 StepRec[srI + 1] = V;
 StepRec[srI + 2] = PrevVal;
@@ -589,6 +615,16 @@ StepRec[srI + 2] = PrevVal;
         alpha = target_alpha(conn, self.dt, compile_state)
         target_pop = conn.target()
         target_neuron = target_pop.neuron
+        if getattr(conn, "is_threshold", False):
+            # a threshold synapse feeds the target's M integrator: its presynaptic (and noise) trace decays with AlphaM,
+            # so the rules' psi * trace is the exact eligibility psi * xbar_M
+            if not isinstance(target_neuron, DualWeightLIF):
+                raise ValueError(f"{conn.name}: threshold synapses need a DualWeightLIF target")
+            if conn.is_feedback or self.gamma_lambda is None:
+                raise NotImplementedError("threshold synapses: RL hidden rules only, not feedback connections")
+            alpha = float(np.exp(-self.dt / float(target_neuron.tau_thr)))
+            if getattr(self.rule_for(target_pop), "vreg_gradient", 0.0):
+                raise NotImplementedError("threshold synapses: vreg_gradient's derivative differs (dV/du = 0)")
 
         if getattr(conn, "is_pool", False):    # pool relay: a member's noise sample to every member (1 / pool size)
             rule = self.rule_for(target_pop) if self.gamma_lambda is not None else None
@@ -623,6 +659,28 @@ StepRec[srI + 2] = PrevVal;
                 param_vals={"Eta": rule.route_eta}, var_vals={"g": connect_snippet.weight},
                 pre_neuron_var_refs={"RtMsg_pre": "RtMsg", "RtIn_pre": "RtIn", "RtInBar_pre": "RtInBar"},
                 post_neuron_var_refs={"RtScoreP_post": "RtScoreP", "RtScSq_post": "RtScSq"})
+        if getattr(conn, "is_back", False):    # back link: a motor neuron's activity deviation into ISynBack, fixed
+            rule = self.rule_for(target_pop) if self.gamma_lambda is not None else None
+            if rule is None or rule.backprop == 0 or rule.backprop_source != "links":
+                raise ValueError(f"{conn.name}: back links need the RL rule with backprop != 0 and backprop_source "
+                                 "'links' for their target")
+            if not hasattr(compile_state, "back_link_connections"):
+                compile_state.back_link_connections = []
+            compile_state.back_link_connections.append(conn)
+            if rule.back_link_eta > 0:         # adaptive: the link tracks Cov(ZDev_pre, ZDev_post)
+                compile_state.checkpoint_connection_vars.append((conn, "g"))
+                return WeightUpdateModel(
+                    model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")],
+                           "pre_neuron_var_refs": [("ZDev_pre", "scalar")],
+                           "post_neuron_var_refs": [("ZDev_post", "scalar")],
+                           "synapse_dynamics_code": "addToPost(g * ZDev_pre);\n"
+                                                    "g += Eta * (ZDev_pre * ZDev_post - g);"},
+                    param_vals={"Eta": rule.back_link_eta}, var_vals={"g": connect_snippet.weight},
+                    pre_neuron_var_refs={"ZDev_pre": "ZDev"}, post_neuron_var_refs={"ZDev_post": "ZDev"})
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "pre_neuron_var_refs": [("ZDev_pre", "scalar")],
+                                            "synapse_dynamics_code": "addToPost(g * ZDev_pre);"},
+                                     var_vals={"g": connect_snippet.weight}, pre_neuron_var_refs={"ZDev_pre": "ZDev"})
         if getattr(conn, "is_signal", False):  # learning-signal synapse: fixed, into the target's ISynCredit (L)
             rule = self.rule_for(target_pop) if self.gamma_lambda is not None else None
             if rule is None or (rule.credit == 0 and rule.link_eta == 0):
@@ -672,7 +730,7 @@ StepRec[srI + 2] = PrevVal;
         if conn.is_feedback:
             wum = conn_logic.build_feedback_wum(
                 conn, connect_snippet, self, compile_state, target_pop, alpha)
-        elif isinstance(target_neuron, (LeakyIntegrateFire, AdaptiveLeakyIntegrateFire)):
+        elif isinstance(target_neuron, (LeakyIntegrateFire, *_HIDDEN)):
             wum = conn_logic.build_hidden_wum(
                 conn, connect_snippet, self, compile_state, target_neuron, alpha)
         elif target_neuron.readout is not None:
@@ -683,8 +741,10 @@ StepRec[srI + 2] = PrevVal;
                 f"E-prop compiler doesn't support connections targeting "
                 f"{type(target_neuron).__name__} neurons")
 
-        if (self.inhibitory_channel and not conn.is_feedback and conn.exc_inh_sign == -1
-                and isinstance(target_neuron, AdaptiveLeakyIntegrateFire)):
+        if getattr(conn, "is_threshold", False):
+            compile_state.threshold_connections.append(conn)    # into the threshold integrator (ISynM)
+        elif (self.inhibitory_channel and not conn.is_feedback and conn.exc_inh_sign == -1
+                and isinstance(target_neuron, _HIDDEN)):
             compile_state.inhibitory_connections.append(conn)
         elif conn in self.plastic_inhibition and self.plastic_inhibition[conn].scaling > 0:
             compile_state.pi_scaled_connections.append(conn)
@@ -764,7 +824,7 @@ StepRec[srI + 2] = PrevVal;
 
     def _build_hidden_neuron_model(self, pop, model_copy, compile_state):
         neuron_logic.add_hidden_feedback_code(model_copy)
-        if self.count_spikes and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+        if self.count_spikes and isinstance(pop.neuron, _HIDDEN):
             model_copy.add_var("SpkCount", "scalar", 0.0)
             model_copy.append_reset_code("SpkCount += 1.0;")
 
@@ -773,36 +833,49 @@ StepRec[srI + 2] = PrevVal;
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)
             if (pop_rule.noise is NoisePlacement.NODE
-                    and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
+                    and isinstance(pop.neuron, _HIDDEN)):
                 neuron_logic.enable_node_noise(model_copy)
             if pop_rule.noise_site == "soma":
-                if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
-                    raise NotImplementedError("noise_site 'soma' supports ALIF hidden neurons only")
-                unit = float(np.exp(pop_rule.log_syn_sigma - 5.0))
+                # LatchLIF: the same membrane line, and its reset-free drive Vd follows V's input, so the noise
+                # reaches the latch as well
+                if not isinstance(pop.neuron, (AdaptiveLeakyIntegrateFire, LatchLIF)):
+                    raise NotImplementedError("noise_site 'soma' supports ALIF and LatchLIF hidden neurons only")
+                unit = float(np.exp(pop_rule.log_syn_sigma))
                 neuron_logic.add_soma_noise(model_copy, unit * pop_rule.soma_noise_gain,
                                             scaling=pop_rule.soma_noise_scaling, sigma_unit=unit,
                                             gain=pop_rule.soma_noise_gain, tau=pop_rule.soma_noise_tau, dt=self.dt,
                                             inhibitory_channel=self.inhibitory_channel)
-        if self.inhibitory_reversal is not None and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+            if (any(getattr(c(), "is_back", False) for c in pop.outgoing_connections)    # back-link source, or
+                    or (pop_rule.back_link_eta > 0                                         # adaptive back-link target
+                        and any(getattr(c(), "is_back", False) for c in pop.incoming_connections))):
+                if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+                    raise NotImplementedError("back links: the source must be ALIF")
+                neuron_logic.add_activity_deviation(model_copy)
+            if pop_rule.explore_noise > 0:
+                if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+                    raise NotImplementedError("explore_noise supports ALIF hidden neurons only")
+                neuron_logic.add_explore_noise(model_copy, pop_rule.explore_noise)
+        if self.inhibitory_reversal is not None and isinstance(pop.neuron, _HIDDEN):
             neuron_logic.add_inhibitory_reversal(model_copy, self.inhibitory_reversal)
-        elif self.inhibitory_channel and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+        elif self.inhibitory_channel and isinstance(pop.neuron, _HIDDEN):
             neuron_logic.add_inhibitory_channel(model_copy)
-        if self.gamma_lambda is not None and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+        if self.gamma_lambda is not None and isinstance(pop.neuron, _HIDDEN):
             local = self.rule_for(pop).local
             if local is not None and local.decorr != 0:
                 neuron_logic.add_decorr_tracking(model_copy, local.decorr_tau, self.dt)
             if local is not None and local.cancel != 0:
                 neuron_logic.add_cancel_tracking(model_copy, local.cancel_tau, self.dt)
-        if self.intrinsic_plasticity is not None and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
-            if type(pop.neuron) is not AdaptiveLeakyIntegrateFire:
-                raise NotImplementedError("intrinsic_plasticity supports the plain ALIF neuron only")
-            neuron_logic.add_intrinsic_plasticity(model_copy, **self.intrinsic_plasticity)
-        if pop in self.inhibition_scaling and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+        ip = self.population_ip[pop] if pop in self.population_ip else self.intrinsic_plasticity
+        if ip is not None and isinstance(pop.neuron, _HIDDEN):
+            if type(pop.neuron) not in (AdaptiveLeakyIntegrateFire, DualWeightLIF, LatchLIF):
+                raise NotImplementedError("intrinsic_plasticity supports the plain ALIF and the dual-weight LIF only")
+            neuron_logic.add_intrinsic_plasticity(model_copy, **ip)
+        if pop in self.inhibition_scaling and isinstance(pop.neuron, _HIDDEN):
             tau, warmup = self.inhibition_scaling[pop]
             neuron_logic.add_inhibition_tracking(model_copy, tau, warmup, self.dt,
                                                  reversal=self.inhibitory_channel)
 
-        if not isinstance(pop.neuron, (AdaptiveLeakyIntegrateFire, LeakyIntegrateFire)):
+        if not isinstance(pop.neuron, (*_HIDDEN, LeakyIntegrateFire)):
             raise NotImplementedError(f"E-prop compiler doesn't support "
                                       f"{type(pop.neuron).__name__} neurons")
 
@@ -835,7 +908,7 @@ StepRec[srI + 2] = PrevVal;
             neuron_logic.add_route(model_copy, rule.trace_lambda if rule.trace_lambda is not None else self.td_lambda,
                                    prior=rule.route_prior, stats_rate=rule.route_stats_rate,
                                    in_decay=rule.route_in_decay, recursive=rule.route_recursive,
-                                   own_scale=1.0 / float(np.exp(rule.log_syn_sigma - 5.0)),
+                                   own_scale=1.0 / float(np.exp(rule.log_syn_sigma)),
                                    score_decay=rule.route_score_decay, link_signal=rule.route_link_signal,
                                    msg_base=("ISynPool" if rule.pool_noise       # motor pools: the pool's noise
                                              else "Noise1" if rule.route_msg_own else "0.0"),
@@ -847,7 +920,7 @@ StepRec[srI + 2] = PrevVal;
             if self.inhibitory_reversal is not None:
                 raise NotImplementedError("the shadow does not support inhibition through a reversal potential")
             neuron_logic.add_shadow(model_copy,
-                                    relay_sigma=(float(np.exp(rule.log_syn_sigma - 5.0))
+                                    relay_sigma=(float(np.exp(rule.log_syn_sigma))
                                                  if rule.noise_site == "synapse" else None),
                                     refrac=pop.neuron.tau_refrac is not None,
                                     integrate_during_refrac=pop.neuron.integrate_during_refrac,
@@ -865,6 +938,14 @@ StepRec[srI + 2] = PrevVal;
         elif isinstance(pop.neuron, PlateauALIF):
             pl = pop.neuron.plateau
             neuron_logic.apply_plateau(model_copy, pl["g"], pl["theta_p"], pl["s"], pl["tau_p"], pl["gain"])
+        if isinstance(pop.neuron, DualWeightLIF):   # last: every edit above wrote the ALIF threshold Vthresh + Beta A
+            neuron_logic.retarget_dual_threshold(model_copy)
+        elif isinstance(pop.neuron, LatchLIF):
+            neuron_logic.retarget_latch_threshold(model_copy)
+            if pop.neuron.learn and self.gamma_lambda is not None:
+                if pop.neuron.tau_refrac is None:
+                    raise NotImplementedError("latch kappa learning: needs a refractory period (RefracTime)")
+                neuron_logic.add_latch_kappa_learning(model_copy, pop.neuron.learn)
 
     def readout_kappa(self):
         """Membrane decay of the readout heads (the policy head's; the value head's if there is none), or None.
@@ -895,6 +976,8 @@ StepRec[srI + 2] = PrevVal;
                                 compile_state: CompileState) -> CompiledTrainingNetwork:
         genn_model.fuse_postsynaptic_models = True
         genn_model.fuse_pre_post_weight_update_models = self.fuse_weight_updates
+        if self.model_extension is not None:      # raw GeNN populations / synapses next to the network, before the build
+            self.model_extension(genn_model, neuron_populations, connection_populations)
         # 16-bit postsynaptic indices for sparse connectivity where the target has < 65536 neurons (GeNN falls
         # back to 32 bits otherwise): half the index traffic of every per-synapse kernel, same results
         if self.narrow_sparse_ind:     # (the populations exist already: set it on each group, before the build)
@@ -984,6 +1067,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].pre_target_var = "ISynFeedback"
         for c in compile_state.inhibitory_connections:
             connection_populations[c].post_target_var = "ISynInh"
+        for c in compile_state.threshold_connections:
+            connection_populations[c].post_target_var = "ISynM"
         for c in getattr(compile_state, "relay_connections", []):
             connection_populations[c].post_target_var = "ISynCount"
         for c in getattr(compile_state, "credit_connections", []):
@@ -992,6 +1077,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynReward"
         for c in getattr(compile_state, "signal_connections", []):
             connection_populations[c].post_target_var = "ISynCredit"
+        for c in getattr(compile_state, "back_link_connections", []):
+            connection_populations[c].post_target_var = "ISynBack"
         for c in getattr(compile_state, "route_connections", []):
             connection_populations[c].post_target_var = "ISynRoute"
         for c in getattr(compile_state, "pool_connections", []):
@@ -1035,6 +1122,7 @@ StepRec[srI + 2] = PrevVal;
 
             if (self.activity_rewiring is not None and "CoAct" in genn_pop.vars
                     and genn_pop.matrix_type & SynapseMatrixConnectivity.SPARSE):
+                self._refuse_rewiring_into_dual(c, "activity rewiring")
                 add_activity_rewiring(genn_pop, genn_model, self, dale_sign, weight_var_ref,
                                       max_add=int(self.activity_rewiring.get("max_add", 8)),
                                       headroom=float(self.activity_rewiring.get("headroom", 1.5)),
@@ -1042,6 +1130,7 @@ StepRec[srI + 2] = PrevVal;
                                                      if "XiSq" in genn_pop.vars else None))
 
             if c in self.deep_r_conns:
+                self._refuse_rewiring_into_dual(c, "Deep-R")
                 deep_r_2_ccu = add_deep_r(genn_pop, genn_model,
                                           self, self.deep_r_l1_strength,
                                           delta_g_var_ref, weight_var_ref)
@@ -1080,11 +1169,20 @@ StepRec[srI + 2] = PrevVal;
             dale_rewiring_required |= self._add_dale(c, genn_pop, genn_model, create_wu_var_ref(genn_pop, "g"))
         return dale_rewiring_required
 
+    @staticmethod
+    def _refuse_rewiring_into_dual(c, what):
+        """Connections into a DualWeightLIF population come in pairs (a voltage synapse and its threshold twin on the
+        same pre / post pair); rewiring moves one synapse of a pair without the other, so it is not allowed there."""
+        if isinstance(c.target().neuron, DualWeightLIF):
+            raise NotImplementedError(f"{c.name}: {what} is not supported for connections into a DualWeightLIF "
+                                      "population (it would separate voltage synapses from their threshold twins)")
+
     def _add_dale(self, c, genn_pop, genn_model, weight_var_ref) -> bool:
         """Dale pruning / rewiring for connection c if it has a sign to keep; returns whether it was added."""
         dale_sign = c.exc_inh_sign
         if dale_sign is None or not (self.dale_connections is None or c in self.dale_connections):
             return False
+        self._refuse_rewiring_into_dual(c, "Dale rewiring")
         geometry = None
         con = c.connectivity
         if (self.dale_local_rewiring and getattr(con, "pre_ind", None) is not None

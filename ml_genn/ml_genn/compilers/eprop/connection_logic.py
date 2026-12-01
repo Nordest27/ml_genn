@@ -180,7 +180,7 @@ PsiBar = PsiBarDecay * PsiBar + (1.0 - PsiBarDecay) * Psi;"""
                              post_neuron_var_refs=post_refs)
 
 
-_FROZEN_SET_SIG = "const scalar SynSig = exp(LogSynSig - 5.0);"
+_FROZEN_SET_SIG = "const scalar SynSig = exp(LogSynSig);"
 _FROZEN_IGNORED = ("NoiseTrace += eps;", "FreshEps += eps;", "ProxyFlag1 = 1.0;", "NoiseTrace += epsT;",
                    "FreshEps += epsT;")
 
@@ -261,23 +261,29 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
     # A synapse group has one presynaptic target. Hidden -> hidden synapses that send the backward gradient
     # signal target ISynBack; all others keep ISynPertEps (the hidden rule sends nothing there).
     rule = compiler.rule_for(conn.target()) if compiler.gamma_lambda is not None else compiler.hidden_rule
-    send_back = (compiler.gamma_lambda is not None and rule.backprop != 0
+    send_back = (compiler.gamma_lambda is not None and rule.backprop != 0 and rule.backprop_source == "weights"
                  and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire))
     if send_back:
         compile_state.backprop_connections.append(conn)
     elif compiler.gamma_lambda is not None:
         compile_state.pert_eps_transport_connections.append(conn)
     # adaptation decay of the TARGET neuron (the eligibility's epsilonA follows the postsynaptic adaptation)
-    tau_a = getattr(target_neuron, "tau_adapt", None)
-    if tau_a is None:
+    dual = type(target_neuron).__name__ == "DualWeightLIF"
+    latch = type(target_neuron).__name__ == "LatchLIF"
+    tau_a = None if (dual or latch) else getattr(target_neuron, "tau_adapt", None)
+    if tau_a is None and not (dual or latch):
         tau_a = compile_state._tau_adapt
-    rho = float(np.exp(-compiler.dt / float(tau_a))) if tau_a is not None else 0.0
+    if latch:
+        tau_a = target_neuron.tau_p                 # the eligibility's epsP decays with the latch
+    rho = float(np.exp(-compiler.dt / float(tau_a))) if tau_a is not None else 0.0   # dual: no adaptation
     base_params = {"CReg": compiler.c_reg, "Alpha": alpha, "Rho": rho,
                   "FTarget": (compiler.f_target * compiler.dt) / 1000.0,
                   "AlphaFAv": np.exp(-compiler.dt / compiler.tau_reg),
                   "Vthresh_post": target_neuron.v_thresh}
 
     if compiler.gamma_lambda is None:
+        if dual or latch:
+            raise NotImplementedError("dual-weight LIF: RL hidden rules only (gamma_lambda)")
         return WeightUpdateModel(
             model=get_hidden_model(HiddenRule.ALIF),
             param_vals={**base_params, "Beta_post": target_neuron.beta},
@@ -295,11 +301,16 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         v_thresh=target_neuron.v_thresh,
         td_lambda=rule.trace_lambda if rule.trace_lambda is not None else compiler.td_lambda, send_back=send_back,
         local_params=isinstance(target_neuron, BlackBoxALIF),
-        refrac_gated=(isinstance(target_neuron, AdaptiveLeakyIntegrateFire) and target_neuron.tau_refrac is not None
-                      and not target_neuron.integrate_during_refrac))
+        refrac_gated=((isinstance(target_neuron, AdaptiveLeakyIntegrateFire) or dual or latch)
+                      and target_neuron.tau_refrac is not None and not target_neuron.integrate_during_refrac),
+        latch=({"theta_p": target_neuron.theta_p, "s": target_neuron.s, "dt": compiler.dt} if latch else None))
     kw["var_vals"]["g"] = connect_snippet.weight
+    if dual:
+        retarget_dual_synapse(kw)
+    if latch:
+        retarget_latch_synapse(kw)
     optimiser = compiler._population_optimisers.get(conn.target(), compiler._optimiser)
-    if compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0:
+    if (compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0) or conn in compiler.frozen_connections:
         # a zero learning rate: the weights never change, so only the forward transmission is built
         why = ("activity rewiring changes the connectivity" if compiler.activity_rewiring is not None
                else "deep rewiring changes the connectivity" if conn in compiler.deep_r_conns else None)
@@ -386,3 +397,66 @@ def build_output_wum(conn, connect_snippet, compiler, compile_state, target_pop,
         _register_symmetric_feedback(conn, compiler, compile_state, target_pop)
 
     return wum
+
+
+def retarget_dual_synapse(kw):
+    """A hidden-rule synapse onto an ml_genn.neurons.DualWeightLIF (voltage or threshold synapse): the threshold is
+    Vthresh - M and M does not depend on the neuron's own spikes, so e-prop's adaptation eligibility epsilonA is
+    identically 0 and every ALIF term reduces to its exact form (e = Psi * ZFilter; the threshold synapses' ZFilter
+    decays with AlphaM, set by the compiler). Edits the WeightUpdateModel keyword arguments in place."""
+    import re
+    model = kw["model"]
+    for key, code in list(model.items()):
+        if not isinstance(code, str):
+            continue
+        if "ShadowA_post" in code:
+            raise NotImplementedError("dual-weight LIF: the shadow is not supported")
+        code = code.replace("Beta_post * A_post", "(-M_post)")
+        code = code.replace("const scalar epsA = epsilonA;", "const scalar epsA = 0.0;")
+        code = re.sub(r"Beta_post \* epsA", "0.0", code)
+        code = "\n".join(l for l in code.split("\n") if not l.strip().startswith("epsilonA = "))
+        if re.search(r"\b(A_post|Beta_post|epsilonA)\b", code):
+            raise RuntimeError(f"dual-weight LIF: an ALIF adaptation reference is left in the synapse's {key}")
+        model[key] = code
+    model["vars"] = [v for v in model.get("vars", []) if v[0] != "epsilonA"]
+    kw.get("var_vals", {}).pop("epsilonA", None)
+    refs = dict(kw.get("post_neuron_var_refs", {}))
+    refs.pop("A_post", None)
+    refs.pop("Beta_post", None)
+    refs["M_post"] = "M"
+    kw["post_neuron_var_refs"] = refs
+    model["post_neuron_var_refs"] = [r for r in model.get("post_neuron_var_refs", [])
+                                     if r[0] not in ("A_post", "Beta_post")] + [("M_post", "scalar")]
+
+
+
+def retarget_latch_synapse(kw):
+    """A hidden-rule synapse onto an ml_genn.neurons.LatchLIF: threshold Vthresh - Kappa P; e-prop's eligibility
+    becomes the exact latch form e = Psi (ZFilter + Kappa epsP), epsP <- (Rho + (1 - Rho) Kappa Phi) epsP
+    + (1 - Rho) Phi ZFilter (epsilonA holds epsP; Rho is the latch's decay, set by the compiler). Terms that use only
+    ZFilter (drift, G) keep it, as they do for ALIF."""
+    import re
+    model = kw["model"]
+    for key, code in list(model.items()):
+        if not isinstance(code, str):
+            continue
+        if "ShadowA_post" in code:
+            raise NotImplementedError("latch LIF: the shadow is not supported")
+        if "vregP" in code and "epsA" in code:
+            raise NotImplementedError("latch LIF: vreg_gradient is not supported")
+        code = code.replace("const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;",
+                            "const scalar e = Psi * ZFilter + Psi * Kappa_post * epsA;")
+        code = code.replace("epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;",
+                            "epsilonA = (Rho + (1.0 - Rho) * Kappa_post * Phi_post) * epsA + (1.0 - Rho) * Phi_post * ZFilter;")
+        code = code.replace("(ZFilter - Beta_post * epsA)", "(ZFilter + Kappa_post * epsA)")
+        code = code.replace("Beta_post * A_post", "(-Kappa_post * PThr_post)")
+        if re.search(r"\b(A_post|Beta_post)\b", code):
+            raise RuntimeError(f"latch LIF: an ALIF adaptation reference is left in the synapse's {key}")
+        model[key] = code
+    refs = dict(kw.get("post_neuron_var_refs", {}))
+    refs.pop("A_post", None); refs.pop("Beta_post", None)
+    refs.update({"Kappa_post": "Kappa", "PThr_post": "PThr", "Phi_post": "Phi"})
+    kw["post_neuron_var_refs"] = refs
+    added = ("Kappa_post", "PThr_post", "Phi_post")     # (the Stein latch trace may already reference Kappa)
+    model["post_neuron_var_refs"] = [r for r in model.get("post_neuron_var_refs", [])
+                                     if r[0] not in ("A_post", "Beta_post") + added] + [(k, "scalar") for k in added]

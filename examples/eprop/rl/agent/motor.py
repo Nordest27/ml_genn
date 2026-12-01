@@ -12,12 +12,14 @@ def entropy_error(probs, coeff):
     return (coeff * p * (logp + h)).astype(np.float32)
 
 
-def joint_velocities(stats, gain):
+def joint_velocities(stats, gain, soft=0.0):
     """Agonist-antagonist decoder for the arm: pools (2j, 2j+1) are joint j's flexor and extensor; each joint's velocity
-    is gain * (flexor - extensor) / (flexor + extensor) of the pools' statistics (0 when both are silent), clipped to
-    [-1, 1]."""
+    is gain * (flexor - extensor) / (flexor + extensor + soft) of the pools' statistics (0 when the denominator is 0),
+    clipped to [-1, 1]. soft = 0 is the plain ratio (scale-free: sparse pools give large, noisy commands); soft > 0
+    (in the statistic's units, e.g. spikes per neuron per step) shrinks the command when the pools are quiet, so only
+    a real excess of one side over the other moves the joint."""
     s = np.asarray(stats, dtype=np.float64).reshape(-1, 2)
-    tot = s.sum(1)
+    tot = s.sum(1) + float(soft)
     w = np.where(tot > 0, (s[:, 0] - s[:, 1]) / np.where(tot > 0, tot, 1.0), 0.0)
     return np.clip(float(gain) * w, -1.0, 1.0)
 

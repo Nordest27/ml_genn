@@ -30,7 +30,7 @@ from .event_rule import _norm, _f
 _EPROP_RE = re.compile(
     r"^const scalar reward = TdE_post \+ PRew_post; "
     r"const scalar epsA = epsilonA; "
-    r"(?P<noise>const scalar SynSig = exp\(LogSynSig - 5\.0\); const scalar normXi = [^;]+; )?"
+    r"(?P<noise>const scalar SynSig = exp\(LogSynSig\); const scalar normXi = [^;]+; )?"
     r"DeltaG \+= \(\((?P<c>reward - TdMean|reward)\) \* RLTrace\); "
     r"const scalar e = Psi \* ZFilter - Psi \* Beta_post \* epsA; "
     r"epsilonA = Psi \* ZFilter \+ \(Rho \* epsA\) - Psi \* Beta_post \* epsA; "
@@ -42,7 +42,7 @@ _EPROP_RE = re.compile(
     r"RLTrace = Lambda \* RLTrace \+ eFiltered \* (?P<L>PG_post|\(PG_post - [-0-9.eE]+ \* VE_post\));"
     r"(?P<ndec> NoiseTrace \*= Alpha;)?$")
 _PRE_PLAIN = "addToPost(g);"
-_PRE_NOISE = ("const scalar SynSig = exp(LogSynSig - 5.0); const scalar eps = SynSig * Noise1; "
+_PRE_NOISE = ("const scalar SynSig = exp(LogSynSig); const scalar eps = SynSig * Noise1; "
               "addToPost(g + eps); NoiseTrace += eps;")
 
 
@@ -75,7 +75,7 @@ def make_event_driven_eprop(kw, *, rule, window, num_post, alpha, lam, kappa, op
     creg = match.group("creg") is not None
     vg = match.group("vg")                     # vreg_gradient weight (None: no voltage-gradient term)
     noisy = _norm(m["pre_spike_syn_code"]) == _norm(_PRE_NOISE)
-    sig = float(np.exp(np.float32(rule.log_syn_sigma) - np.float32(5.0))) if noisy else 0.0
+    sig = float(np.exp(np.float32(rule.log_syn_sigma))) if noisy else 0.0
     orig_syn = m["synapse_dynamics_code"]
 
     # EvTab[n * 8 + k]: 3 Alpha^n, 4 beta1^n, 5 beta2^n (n = 0..W + 1)
@@ -113,9 +113,10 @@ const scalar vB = {vg} * (evVp + evVn) * Beta_post;"""
                           for b in range(1, 5)) if check else ""
     post = f"""
 {{
-const int evN = (int)fmod(t + dt + 0.5, {_f(W)});
-EvBc1 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(B1))}));
-EvBc2 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(B2))}));
+const unsigned int evIt = (unsigned int)rint(t / dt);   // the step index (exact while t < 2^24 steps in float; time_precision double beyond)
+const int evN = (int)((evIt + 1u) % {W}u);
+EvBc1 = 1.0 / (1.0 - exp(((scalar)evIt + 2.0) * {_f(np.log(B1))}));
+EvBc2 = 1.0 / (1.0 - exp(((scalar)evIt + 2.0) * {_f(np.log(B2))}));
 EvAn = (evN == 0) ? 1.0 : EvAn * {_f(alpha)};
 const scalar psi = Psi;
 const scalar aa = Rho - Psi * Beta_post;
@@ -165,7 +166,7 @@ EvArc[{arc(8, "evN + 1")}] = m31 * v1 + m32 * v2 + Lambda * v3 + LL * psi * EvAn
 
     # ---- presynaptic bookkeeping (as event_rule.py)
     m["pre_spike_code"] = m["pre_spike_code"] + "\nPrevEvt = LastEvt;\nPrevZ = ZAtEvt;\nLastEvt = t + dt;\nZAtEvt = ZFilter;"
-    m["pre_vars"] = m["pre_vars"] + [("LastEvt", "scalar"), ("ZAtEvt", "scalar"), ("PrevEvt", "scalar"),
+    m["pre_vars"] = m["pre_vars"] + [("LastEvt", "timepoint"), ("ZAtEvt", "scalar"), ("PrevEvt", "timepoint"),
                                      ("PrevZ", "scalar")]
     kw["pre_var_vals"].update({"LastEvt": -1e9, "ZAtEvt": 0.0, "PrevEvt": -1e9, "PrevZ": 0.0})
 
@@ -178,14 +179,15 @@ EvArc[{arc(8, "evN + 1")}] = m31 * v1 + m32 * v2 + Lambda * v3 + LL * psi * EvAn
         dg_check = (f"DeltaG += y1 * ({A(17, 's1')} - {A(17, 's0')}) + y2 * ({A(18, 's1')} - {A(18, 's0')}) "
                     f"+ y3 * ({A(19, 's1')} - {A(19, 's0')}) + y4 * ({A(20, 's1')} - {A(20, 's0')});")
     catch = f"""
-const scalar evTs0 = t - fmod(t, {_f(W)});
+const unsigned int evIt = (unsigned int)rint(t / dt);   // the step index (exact while t < 2^24 steps in float; time_precision double beyond)
+const timepoint evTs0 = (timepoint)(evIt - evIt % {W}u) * dt;
 const bool evPend = (LastEvt == t);
-const scalar evE = evPend ? PrevEvt : LastEvt;
+const timepoint evE = evPend ? PrevEvt : LastEvt;
 const scalar evZr = evPend ? PrevZ : ZAtEvt;
-const scalar evR = fmax(evE + 1.0, evTs0);
-const scalar evK = t - evR + 1.0;
-const int s0 = (int)(evR - evTs0 + 0.5);
-const int s1 = (int)(t - evTs0 + 1.5);
+const timepoint evR = fmax(evE + 1.0, evTs0);
+const scalar evK = (scalar)(t - evR + 1.0);
+const int s0 = (int)(evR - evTs0);          // whole steps: no half-step constants next to t (fast-math reassociates them)
+const int s1 = (int)(evIt % {W}u) + 1;
 const scalar y4 = evZr * exp((evTs0 - evE) * {_f(np.log(alpha))});
 const scalar i11 = 1.0 / {A(0, "s0")};
 const scalar i22 = 1.0 / {A(2, "s0")};
@@ -216,7 +218,7 @@ scalar Mt = B1k * OptM + {_f(1.0 - B1)} * ({Q("s1", 9)} - B1k * Qs0);
 scalar SumM = OptM * G1 + {_f(1.0 - B1)} * (({Q("s1", 13)} - {Q("s0", 13)}) - Qs0 * G1);
 Mt += {_f(1.0 - B1)} * evX;
 SumM += {_f(1.0 - B1)} * evX;
-uint32_t hx = ((uint32_t)id_pre * 73856093u) ^ ((uint32_t)id_post * 19349663u) ^ ((uint32_t)t * 83492791u);
+uint32_t hx = ((uint32_t)id_pre * 73856093u) ^ ((uint32_t)id_post * 19349663u) ^ ((uint32_t)evIt * 83492791u);
 hx = hx ^ (hx / 65536u);
 hx = hx * 0x7feb352du;
 hx = hx ^ (hx / 32768u);
@@ -277,13 +279,13 @@ RefDW -= OptAlpha * (RefM / (1.0 - exp(stp0 * {_f(lb1)}))) / (sqrt(RefS / (1.0 -
 
     deliver = f"addToPost(g + {_f(sig)} * Noise1);" if noisy else "addToPost(g);"
     m["synapse_dynamics_code"] = shadow_step + f"""
-if (fmod(t + 0.5, {_f(W)}) > {_f(W - 1)}) {{
+if ((unsigned int)rint(t / dt) % {W}u == {W - 1}u) {{
 {catch}
 const scalar evX = 0.0;
 {opt}
 }}"""
     m["pre_spike_syn_code"] = f"""
-if (fmod(t + 0.5, {_f(W)}) < {_f(W - 1)}) {{
+if ((unsigned int)rint(t / dt) % {W}u != {W - 1}u) {{
 {catch}
 {jump}
 {opt}

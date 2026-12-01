@@ -1,0 +1,34 @@
+[
+ {
+  "name": "pooled_ms-5_eps0.3",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false,
+    "log_syn_sigma": -11.906
+   },
+   "headless": {
+    "pool_credit": true,
+    "motor_rule": {
+     "log_syn_sigma": -5.0,
+     "trace_lambda": 0.97,
+     "pool_noise_inject": true
+    },
+    "motor_optimiser": {
+     "lr": 2.623e-05,
+     "epsilon": 0.3
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_pooled_ms-5_eps0.3"
+   }
+  }
+ }
+]

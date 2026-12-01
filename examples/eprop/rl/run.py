@@ -244,6 +244,15 @@ HEADLESS_COUNTS = bool(HP["headless"]) and HP["headless"].get("decoder", "argmax
                                                                                       "joints")
 HEADLESS_POPVEC = bool(HP["headless"]) and HP["headless"].get("decoder", "argmax") == "popvec"
 HEADLESS_JOINTS = bool(HP["headless"]) and HP["headless"].get("decoder", "argmax") == "joints"
+if HP["arm"] and HP["arm"].get("latency_per_layer") is not None:
+    # reaction-time room in every target's time limit, proportional to the number of hidden layers a signal crosses
+    _arm = dict(HP["arm"])
+    _depth = len((HP.get("network") or {}).get("layers") or []) or int(HP["ei_layers"])
+    _arm["latency_steps"] = float(_arm.pop("latency_per_layer")) * _depth
+    HP["arm"] = _arm
+    print(f"[arm] latency_steps {_arm['latency_steps']:g} ({_depth} hidden layers)")
+ARM_DEVICE = bool(HP["arm"]) and bool(HP["arm"].get("device"))   # the arm simulated on the GPU (rl/envs/arm_gpu.py)
+DEVICE_ARM = None
 ARM_STEP = bool(HP["arm"]) or bool(GAME is not None and GAME.per_step)   # controlled every step (the arm, Pong,
 # Atari: decode + policy error each step, logs per move)
 NUM_OUTPUT = envs.num_actions(HP, vector_decoder=HEADLESS_VECTOR)   # the policy outputs / motor pools
@@ -368,11 +377,74 @@ def genn_backend_preferences(prefs, backend):
     return {k: v for k, v in prefs.items() if k in known}
 
 
+def layer_ip(spec, built, global_ip):
+    """{Population: IP settings or None} for the layers whose spec sets "ip" (None there: inherit the run's
+    intrinsic_plasticity). False switches IP off in that layer; a dict overrides keys of the run's setting (or is
+    the whole setting when the run has none). A layer's E, I and slow populations share it."""
+    out = {}
+    for k, ls in enumerate(spec.layers):
+        if ls.ip is None or k >= len(built.layers):
+            continue
+        if ls.ip is False:
+            cfg = None
+        elif isinstance(ls.ip, dict):
+            cfg = {**(global_ip or {}), **ls.ip}
+            if "eta" not in cfg:
+                raise ValueError(f"network.layers[{k}].ip: give eta (the run has no intrinsic_plasticity to inherit)")
+        else:
+            raise ValueError(f"network.layers[{k}].ip must be false or a dict, not {ls.ip!r}")
+        pops = list(built.layers[k])
+        if k < len(built.slow) and built.slow[k] is not None:
+            pops.append(built.slow[k])
+        out.update({p: cfg for p in pops})
+    return out
+
+
 def build_compiled_network(connectivity_type="fixed"):
     global dale_l1_reg
     spec = netspec.spec_from_hparams(HP, INPUT_SHAPE, NUM_OUTPUT, channels=INPUT_C)
     built = netspec.build_network(spec, default_params)
     network, input_pop, policy, value = built.network, built.input, built.policy, built.value
+    global DEVICE_ARM
+    if ARM_DEVICE:
+        from rl.envs.arm_gpu import DeviceArm, DeviceInput
+        if not HP["device_stats"]:
+            raise ValueError("arm device needs device_stats (the TD statistics come from the value head's step record)")
+        input_pop.neuron = DeviceInput(trail_decay=float(HP["arm"].get("trail_decay", 0.0)))
+        mpop = built.fields[0] if built.fields is not None else built.layers[-1][0]
+        pools = netspec.motor_pools(int(np.prod(mpop.shape)), NUM_OUTPUT, int(HP["headless"]["seed"]),
+                                    HP["headless"].get("pools", "random"), tuple(mpop.shape))
+        DEVICE_ARM = DeviceArm(HP["arm"], HP["headless"], WAIT_INC, INPUT_SHAPE, INPUT_RATE_SCALE, reward_scale,
+                               pools=pools, motor_pop=mpop, input_pop=input_pop, value_pop=value, seed=HP["seed"],
+                               policy_pop=policy)
+    extensions, pg_input = [], False
+    if ARM_DEVICE:
+        extensions.append(DEVICE_ARM.install)
+        pg_input = HP["headless"].get("joints_dist") in ("beta", "network", "beta_net")     # the device surrogate's score
+    ps = (HP["headless"] or {}).get("pool_score")
+    if ps:      # e-prop's policy error from the motor pools' shared noise (rl/agent/pool_score.py)
+        from rl.agent.pool_score import PoolScore
+        hl = HP["headless"]
+        if (not HEADLESS_JOINTS or hl.get("joints_dist") is not None or hl.get("surrogate_sigma") is not None
+                or not hl.get("pool_credit") or not (hl.get("motor_rule") or {}).get("pool_noise_inject")):
+            raise ValueError("headless pool_score: decoder 'joints' without a surrogate (no joints_dist / "
+                             "surrogate_sigma), pool_credit and motor_rule pool_noise_inject")
+        mpop = built.fields[0] if built.fields is not None else built.layers[-1][0]
+        pools = netspec.motor_pools(int(np.prod(mpop.shape)), NUM_OUTPUT, int(hl["seed"]), hl.get("pools", "random"),
+                                    tuple(mpop.shape))
+        from ml_genn.compilers.eprop.variants import get_hidden_rule
+        mrule = built.rules.get(mpop)
+        if mrule is None:
+            raise ValueError("headless pool_score: the motor pools need their own rule (pool_credit, motor_rule)")
+        mrule = get_hidden_rule(mrule)
+        if not mrule.pool_noise_inject or mrule.noise_site != "synapse":
+            raise ValueError("headless pool_score: the motor rule must inject the pool noise (pool_noise_inject)")
+        extensions.append(PoolScore(mpop, pools, policy, float(ps), float(np.exp(mrule.log_syn_sigma))).install)
+        pg_input = True
+
+    def model_extension(genn_model, neuron_populations, connection_populations):
+        for ext in extensions:
+            ext(genn_model, neuron_populations, connection_populations)
 
     # ================= COMPILER =================
     dale_l1_reg = 0.0001/np.sqrt(DESIRED_FAN_IN_IN)
@@ -439,14 +511,27 @@ def build_compiled_network(connectivity_type="fixed"):
             elif which == "inhibitory":
                 rule_kwargs["dale_connections"] = (list(built.inhibitory_to_e) + list(built.inhibitory_to_slow)
                                                    + list(built.inhibitory_to_i))
+            elif which == "input":                                # the input projection only (excitatory)
+                rule_kwargs["dale_connections"] = list(built.input_connections)
             elif which != "all":
-                raise ValueError(f"dale.connections must be 'all', 'i_to_e' or 'inhibitory', not {which!r}")
+                raise ValueError(f"dale.connections must be 'all', 'i_to_e', 'inhibitory' or 'input', not {which!r}")
         if HP["inhibitory_reversal"] is not None:
             rule_kwargs["inhibitory_reversal"] = HP["inhibitory_reversal"]
         if HP.get("intrinsic_plasticity") is not None:
             # {"eta": 1e-5, "psi_target": 0.07, "decay": 0.999, "max_bias": 1.0}: a slow per-neuron bias in every
             # hidden ALIF population, homeostatic on the neuron's own psi (no synapse changes); see the compiler
             rule_kwargs["intrinsic_plasticity"] = HP["intrinsic_plasticity"]
+        if HP.get("freeze_input"):          # the input projection keeps its initial weights (a fixed encoding)
+            frozen = list(built.input_connections)
+            if HP["freeze_input"] == "first":   # only input -> the first layer (from_input layers keep learning)
+                first = {id(p) for p in built.layers[0]}
+                frozen = [c for c in frozen if id(c.target()) in first]
+            elif HP["freeze_input"] is not True:
+                raise ValueError("freeze_input: True (every input projection) or 'first' (input -> first layer only)")
+            rule_kwargs["frozen_connections"] = frozen
+        pop_ip = layer_ip(spec, built, HP.get("intrinsic_plasticity"))
+        if pop_ip:                      # per-layer IP (network.layers[k].ip): off, or own settings, in some layers
+            rule_kwargs["population_ip"] = pop_ip
         if HP["plastic_inhibition"] is not None:
             layers = HP["plastic_inhibition_layers"]            # 1-based layer numbers; None = every layer
             if layers is not None and any(not 1 <= k <= len(built.inhibitory_to_e) for k in layers):
@@ -460,14 +545,15 @@ def build_compiled_network(connectivity_type="fixed"):
                  if layers is None or k in layers})
     l2 = HP["l2_init"] or None                       # 0 -> off
 
-    def make_optimiser(kind, lr, betas):
+    def make_optimiser(kind, lr, betas, epsilon=None):
         if kind == "adam":
             b1, b2 = betas if betas is not None else (0.9, 0.999)
             return Adam(lr, beta1=b1, beta2=b2, l2_init_strength=l2)
         if kind == "sgd":                            # SGD with momentum (for factor-normalised rules)
             return SGD(lr, beta1=betas[0] if betas is not None else 0.99, l2_init_strength=l2)
         b1, b2 = betas if betas is not None else (0.99, 0.99999)
-        return AdaBelief(lr, beta1=b1, beta2=b2, l2_init_strength=1e-5 if HP["l2_init"] is None else l2,
+        return AdaBelief(lr, beta1=b1, beta2=b2, l2_init_strength=l2,   # l2_init off by default (2026-11-28)
+                         **({} if epsilon is None else {"epsilon": float(epsilon)}),   # e.g. motor_optimiser "epsilon"
                          # exact: the training loop runs the optimiser once per timestep from the start
                          step_from_time=bool(HP["exact_speedups"]), diagnostics=not HP["exact_speedups"])
 
@@ -503,13 +589,20 @@ def build_compiled_network(connectivity_type="fixed"):
                                or set(sl) - {"rate", "signal"}):
             raise ValueError("headless surrogate_learn: {rate > 0, signal 'command' | 'movement'}, with surrogate_sigma")
         jd = HP["headless"].get("joints_dist")
-        if jd is not None and (jd != "beta" or not HEADLESS_JOINTS or sg is not None or sl is not None
+        if jd is not None and (jd not in ("beta", "network", "beta_net") or not HEADLESS_JOINTS or sg is not None or sl is not None
                                or float(HP["headless"].get("beta_scale", 50.0)) <= 0):
-            raise ValueError("headless joints_dist: 'beta' (decoder 'joints'), instead of surrogate_sigma / "
-                             "surrogate_learn, beta_scale > 0")
+            raise ValueError("headless joints_dist: 'beta' or 'network' (decoder 'joints'), instead of "
+                             "surrogate_sigma / surrogate_learn, beta_scale > 0")
+        if jd in ("network", "beta_net") and not (HP["arm"] and HP["arm"].get("device")):
+            raise ValueError("headless joints_dist 'network' (the network's own decoded action scored against its "
+                             "smoothed expectation) is implemented on the device arm only (arm device: true)")
         jb = HP["headless"].get("joints_balance", 0.0)
         if not (isinstance(jb, (int, float)) and jb >= 0) or (jb > 0 and not HEADLESS_JOINTS):
             raise ValueError("headless joints_balance: a rate >= 0, with decoder 'joints' only")
+        js = HP["headless"].get("joints_soft", 0.0)
+        if not (isinstance(js, (int, float)) and js >= 0) or (js > 0 and (not HEADLESS_JOINTS or jd is not None)):
+            raise ValueError("headless joints_soft: the decoder's soft normaliser (>= 0, statistic units), decoder "
+                             "'joints' without joints_dist only")
         rho = HP["headless"].get("surrogate_rho", 0.0)
         if not (isinstance(rho, (int, float)) and 0.0 <= rho < 1.0) or (rho > 0 and sg is None):
             raise ValueError("headless surrogate_rho: in [0, 1), with surrogate_sigma")
@@ -541,6 +634,11 @@ def build_compiled_network(connectivity_type="fixed"):
         rule_kwargs.update(count_spikes=True)
     if HP["move_log"] is not None and HP["move_log"].get("activity"):
         rule_kwargs.update(count_spikes=True)
+    if HP.get("arm_probe"):
+        # the arm probe reads the hidden SpkCount counters as differences (never zeroes them)
+        if HP["hidden_rule"] is None:
+            raise ValueError("arm_probe needs the modular compiler (set hidden_rule)")
+        rule_kwargs.update(count_spikes=True)
     if HP["probe"] and HP["probe"].get("counts"):
         # the probe zeroes every hidden counter at each sample: no other reader of SpkCount may run alongside
         if HEADLESS_COUNTS or (HP["move_log"] is not None and HP["move_log"].get("activity")):
@@ -567,10 +665,17 @@ def build_compiled_network(connectivity_type="fixed"):
             if owner not in made:
                 kind = cfg.get("type", HP["optimiser"])
                 made[owner] = make_optimiser(kind, cfg.get("lr", HP["lr"]),
-                                             cfg.get("betas", HP["optimiser_betas"] if kind == HP["optimiser"] else None))
+                                             cfg.get("betas", HP["optimiser_betas"] if kind == HP["optimiser"] else None),
+                                             cfg.get("epsilon"))
             rule_kwargs.setdefault("population_optimisers", {})[pop] = made[owner]
     compiler = compiler_cls(
         **rule_kwargs,
+        **({"value_reward_input": True} if ARM_DEVICE else {}),
+        **({"model_extension": model_extension} if extensions else {}),
+        **({"policy_pg_input": True} if pg_input else {}),
+        # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
+        # longer runs keep time in double precision (the model stays float32)
+        **({"time_precision": "double"} if float(HP["max_timesteps"]) > 16e6 else {}),
         f_target=HP["f_target"],
         rng_seed=0 if HP["seed"] is None else HP["seed"] + 1,   # GeNN: 0 = random seed
         # the CPU backend compiles without optimisation unless asked
@@ -1014,6 +1119,7 @@ def noise_argmax_policy(logits, sigma, samples=256):
 
 
 HEADLESS_LAST = {"probs": None, "margin": None, "scale": None}
+LOGIT_MEAN = {"m": None}     # logit_centre: running mean of the policy logits over decisions
 
 
 def headless_contrast(stats):
@@ -1125,7 +1231,7 @@ def headless_joints(stats):
     tr = MOTOR.get("jtrace")
     tr = np.asarray(stats, dtype=np.float64) * (1 - d) if tr is None else d * tr + (1 - d) * np.asarray(stats)
     MOTOR["jtrace"] = tr
-    omega = motor.joint_velocities(tr, HP["headless"].get("gain", 3.0))
+    omega = motor.joint_velocities(tr, HP["headless"].get("gain", 3.0), HP["headless"].get("joints_soft", 0.0))
     rate = float(HP["headless"].get("joints_balance", 0.0))
     if rate > 0:                    # antagonist balance: each axis' mean command is held near zero by the pools' bias
         info = motor_info()
@@ -1814,10 +1920,212 @@ trace_logger = AsyncTraceLogger(TRACE_LOG_PATH) if HP["trace_log"] else config.N
 # --- Modify your train_snake_agent to send updates instead of internal plotting ---
 # Replace plt.ion() + figure creation in train_snake_agent with nothing and send updates to queues.
 # I will show a skeleton wrapper around your train loop:
+class _NoWeightNoise(Exception):
+    """The rule has no weight noise (e-prop): the sigma viewer has nothing to show."""
+
+
 def env_progress(env):
     """The logged length (Snake: apples eaten; the arm and selection count reached targets / good commits the same
     way); 0 for an environment without one."""
     return len(env.snake) - 1 if hasattr(env, "snake") else 0
+
+
+def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, compress_quality=80, **_):
+    """The arm on the GPU (HP["arm"]["device"], rl/envs/arm_gpu.py): every step only the network step and its
+    learning updates; once per move the monitors, the joints_balance bias and the TD record; once per segment
+    (segment_steps) the log row and the recordings. Same CSV columns as the host loop (an episode = a segment; no
+    drain steps between segments). No policy CSV (there is no decision distribution)."""
+    arm = DEVICE_ARM
+    seg = int(arm.env.segment_steps)
+    opt_updt = 0
+    with compiled_net:
+        monitor = None
+        if HP["monitor"]:
+            alif = built.hidden
+            monitor = monitors.NeuronMonitor(compiled_net, alif, [built.labels[p] for p in alif],
+                                             f"outputs/{CSV_PREFIX}({REPETITION})_neurons.csv",
+                                             report_every=HP["monitor_every"], score_factors=HP["monitor_score_factors"],
+                                             ip_max_bias=((HP.get("intrinsic_plasticity") or {}).get("max_bias", 1.0)
+                                                          if HP.get("intrinsic_plasticity") else None))
+        normaliser = None
+        normalised = {c: cfg for c, cfg in plastic_inhibition_connections(built).items() if cfg.get("normalise")}
+        if normalised:
+            from rl.agent.inhibition_normaliser import InhibitionNormaliser
+            normaliser = InhibitionNormaliser(compiled_net, list(normalised),
+                                              int(next(iter(normalised.values())).get("normalise_every", 10)))
+        if HP.get("dump_weights"):
+            dump_weights(compiled_net, f"outputs/{CSV_PREFIX}({REPETITION})_weights_start.npz")
+        arm_probe = None
+        if HP.get("arm_probe"):
+            alif = [p for p in built.hidden if isinstance(p.neuron, AdaptiveLeakyIntegrateFire)]
+            arm_probe = monitors.ArmProbe(compiled_net, alif, [built.labels[p] for p in alif],
+                                          HP["arm_probe"].get("windows", [[0.0, 10], [0.5, 10], [0.99, 10]]),
+                                          max(1, int(HP["max_timesteps"] // seg)))
+            probe_path = f"outputs/{CSV_PREFIX}({REPETITION})_armprobe.npz"
+            probe_meta = {"l1": float(arm.env.l1), "l2": float(arm.env.l2), "move_steps": WAIT_INC}
+        freq_sources = {}
+        for c, genn_pop in compiled_net.connection_populations.items():
+            tgt = c.target()
+            if any(tgt is p for p in built.hidden) and tgt not in freq_sources and "FAvg" in genn_pop.post_vars:
+                try:
+                    genn_pop.post_vars["FAvg"].pull_from_device()
+                except AttributeError:
+                    continue
+                freq_sources[tgt] = genn_pop
+        layer_e = [l[0] for l in built.layers]               # per-layer log: each layer's E population
+        layer_csv = f"outputs/{CSV_PREFIX}({REPETITION})_layers.csv"
+        with open(layer_csv, "w", newline="") as f:
+            csv.writer(f).writerow(["episode"] + [f"{built.labels[p]}_{q}" for p in layer_e for q in ("V", "vloss", "Hz")])
+
+        def layer_stats():
+            """Per layer (E population, a snapshot now): mean V, mean voltage-regulariser loss, rate (Hz, FAvg)."""
+            out = []
+            for p in layer_e:
+                gp = compiled_net.neuron_populations[p]
+                for n in ("V", "A", "Beta"):
+                    gp.vars[n].pull_from_device()
+                v, A, beta = gp.vars["V"].view, gp.vars["A"].view, gp.vars["Beta"].view
+                vl = np.mean(np.maximum(v - (0.61 + beta * A), 0.0) + np.maximum(-v - (0.61 + beta * A), 0.0))
+                hz = float("nan")
+                if p in freq_sources:
+                    fp = freq_sources[p].post_vars["FAvg"]
+                    fp.pull_from_device()
+                    hz = 1000.0 * float(np.mean(np.abs(fp.view)))
+                out.append((float(np.mean(v)), float(vl), hz))
+            return out
+        rec = compiled_net.neuron_populations[value].extra_global_params["StepRec"]
+        balance = float(HP["headless"].get("joints_balance", 0.0))
+        motor_genn = compiled_net.neuron_populations[arm.motor_pop]
+        first_hidden = list(hidden_layers.values())[0] if hidden_layers else None
+        v_avg = v_reg_loss_avg = freq_avg = 0.0
+        avg, best_reward, rewirer, ep = 0.0, -np.inf, None, 0
+        s_read = compiled_net.genn_model.timestep
+        frame_every = max(1, int(HP["arm"].get("frame_every", 20)))
+        loop_t0, loop_ts0 = time.perf_counter(), compiled_net.genn_model.timestep
+        while ep < HP["min_episodes"] or compiled_net.genn_model.timestep < HP["max_timesteps"]:   # both, as the host loop
+            ep += 1
+            if (ep + 1) % 1000 == 0:
+                compiled_net.save_connectivity((f"{BOARD_SIZE}_mid_completion",), serialiser)
+                compiled_net.save((f"{BOARD_SIZE}_mid_completion",), serialiser)
+            arm.start_segment(ep - 1)
+            if arm_probe is not None:
+                was_active = arm_probe.active
+                arm_probe.start_segment(ep - 1)
+                if was_active and not arm_probe.active:      # a window just ended: save what is recorded so far
+                    arm_probe.dump(probe_path, **probe_meta)
+            td_abs = td_sum = 0.0
+            frames = []
+            # the viewers' frames: rendering + encoding every move costs more than the network itself, so only one
+            # segment in frame_every is recorded (the best-run viewer shows the best of those)
+            record = best_run_q is not None and (ep - 1) % frame_every == 0
+            for k in range(seg):
+                compiled_net.step_time(train_callback_list)
+                gradient_learn()
+                for o, custom_updates in compiled_net.optimisers:
+                    for c in custom_updates:
+                        o.set_step(c, opt_updt := opt_updt + 1)
+                if (k + 1) % WAIT_INC and k != seg - 1:
+                    continue
+                # ---- once per move
+                s_now = compiled_net.genn_model.timestep
+                rec.pull_from_device()
+                r = np.asarray(rec.view).reshape(DEVICE_STATS_SLOTS, -1, 3)
+                e = r[np.arange(s_read, s_now) % DEVICE_STATS_SLOTS, 0, 0].astype(np.float64)
+                td_abs += float(np.abs(e).sum()); td_sum += float(e.sum())
+                s_read = s_now
+                if balance > 0:
+                    arm.balance_pools(balance, motor_genn)
+                if arm_probe is not None:
+                    arm_probe.move(arm)
+                if monitor is not None:
+                    monitor.sample(s_now, 0)
+                if normaliser is not None:
+                    normaliser.move()
+                rates, counts = [], []
+                for genn_pop in freq_sources.values():
+                    genn_pop.post_vars["FAvg"].pull_from_device()
+                    f = genn_pop.post_vars["FAvg"].view
+                    rates.append(np.mean(np.abs(f))); counts.append(np.size(f))
+                freq_avg = freq_avg * 0.999 + 0.001 * (np.average(rates, weights=counts) if rates else 0.0)
+                if first_hidden is not None:
+                    gp = compiled_net.neuron_populations[first_hidden]
+                    for n in ("V", "A", "Beta"):
+                        gp.vars[n].pull_from_device()
+                    v, A, beta = gp.vars["V"].view, gp.vars["A"].view, gp.vars["Beta"].view
+                    v_avg = v_avg * 0.999 + 0.001 * np.mean(v)
+                    v_reg_loss_avg = v_reg_loss_avg * 0.999 + 0.001 * np.mean(abs(
+                        np.maximum(v - (0.61 + beta * A), 0.0) + np.maximum(-v - (0.61 + beta * A), 0.0)))
+                    if np.isnan(v_avg):
+                        raise ValueError("Nan errors found in voltages")
+                if record:
+                    img = arm.frame(scale=25)
+                    frames.append(encode_frame(img, compress=True, quality=compress_quality) if compress_frames else img)
+            # ---- once per segment
+            st = arm.end_segment()
+            total_reward = st["SegReward"]
+            if HP["activity_rewiring"] is not None and ep % int(HP["activity_rewiring"].get("every_episodes", 10)) == 0:
+                if rewirer is None:
+                    from rl.agent.activity_rewiring import ActivityRewirer
+                    ar = HP["activity_rewiring"]
+                    rewirer = ActivityRewirer(compiled_net, min_age=int(ar.get("min_age", 100_000)),
+                                              rel_threshold=float(ar.get("rel_threshold", 0.05)),
+                                              max_frac=float(ar.get("max_frac", 0.005)),
+                                              log_path=f"outputs/{CSV_PREFIX}({REPETITION})_rewiring.csv")
+                rewirer()
+            if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
+                compiled_net.genn_model.custom_update("DalePrune")
+                compiled_net.genn_model.custom_update("DaleRewire")
+            avg = total_reward if ep == 1 else 0.95 * avg + 0.05 * total_reward
+            with open(CSV_OUTPUT, "a", newline="") as f:
+                csv.writer(f).writerow([ep, total_reward, seg, td_abs / seg, WAIT_INC * total_reward / seg, v_avg,
+                                        v_reg_loss_avg, freq_avg, td_sum / seg, rho_bar_now()])
+            arm_csv = f"outputs/{CSV_PREFIX}({REPETITION})_arm.csv"     # the arm's own per-segment log
+            with open(arm_csv, "w" if ep == 1 else "a", newline="") as f:
+                if ep == 1:
+                    csv.writer(f).writerow(["episode", "level", "reaches", "timeouts", "speed", "pool_rate"])
+                csv.writer(f).writerow([ep, st["Lvl"], int(st["SegReaches"]), int(st["SegTimeouts"]), st["speed"], st["pool_rate"]])
+            if metrics_q is not None:
+                try:
+                    if metrics_q.full():
+                        metrics_q.get_nowait()
+                    metrics_q.put({"ep": ep, "reward": total_reward, "running_avg": avg,
+                                   "snake_len": int(st["SegReaches"]), "switch": 0})
+                except Exception as exc:
+                    print("Metrics enqueue error:", exc)
+            if best_run_q is not None and frames and total_reward >= best_reward:
+                best_reward = total_reward
+                try:
+                    if best_run_q.full():
+                        best_run_q.get_nowait()
+                    best_run_q.put_nowait(frames)
+                except Exception as exc:
+                    print("Best-run enqueue error:", exc)
+            ls = layer_stats()
+            with open(layer_csv, "a", newline="") as f:
+                csv.writer(f).writerow([ep] + [f"{x:.5g}" for t in ls for x in t])
+            if ep % 10 == 0:
+                rate = (compiled_net.genn_model.timestep - loop_ts0) / max(time.perf_counter() - loop_t0, 1e-9)
+                print(f"Segment {ep} - reward {total_reward:.2f} - reaches {int(st['SegReaches'])} - timeouts "
+                      f"{int(st['SegTimeouts'])} - level {st['Lvl']:.3f} - |TD| {td_abs / seg:.4f} - frequency "
+                      f"{1000 * freq_avg:.2f} - voltage {v_avg:.4f} - vloss {v_reg_loss_avg:.4f} - speed "
+                      f"{st['speed']:.3f} - {rate:.0f} steps/s", flush=True)
+                # two lines per log: each layer's E population (end-of-segment snapshot; L1 = the voltage above)
+                print("    V/vloss " + "  ".join(f"L{k + 1} {v:+.3f}/{vl:.3f}" for k, (v, vl, _) in enumerate(ls)),
+                      flush=True)
+                print("    Hz      " + "  ".join(f"L{k + 1} {hz:5.1f}" for k, (_, _, hz) in enumerate(ls)), flush=True)
+        if arm_probe is not None:
+            arm_probe.dump(probe_path, **probe_meta)
+        if HP.get("dump_weights"):
+            dump_weights(compiled_net, f"outputs/{CSV_PREFIX}({REPETITION})_weights_end.npz")
+        if HP["memory_report"]:
+            _dt = time.perf_counter() - loop_t0; _n = compiled_net.genn_model.timestep - loop_ts0
+            print(f"[memory] training loop: {_n} timesteps in {_dt:.1f} s = {_n / max(_dt, 1e-9):.0f} steps/s")
+        for q in (best_run_q,):
+            if q is not None:
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
 
 
 def train_agent(episodes=10000,
@@ -1831,6 +2139,9 @@ def train_agent(episodes=10000,
     This function is essentially your train_snake_agent() with the plotting removed.
     Instead it sends metrics and best_run frames via the provided queues.
     """
+    if ARM_DEVICE:
+        return train_device_arm(metrics_q=metrics_q, best_run_q=best_run_q, compress_frames=compress_frames,
+                                compress_quality=compress_quality)
     global BOARD_SIZE, MOVE_LOG
     opt_updt = 0
     with compiled_net:
@@ -1862,6 +2173,18 @@ def train_agent(episodes=10000,
             if len(every) != 1:
                 raise ValueError("plastic inhibition: use one normalise_every for all normalised connections")
             normaliser = InhibitionNormaliser(compiled_net, list(normalised), every.pop())
+        input_bound = None
+        if HP.get("input_bound"):            # {"layers": "first" | "all", "every": 50, "l2": 1.5, "sum": True}
+            from rl.agent.input_bound import InputBound
+            ib = dict(HP["input_bound"])
+            which = ib.pop("layers", "first")
+            conns = list(built.input_connections)
+            if which == "first":
+                first = {id(p) for p in built.layers[0]}
+                conns = [c for c in conns if id(c.target()) in first]
+            elif which != "all":
+                raise ValueError("input_bound.layers: 'first' or 'all'")
+            input_bound = InputBound(compiled_net, conns, **ib)
         # the "frequency" column: one connection per hidden population that keeps the postsynaptic running rate FAvg
         freq_sources = {}
         for c, genn_pop in compiled_net.connection_populations.items():
@@ -1876,6 +2199,8 @@ def train_agent(episodes=10000,
                                         f"outputs/{CSV_PREFIX}({REPETITION})_episodic_debug.csv")
                           if HP["episodic_debug"] else None)
         probe = None
+        if HP.get("dump_weights"):
+            dump_weights(compiled_net, f"outputs/{CSV_PREFIX}({REPETITION})_weights_start.npz")
         if HP["probe"] and GAME is not None:
             print(f"[probe] off: the probe records Snake's board state, not {HP['game']['type']}'s")
         elif HP["probe"]:
@@ -2087,6 +2412,13 @@ def train_agent(episodes=10000,
                         action_label = dir_idx
                     else:
                         logits = compiled_net.get_readout(policy).flatten()
+                        if HP["logit_centre"] is not None and CNN is None and HP["headless"] is None:
+                            # action-bias homeostat: centre each logit on its running mean over decisions
+                            if LOGIT_MEAN["m"] is None:
+                                LOGIT_MEAN["m"] = logits.astype(np.float64).copy()
+                            raw_logits = logits
+                            logits = logits - LOGIT_MEAN["m"]
+                            LOGIT_MEAN["m"] += (raw_logits - LOGIT_MEAN["m"]) / float(HP["logit_centre"]["tau"])
                         shifted_logits = logits - logits.max()
                         exp_logs = np.exp(shifted_logits)
                         probs = exp_logs / (exp_logs.sum() + 1e-8)
@@ -2263,8 +2595,13 @@ def train_agent(episodes=10000,
                         raise SystemExit(0)
                 if normaliser is not None and env.wait_count == env.wait_inc:
                     normaliser.move()
+                if input_bound is not None and env.wait_count == env.wait_inc:
+                    input_bound.move()
                 if probe is not None and env.wait_count == env.wait_inc and not done:
                     probe.sample(env, obs, ep)
+                    if probe.window_started and HP["dump_weights"]:   # weights at the start of every probe window
+                        dump_weights(compiled_net, f"outputs/{CSV_PREFIX}({REPETITION})_weights_w"
+                                                   f"{len(probe.windows) - 1}.npz")
 
                 if env.wait_count == env.wait_inc:
                     # network-wide hidden rate: every hidden population's running rate, weighted by its size
@@ -2277,13 +2614,21 @@ def train_agent(episodes=10000,
                     freq_avg = freq_avg*0.999 + 0.001*(np.average(rates, weights=counts) if rates else 0.0)
 
                 if env.wait_count == env.wait_inc and hidden_layers:   # no hidden layers: no voltage to log
-                    compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["V"].pull_from_device()
-                    compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["A"].pull_from_device()
-                    compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["Beta"].pull_from_device()
-
-                    v = compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["V"].view
-                    A = compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["A"].view
-                    beta = compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["Beta"].view
+                    _np0 = compiled_net.neuron_populations[list(hidden_layers.values())[0]]
+                    _np0.vars["V"].pull_from_device()
+                    v = _np0.vars["V"].view
+                    # the threshold shift of the first hidden population (ALIF Beta A; LatchLIF -Kappa PThr; DualWeightLIF -M)
+                    if "A" in _np0.vars:
+                        _np0.vars["A"].pull_from_device(); _np0.vars["Beta"].pull_from_device()
+                        A, beta = _np0.vars["A"].view, _np0.vars["Beta"].view
+                    elif "PThr" in _np0.vars:
+                        _np0.vars["PThr"].pull_from_device(); _np0.vars["Kappa"].pull_from_device()
+                        A, beta = _np0.vars["PThr"].view, -np.asarray(_np0.vars["Kappa"].view)
+                    elif "M" in _np0.vars:
+                        _np0.vars["M"].pull_from_device()
+                        A, beta = _np0.vars["M"].view, -1.0
+                    else:
+                        A, beta = 0.0, 0.0
 
                     # print("Betas mean:", np.mean(beta))
 
@@ -2496,21 +2841,31 @@ def train_agent(episodes=10000,
                 try:
                     compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["LogSigma"].pull_from_device()
                     compiled_net.neuron_populations[list(hidden_layers.values())[1]].vars["LogSigma"].pull_from_device()
+                    # the weight noise: a per-synapse variable, or (const_syn_sigma, the default) one parameter per
+                    # connection; a rule without weight noise (e-prop) has neither, and the plot is skipped
+                    log_sig = None
                     for conn_pop in list(compiled_net.connection_populations.values()):
                         if "LogSynSig" in conn_pop.vars:
+                            conn_pop.vars["LogSynSig"].pull_from_device()
+                            log_sig = np.asarray(conn_pop.vars["LogSynSig"].values)   # the deviation from the base
+                            if HP["hidden_rule"] is not None:   # + the rule's base, log_syn_sigma
+                                from ml_genn.compilers.eprop.variants import get_hidden_rule
+                                log_sig = log_sig + float(get_hidden_rule(HP["hidden_rule"]).log_syn_sigma)
                             break
-                    conn_pop.vars["LogSynSig"].pull_from_device()
-                    # print(np.mean(conn_pop.vars["SynSig"].values))
-                    sigma_data = {
-                        # 'E': compiled_net.neuron_populations[list(hidden_layers.values())[0]].vars["LogSigma"].view.copy(),
-                        'E': conn_pop.vars["LogSynSig"].values - 5,
-                        # 'I': compiled_net.neuron_populations[list(hidden_layers.values())[1]].vars["LogSigma"].view.copy(),
-                        'I': conn_pop.vars["LogSynSig"].values - 5 
-                    }
+                    if log_sig is None and HP["hidden_rule"] is not None:   # const_syn_sigma: the rule's constant
+                        from ml_genn.compilers.eprop.variants import get_hidden_rule, NoisePlacement
+                        _rule = get_hidden_rule(HP["hidden_rule"])
+                        if _rule.noise is not NoisePlacement.NONE:
+                            log_sig = np.full(16, float(_rule.log_syn_sigma))
+                    if log_sig is None:
+                        raise _NoWeightNoise()
+                    sigma_data = {"E": log_sig, "I": log_sig}
                     if sigma_q.full():
                         try: sigma_q.get_nowait()
                         except: pass
                     sigma_q.put_nowait(sigma_data)
+                except _NoWeightNoise:
+                    pass                                  # nothing to plot (no weight noise)
                 except Exception as e:
                     print("Sigma enqueue error:", e)
 
@@ -2604,6 +2959,8 @@ def train_agent(episodes=10000,
                     print(f"[memory]   {_name:28s} {_v:8.2f} s")
         if probe is not None:
             probe.dump(f"outputs/{CSV_PREFIX}({REPETITION})_probe.npz")
+        if HP.get("dump_weights"):
+            dump_weights(compiled_net, f"outputs/{CSV_PREFIX}({REPETITION})_weights_end.npz")
 
         # After training finished, send sentinel None to visualizers so they stop cleanly
         if best_run_q is not None:
@@ -2616,6 +2973,38 @@ def train_agent(episodes=10000,
                 random_run_q.put_nowait(None)
             except:
                 pass
+
+
+def dump_weights(compiled_net, path, extra=None):
+    """Every connection's weights g (sparse: one value per synapse, in GeNN's order) with its source / target labels and
+    flags (is_threshold: a DualWeightLIF threshold twin), into one npz; `extra` arrays are stored alongside."""
+    labels = {p: l for p, l in built.labels.items()}
+    out, meta = {}, []
+    for c, gp in compiled_net.connection_populations.items():
+        if "g" not in gp.vars:
+            continue
+        try:
+            sg = gp
+            if getattr(sg, "matrix_type", None) is not None and "SPARSE" in str(sg.matrix_type):
+                sg.pull_connectivity_from_device()       # sparse values read back empty without the connectivity
+            gp.vars["g"].pull_from_device()
+            g = np.asarray(gp.vars["g"].values, dtype=np.float32).ravel().copy()
+        except Exception:
+            continue
+        out[c.name] = g
+        try:                                             # sparse: each synapse's pre / post index
+            out[f"{c.name}__pre"] = np.asarray(gp.get_sparse_pre_inds(), np.int32)
+            out[f"{c.name}__post"] = np.asarray(gp.get_sparse_post_inds(), np.int32)
+        except Exception:
+            pass
+        meta.append((c.name, labels.get(c.source(), "?"), labels.get(c.target(), "?"),
+                     int(bool(getattr(c, "is_threshold", False)))))
+    for pop, npop in compiled_net.neuron_populations.items():   # per-neuron learned variables (LatchLIF Kappa)
+        if "Kappa" in npop.vars:
+            npop.vars["Kappa"].pull_from_device()
+            out[f"Kappa_{labels.get(pop, pop.name)}"] = np.asarray(npop.vars["Kappa"].values, dtype=np.float32).ravel().copy()
+    out.update(extra or {})
+    np.savez_compressed(path, **out, meta=np.array(meta, dtype=object), allow_pickle=True)
 
 if __name__ == "__main__" and not HP["visualize"]:
     try:

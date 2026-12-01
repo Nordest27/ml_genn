@@ -44,7 +44,7 @@ def _norm(code):
 
 _SYN_RE = re.compile(
     r"^const scalar reward = TdE_post \+ PRew_post; "
-    r"const scalar SynSig = exp\(LogSynSig - 5\.0\); "
+    r"const scalar SynSig = exp\(LogSynSig\); "
     r"const scalar normXi = \(1\.0 - Alpha \* Alpha\) \* NoiseTrace / \(SynSig \* SynSig \+ 1e-6\); "
     r"DeltaG \+= \(\((?P<cd>\(reward - TdMean\)|reward)\) \* RLNoisePtrace\) "
     r"\+ \((?P<cg>\(reward - TdMean\)|reward) \* RLNoiseGtrace\)"
@@ -75,7 +75,7 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
     m = kw["model"]
     match = _SYN_RE.match(_norm(m["synapse_dynamics_code"]))
     if match is None or _norm(m["pre_spike_syn_code"]) != _norm(
-            "const scalar SynSig = exp(LogSynSig - 5.0); const scalar eps = SynSig * Noise1; "
+            "const scalar SynSig = exp(LogSynSig); const scalar eps = SynSig * Noise1; "
             "addToPost(g + eps); NoiseTrace += eps;"):
         raise NotImplementedError("event_driven: only the perturbation rule (WEIGHT_SHARED synapse noise, drift + "
                                   "gradient centred, optional local / contrast terms, const_syn_sigma) is supported;"
@@ -86,7 +86,7 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
     K = match.group("K")
     loc = match.group("loc") is not None
     a = alpha * alpha
-    sig = float(np.exp(np.float32(log_syn_sigma) - np.float32(5.0)))
+    sig = float(np.exp(np.float32(log_syn_sigma)))
     c = (1.0 - alpha * alpha) / (sig * sig + 1e-6)
     # the drift's and the gradient's reward factors: centred (reward - TdMean) or not (reward), independently
     drift_c, grad_c = match.group("cd") != "reward", match.group("cg") != "reward"
@@ -125,9 +125,10 @@ def make_event_driven(kw, *, window, num_post, alpha, lam, log_syn_sigma, optimi
         f"EvArc[{arc(11 + n, 'evN + 1')}] = EvArc[{arc(11 + n, 'evN')}] + ps{n};" for n in range(1, 6))
     post = f"""
 {{
-const int evN = (int)fmod(t + dt + 0.5, {_f(W)});
-EvBc1 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(optimiser.beta1))}));
-EvBc2 = 1.0 / (1.0 - exp((t / dt + 2.0) * {_f(np.log(optimiser.beta2))}));
+const unsigned int evIt = (unsigned int)rint(t / dt);   // the step index (exact while t < 2^24 steps in float; time_precision double beyond)
+const int evN = (int)((evIt + 1u) % {W}u);
+EvBc1 = 1.0 / (1.0 - exp(((scalar)evIt + 2.0) * {_f(np.log(optimiser.beta1))}));
+EvBc2 = 1.0 / (1.0 - exp(((scalar)evIt + 2.0) * {_f(np.log(optimiser.beta2))}));
 EvAn = (evN == 0) ? 1.0 : EvAn * {_f(a)};
 EvLn = (evN == 0) ? 1.0 : EvLn * Lambda;
 const scalar cp = {cp_expr};
@@ -157,7 +158,7 @@ const scalar f5 = lbv * EvAn;
 
     # ---- presynaptic bookkeeping: the last two delivered-or-pending spikes (delivery step, ZFilter after the jump)
     m["pre_spike_code"] = m["pre_spike_code"] + "\nPrevEvt = LastEvt;\nPrevZ = ZAtEvt;\nLastEvt = t + dt;\nZAtEvt = ZFilter;"
-    m["pre_vars"] = m["pre_vars"] + [("LastEvt", "scalar"), ("ZAtEvt", "scalar"), ("PrevEvt", "scalar"),
+    m["pre_vars"] = m["pre_vars"] + [("LastEvt", "timepoint"), ("ZAtEvt", "scalar"), ("PrevEvt", "timepoint"),
                                      ("PrevZ", "scalar")]
     kw["pre_var_vals"].update({"LastEvt": -1e9, "ZAtEvt": 0.0, "PrevEvt": -1e9, "PrevZ": 0.0})
 
@@ -183,14 +184,15 @@ const scalar f5 = lbv * EvAn;
     # synapse's coefficients y on the basis functions are taken (its per-step gradient between r and t is
     # d_j = y1 phi_1 + y2 phi_2 + y3 (phi_3 - phi_4 - phi_5)), from which the optimiser gets the exact momentum.
     catch = f"""
-const scalar evTs0 = t - fmod(t, {_f(W)});
+const unsigned int evIt = (unsigned int)rint(t / dt);   // the step index (exact while t < 2^24 steps in float; time_precision double beyond)
+const timepoint evTs0 = (timepoint)(evIt - evIt % {W}u) * dt;
 const bool evPend = (LastEvt == t);
-const scalar evE = evPend ? PrevEvt : LastEvt;
+const timepoint evE = evPend ? PrevEvt : LastEvt;
 const scalar evZr = evPend ? PrevZ : ZAtEvt;
-const scalar evR = fmax(evE + 1.0, evTs0);
-const scalar evK = t - evR + 1.0;
-const int s0 = (int)(evR - evTs0 + 0.5);
-const int s1 = (int)(t - evTs0 + 1.5);
+const timepoint evR = fmax(evE + 1.0, evTs0);
+const scalar evK = (scalar)(t - evR + 1.0);
+const int s0 = (int)(evR - evTs0);          // whole steps: no half-step constants next to t (fast-math reassociates them)
+const int s1 = (int)(evIt % {W}u) + 1;
 const scalar q = {_f(c)} * evZr * exp((evR - evE) * {_f(np.log(alpha))}) * NoiseTrace;
 const scalar lr = {T(0, "evR - evTs0")};
 const scalar ar = {T(1, "evR - evTs0")};
@@ -218,7 +220,7 @@ scalar Mt = B1k * OptM + {_f(1.0 - B1)} * ({Q("s1", 7)} - B1k * Qs0);
 scalar SumM = OptM * G1 + {_f(1.0 - B1)} * (({Q("s1", 12)} - {Q("s0", 12)}) - Qs0 * G1);
 Mt += {_f(1.0 - B1)} * evX;
 SumM += {_f(1.0 - B1)} * evX;
-uint32_t hx = ((uint32_t)id_pre * 73856093u) ^ ((uint32_t)id_post * 19349663u) ^ ((uint32_t)t * 83492791u);
+uint32_t hx = ((uint32_t)id_pre * 73856093u) ^ ((uint32_t)id_post * 19349663u) ^ ((uint32_t)evIt * 83492791u);
 hx = hx ^ (hx / 65536u);
 hx = hx * 0x7feb352du;
 hx = hx ^ (hx / 32768u);
@@ -283,13 +285,13 @@ const scalar evX = -({lb}) * du;
 RLNoisePtrace += (Psi - PsiBar) * du;
 RLNoiseGtrace += -PsiBar * du;"""
     m["synapse_dynamics_code"] = shadow_step + f"""
-if (fmod(t + 0.5, {_f(W)}) > {_f(W - 1)}) {{
+if ((unsigned int)rint(t / dt) % {W}u == {W - 1}u) {{
 {catch}
 const scalar evX = 0.0;
 {opt}
 }}"""
     m["pre_spike_syn_code"] = f"""
-if (fmod(t + 0.5, {_f(W)}) < {_f(W - 1)}) {{
+if ((unsigned int)rint(t / dt) % {W}u != {W - 1}u) {{
 {catch}
 {jump}
 {opt}

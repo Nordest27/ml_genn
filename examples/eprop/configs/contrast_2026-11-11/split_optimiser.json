@@ -1,1 +1,7 @@
-{"hidden_rule": {"split_optimiser": true}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "split_optimiser": true
+  }
+}

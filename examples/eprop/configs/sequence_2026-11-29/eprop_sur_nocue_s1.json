@@ -1,0 +1,40 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": "single_threaded_cpu",
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "eprop"
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "seed": 1,
+ "max_timesteps": 1000000,
+ "min_episodes": 0,
+ "csv_prefix": "eprop_sur_nocue_s1",
+ "repetition": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 1,
+  "surrogate_tau": 0.05
+ },
+ "probe": null,
+ "_meta": {
+  "local_config": false,
+  "note": "sequence task (k 3, no_repeat, seq_seed 0, restart on mistakes), e-prop + surrogate on the CPU selection network; no counter cue (control)"
+ },
+ "sequence": {
+  "k": 3,
+  "no_repeat": true,
+  "seq_seed": 0,
+  "feedback_steps": 5,
+  "segment_moves": 100
+ }
+}

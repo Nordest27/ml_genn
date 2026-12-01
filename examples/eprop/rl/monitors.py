@@ -216,6 +216,65 @@ class PolicyMonitor:
         return row
 
 
+class ArmProbe:
+    """The device arm's hidden activity per move, for state-selectivity analysis (rl/tools/arm_selectivity.py).
+    During the recorded segments it stores, at every move, every hidden ALIF neuron's spike count since the previous
+    move (uint8, saturating) and the arm state (joint angles Th0, Th1, target Tx, Ty, level). The counts come from
+    the compiler's SpkCount counters (count_spikes), read as differences: the counters are never zeroed, so nothing
+    else that reads them is disturbed.
+    windows: [[start, n], ...] - n consecutive segments from start, a fraction of the run (0 <= start < 1, of
+    total_segments) or a segment index (>= 1)."""
+
+    STATE = ("Th0", "Th1", "Tx", "Ty", "Lvl")
+
+    def __init__(self, compiled_net, populations, labels, windows, total_segments):
+        self.net, self.pops, self.labels = compiled_net, list(populations), list(labels)
+        missing = [l for p, l in zip(self.pops, self.labels) if "SpkCount" not in self.net.neuron_populations[p].vars]
+        if missing:
+            raise ValueError(f"arm_probe: no SpkCount in {missing} (compile with count_spikes=True)")
+        self.sizes = [int(np.prod(p.shape)) for p in self.pops]
+        self.segments = set()
+        for start, n in windows:
+            s0 = int(round(start * total_segments)) if 0 <= start < 1 else int(start)
+            s0 = min(max(s0, 0), max(total_segments - int(n), 0))
+            self.segments.update(range(s0, s0 + int(n)))
+        self.active, self.prev, self.segment = False, None, -1
+        self.counts, self.state, self.seg_of = [], [], []
+
+    def _read(self):
+        out = []
+        for p in self.pops:
+            v = self.net.neuron_populations[p].vars["SpkCount"]
+            v.pull_from_device()
+            out.append(np.asarray(v.view, dtype=np.float64).ravel().copy())
+        return np.concatenate(out)
+
+    def start_segment(self, segment):
+        """segment: 0-based index of the segment about to run."""
+        self.segment = int(segment)
+        self.active = self.segment in self.segments
+        if self.active:
+            self.prev = self._read()
+
+    def move(self, arm):
+        if not self.active:
+            return
+        now = self._read()
+        self.counts.append(np.clip(now - self.prev, 0, 255).astype(np.uint8))
+        self.prev = now
+        st = arm.read(self.STATE)
+        self.state.append(np.array([st[k] for k in self.STATE], np.float32))
+        self.seg_of.append(self.segment)
+
+    def dump(self, path, **meta):
+        if not self.counts:
+            return
+        np.savez_compressed(path, counts=np.stack(self.counts), state=np.stack(self.state),
+                            segment=np.asarray(self.seg_of, np.int32), state_names=np.array(self.STATE),
+                            labels=np.array(self.labels), sizes=np.asarray(self.sizes, np.int32),
+                            **{k: np.asarray(v) for k, v in meta.items()})
+
+
 class ProbeRecorder:
     """Records, at every move, the hidden populations' membrane potentials and refractory state together with the
     task variables (apple relative to the head, danger in each direction, heading). Keeps the first `moves` and the
@@ -237,9 +296,14 @@ class ProbeRecorder:
     EXTRA = ["tail_dy", "tail_dx", "length", "prev_heading", "episode"]
 
     def __init__(self, compiled_net, populations, labels, moves=5000, inputs=True, adapt=False, counts=False,
-                 num_actions=4):
+                 num_actions=4, every=None):
         from collections import deque
         self.net, self.pops, self.labels, self.moves = compiled_net, list(populations), list(labels), int(moves)
+        # every: also keep a window of `moves` samples every `every` samples (dumped as w<k>_*, starts in window_starts)
+        self.every = int(every) if every else None
+        if self.every is not None and self.every < self.moves:
+            raise ValueError("probe: every >= moves")
+        self.windows, self.window_starts, self.n_samples, self.window_started = [], [], 0, False
         self.inputs, self.adapt, self.counts = bool(inputs), bool(adapt), bool(counts)
         self.num_actions = int(num_actions)
         self._decision = (np.full(self.num_actions, np.nan, np.float32), -1)
@@ -295,6 +359,8 @@ class ProbeRecorder:
             feats.append((np.asarray(npop.vars["RefracTime"].view).ravel() > 0).astype(np.float32))
             if self.adapt:
                 adapt.append(np.asarray(npop.vars["A"].view).ravel().astype(np.float16))
+        if hasattr(env, "probe_variables"):            # a non-Snake env names its own variables (7 floats)
+            return self._sample_generic(env, obs, feats, adapt, counts, episode)
         self.board = env.size
         y = self.task_variables(env)
         if episode != self._episode:                       # a new episode: no previous heading
@@ -315,9 +381,38 @@ class ProbeRecorder:
             np.full(self.num_actions, np.nan, np.float32), -1)
         row = (np.concatenate(feats), y, extra, inp, np.concatenate(adapt) if adapt else None, body, apple,
                np.concatenate(counts) if counts else None, pools, np.int8(action))
+        self._keep(row)
+
+    def _sample_generic(self, env, obs, feats, adapt, counts, episode):
+        y = np.zeros(7, np.float32)
+        v = np.asarray(env.probe_variables(), np.float32).ravel()[:7]
+        y[:len(v)] = v
+        self.variable_names = list(getattr(env, "PROBE_VARIABLES", [])) or None
+        extra = np.array([0, 0, 0, -1, -1 if episode is None else episode], dtype=np.float32)
+        inp = None
+        if self.inputs and obs is not None:
+            inp = (np.clip(np.asarray(obs, dtype=np.float32), 0.0, 1.0) * 255).astype(np.uint8).ravel()
+        pools, action = self._decision if episode == self._decision_episode else (
+            np.full(self.num_actions, np.nan, np.float32), -1)
+        row = (np.concatenate(feats), y, extra, inp, np.concatenate(adapt) if adapt else None,
+               np.zeros(0, np.int8), np.full(2, -1, np.int8), np.concatenate(counts) if counts else None, pools,
+               np.int8(action))
+        self._keep(row)
+
+    def _keep(self, row):
         if len(self.first) < self.moves:
             self.first.append(row)
         self.last.append(row)
+        self.window_started = False
+        if self.every is not None:
+            k = self.n_samples % self.every
+            if k == 0:
+                self.windows.append([])
+                self.window_starts.append(self.n_samples)
+                self.window_started = True
+            if k < self.moves:
+                self.windows[-1].append(row)
+        self.n_samples += 1
 
     def dump(self, path):
         def stack(rows, i, dtype, width):
@@ -325,7 +420,8 @@ class ProbeRecorder:
                 return np.zeros((0, width), dtype)
             return np.stack([r[i] for r in rows])
         out = {}
-        for name, rows in (("first", self.first), ("last", list(self.last))):
+        for name, rows in [("first", self.first), ("last", list(self.last))] + [
+                (f"w{k}", w) for k, w in enumerate(self.windows)]:
             out[f"{name}_x"] = stack(rows, 0, np.float16, 0)      # float16: half the file, ample for decoding
             out[f"{name}_y"] = stack(rows, 1, np.float32, 7)
             out[f"{name}_extra"] = stack(rows, 2, np.float32, len(self.EXTRA))
@@ -340,7 +436,10 @@ class ProbeRecorder:
             out[f"{name}_action"] = (np.array([r[9] for r in rows], np.int8) if rows else np.zeros(0, np.int8))
         sizes = [int(np.prod(p.shape)) for p in self.pops]
         shapes = np.array([tuple(p.shape) + (1,) * (3 - len(p.shape)) for p in self.pops], dtype=np.int64)
+        if self.every is not None:
+            out["window_starts"] = np.array(self.window_starts, np.int64)
         np.savez_compressed(path, **out, sizes=np.array(sizes), shapes=shapes, labels=np.array(self.labels),
-                            variables=np.array(["apple_dy", "apple_dx", "danger_left", "danger_up", "danger_right",
+                            variables=np.array(getattr(self, "variable_names", None) or
+                                               ["apple_dy", "apple_dx", "danger_left", "danger_up", "danger_right",
                                                 "danger_down", "heading"]), extra_names=np.array(self.EXTRA),
                             board=np.array(self.board))

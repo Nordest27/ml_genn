@@ -1,1 +1,10 @@
-{"hidden_rule": {"local": {"critic_eta": 0.001, "critic_level": "neuron"}}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+      "critic_eta": 0.001,
+      "critic_level": "neuron"
+    }
+  }
+}

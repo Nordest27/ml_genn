@@ -1,0 +1,441 @@
+[
+ {
+  "name": "abl_drift_s-6.906",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": null,
+    "log_syn_sigma": -6.906,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_s-6.906"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_contrast_s-6.906",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -6.906,
+    "center_gradient": false,
+    "center_drift": true
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_contrast_s-6.906"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_contrast_s-6.906",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -6.906,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_contrast_s-6.906"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_localonly_s-6.906",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.9661,
+     "rate": 0.02897,
+     "decorr": 0.0005368,
+     "contrast": 0.0,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -6.906,
+    "center_gradient": false,
+    "center_drift": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_localonly_s-6.906"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_none_s-6.906",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "log_syn_sigma": -6.906,
+    "center_gradient": false,
+    "center_drift": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_none_s-6.906"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_full_s-5",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.9661,
+     "rate": 0.02897,
+     "decorr": 0.0005368,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -5.0
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_full_s-5"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_s-5",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": null,
+    "log_syn_sigma": -5.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_s-5"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_contrast_s-5",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -5.0,
+    "center_gradient": false,
+    "center_drift": true
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_contrast_s-5"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_contrast_s-5",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -5.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_contrast_s-5"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_full_s-3",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.9661,
+     "rate": 0.02897,
+     "decorr": 0.0005368,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -3.0
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_full_s-3"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_s-3",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": null,
+    "log_syn_sigma": -3.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_s-3"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_contrast_s-3",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -3.0,
+    "center_gradient": false,
+    "center_drift": true
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_contrast_s-3"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_contrast_s-3",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -3.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_contrast_s-3"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_full_s-1",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.9661,
+     "rate": 0.02897,
+     "decorr": 0.0005368,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -1.0
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_full_s-1"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_s-1",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": null,
+    "log_syn_sigma": -1.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_s-1"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_contrast_s-1",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -1.0,
+    "center_gradient": false,
+    "center_drift": true
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_contrast_s-1"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "abl_drift_contrast_s-1",
+  "config": "configs/ablate_c03_2026-11-24/c03.json",
+  "overrides": {
+   "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0,
+     "rate": 0.0,
+     "decorr": 0.0,
+     "contrast": 0.9982,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -1.0,
+    "center_gradient": false
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_abl_drift_contrast_s-1"
+   },
+   "max_timesteps": 10000000.0
+  },
+  "seeds": [
+   0
+  ]
+ }
+]

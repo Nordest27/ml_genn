@@ -1,0 +1,108 @@
+[
+ {
+  "name": "signal_base",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_base"
+   }
+  }
+ },
+ {
+  "name": "signal_noise-1",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_noise-1"
+   },
+   "network": {
+    "reward_pool": {
+     "rule": {
+      "trace_lambda": 0.999,
+      "log_syn_sigma": -1.0
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "signal_l0.9999",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_l0.9999"
+   },
+   "network": {
+    "reward_pool": {
+     "rule": {
+      "trace_lambda": 0.9999,
+      "log_syn_sigma": -3.0
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "signal_l0.99",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_l0.99"
+   },
+   "network": {
+    "reward_pool": {
+     "rule": {
+      "trace_lambda": 0.99,
+      "log_syn_sigma": -3.0
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "signal_n256",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_n256"
+   },
+   "network": {
+    "reward_pool": {
+     "n": 256
+    }
+   }
+  }
+ },
+ {
+  "name": "signal_motor_l0.9",
+  "config": "configs/arm_signal_2026-11-24/arm_signal.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "arm": {
+    "record_dir": "outputs/arm_episodes_signal_motor_l0.9"
+   },
+   "headless": {
+    "motor_rule": {
+     "trace_lambda": 0.9
+    }
+   }
+  }
+ }
+]

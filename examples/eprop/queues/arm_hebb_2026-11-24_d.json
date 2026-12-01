@@ -1,0 +1,62 @@
+[
+ {
+  "name": "local2L_beta_user_hs-4.5",
+  "config": "configs/arch_2026-11-24/arm_local2L.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 10000000.0,
+   "min_episodes": 0,
+   "visualize": false,
+   "monitor": true,
+   "arm": {
+    "record_dir": "outputs/arm_episodes_local2L_beta_user_hs-4.5"
+   }
+  }
+ },
+ {
+  "name": "hebb_iponly_l0.97",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false,
+    "log_syn_sigma": -11.905999999999999
+   },
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -3.0,
+     "trace_lambda": 0.97
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_iponly_l0.97"
+   }
+  }
+ },
+ {
+  "name": "ours_motor_s-3_x0",
+  "config": "configs/arm_hebb_2026-11-24/arm_ours_motor.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "headless": {
+    "motor_rule": {
+     "explore_noise": 0.0,
+     "log_syn_sigma": -3.0
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_ours_motor_s-3_x0"
+   }
+  }
+ }
+]

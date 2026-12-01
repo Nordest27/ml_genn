@@ -4,13 +4,14 @@ a job's settings in the JSON file named by RL_CONFIG (or the legacy SNAKE_CONFIG
     RL_CONFIG=path/to/config.json python rl/run_headless.py
 
 Precedence: DEFAULTS < rl/local_config.py CONFIG (optional, not in git; copy local_config.example.py) < the JSON
-file. Both overrides replace whole top-level keys (a nested dict is not merged): a config that sets "headless" or
+file. A JSON file with "_meta": {"local_config": false} skips rl/local_config.py (rl/run_queue.py writes every job
+that way, so queued runs do not depend on this machine's settings). Both overrides replace whole top-level keys (a nested dict is not merged): a config that sets "headless" or
 "hidden_rule" gives the complete dict.
 
 "hidden_rule" selects the modular compiler (ml_genn.compilers.eprop) and is either a preset name or a dict, e.g.
 {"preset": "proposed_homeostat", "homeostat": 2.0, "log_syn_sigma": 0.5} (see ml_genn.compilers.eprop.hidden_rule_from_dict).
 
-"env": the environment, {"type": "snake" | "selection" | "reach" | "arm" | "coins" | "shooter" | "arena" | "pong" |
+"env": the environment, {"type": "snake" | "selection" | "sequence" | "delayed_cue" | "pattern_memory" | "reach" | "arm" | "coins" | "shooter" | "arena" | "pong" |
 "atari" | "tic_tac_toe" | "connect_four" | "door_key_mnist" | "continuous_food", **its parameters, "wrappers": {"memory": {...}, "cued_foraging": {...}, "replay": {...}, "switch": {...}}} (see rl/envs).
 It is translated into the legacy top-level keys ("selection", "reach", "arm", ...), which still work on their own.
 """
@@ -83,14 +84,14 @@ import numpy as np
 #     {"rate": 0.05, "signal": "command" | "movement"} (None) - the learned surrogate: instead of +-1 per pool, each
 #     pool's credit is scaled by a learned estimate of the decoder's local Jacobian (snake_switch.SurrogateGain: NLMS
 #     on the step-to-step changes of the pools' traces and of the efference copy of the command, or of the executed
-#     movement; starts at +-1, normalised to the fixed surrogate's scale); "joints_dist": "beta" (None) - the Beta
+#     movement; starts at +-1, normalised to the fixed surrogate's scale); "joints_dist": "beta" | "network" (None) - the Beta
 #     surrogate instead of the Gaussian one: per joint alpha = 1 + beta_scale x flexor trace, beta = 1 + beta_scale x
 #     extensor trace (capped at "beta_max", 50), action = 2 x - 1 with x ~ Beta(alpha, beta), the exact score sent back
 #     per pool ("beta_scale" 50: the pools' traces are ~0.07 spikes per neuron per step); "joints_balance": rate (0)
 #     - antagonist balance: every step each pool pair's bias current moves against its decoded command
 #     (flexor -= rate * command, extensor += rate * command), so each axis' average command stays near zero and a
 #     random flexor / extensor imbalance cannot hold the command saturated (the continuous counterpart of pool_homeo)
-#     "motor_log_syn_sigma": x - the policy field (motor pools) gets its own rule with weight noise exp(x - 5) (the
+#     "motor_log_syn_sigma": x - the policy field (motor pools) gets its own rule with weight noise exp(x) (the
 #     default is x = 0, i.e. 0.0067): more of the variability that picks the action is noise the rule can credit
 #     "feedback_fixed": false - keep the motor pools' membership feedback (the surrogate's policy error back to the
 #     motor field) at 1 instead of adapting it with the feedback rule (optimise_feedback). That feedback is built
@@ -106,7 +107,7 @@ import numpy as np
 #     pooled noise while the hidden layers use routed credit; with or without network.fields (without: the motor
 #     pools are the last layer's E neurons)
 #     "motor_local": false - no local objectives in the motor pools (they push the pools toward quiet, stable
-#     activity, i.e. away from the variability the decisions need); "motor_optimiser": {"type", "lr", "betas"} - own
+#     activity, i.e. away from the variability the decisions need); "motor_optimiser": {"type", "lr", "betas", "epsilon"} - own
 #     optimiser for the synapses onto the motor pools (fast motor pools, slow hidden layers)
 # selection: None or {"n_candidates": 8, "features": 4, "required": [0, 1], "p": 0.5, "good_reward": 1.0,
 #     "bad_reward": -1.0, "none_reward": 0.0, "noise": 0.05, "seed": None} - instead of Snake, candidate selection
@@ -121,7 +122,7 @@ import numpy as np
 #     The logged score is the episode's reward (progress + reach bonus); "Snake len" 1 = reached
 # arm: None or {"l1": 0.45, "l2": 0.45, "joint_speed": 0.005, "elbow_limit": 2.6, "radius": 0.1, "progress": 10.0,
 #     "reach_reward": 1.0, "max_steps": 1200, "near": 0.3, "min_reach": 0.2, "noise": 0.0, "blob": 2, "width": 1,
-#     "hand_blob": 1, "seed": None, "record_every": 0, "record_dir": "outputs/arm_episodes"} -
+#     "hand_blob": 1, "seed": None, "record_every": 0, "record_dir": "outputs/arm_episodes"} (device arm: "frame_every": 20, the viewers record one segment in that many) -
 #     instead of Snake, a two-link arm with two joint motors reaching for a target (snake_switch.ArmEnv): top-down view
 #     (arm, target, hand channels), the action is the two joint velocities, set every simulation step (no decision
 #     window: joint_speed sets the thinking time per unit of movement); the input is updated every step; logs, frames and
@@ -199,7 +200,7 @@ EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "int
                         "resonator": None, "plateau": None, "replay": None, "cued_foraging": None,
                         "episodic_traces": False, "episodic_debug": 0, "readout_lambda_env": None,
                         "policy_head": None, "code": None, "boolean_head": None, "cnn_head": None,
-                        "headless": None, "selection": None, "diagnose_parts_every": None,
+                        "headless": None, "selection": None, "sequence": None, "delayed_cue": None, "pattern_memory": None, "diagnose_parts_every": None,
                         "move_log": None, "field_ei": None, "reach": None, "arm": None,
                         "arm_readout": None,
                         "bench_batch": None,   # B: benchmark only: B independent copies of the network in one GeNN
@@ -259,6 +260,11 @@ BASE_DEFAULTS = {
     "entropy_coeff": 1.0,
     "entropy_decay_env": 0.99999,    # per environment step
     "entropy_bonus": 0.0,        # entropy bonus on Snake's (generic) policy readout; 0 = off, as in earlier runs
+    "logit_centre": None,        # softmax policy head only: e.g. {"tau": 200} - a homeostat on the action bias: the
+                                 # softmax samples logits - m, m a running mean of the logits over decisions (time
+                                 # constant tau decisions). Policy gradient has no restoring force on the cue-independent
+                                 # part of the logits when the actions are equally good on average, so it random-walks;
+                                 # this removes it, using only the readout (PG = softmax(logits - m) - onehot)
     "entropy_bonus_decay_env": 1.0,  # per environment step (1 = constant, which suits task switches)
     "entropy_scale": "none",     # "none": bonus = entropy_bonus; "abs_td": bonus = entropy_bonus * running |TD error|
     "entropy_td_decay_env": 0.999,   # running |TD error| decay per environment step (~1000-step window)
@@ -293,8 +299,19 @@ BASE_DEFAULTS = {
     "switch": None,              # e.g. {"criterion": 0.08, "window": 20000, "mangles": ["channels", "actions"], "seed": 0}
     "monitor": False,            # log dead / silent / firing-dead hidden neurons per population
     "monitor_every": 10000,      # environment moves per monitor report
+    "freeze_input": False,       # True: the input projections (first layer and from_input layers) are never trained
+                                 # (static synapses); "first": only input -> the first layer
+    "input_bound": None,         # e.g. {"layers": "first", "every": 50, "l2": 1.5, "sum": True}: every `every` moves,
+                                 # cap each neuron's incoming input L2 norm at l2 x its initial value, then shift its
+                                 # input weights so their sum is back at the initial value (rl/agent/input_bound.py)
+    "arm_probe": None,           # device arm: {"windows": [[start, n], ...]} - per-move hidden spike counts + arm state
+                                 # during n segments from start (fraction of the run or segment index), saved to
+                                 # outputs/<prefix>(<rep>)_armprobe.npz (rl/tools/arm_selectivity.py)
+    "dump_weights": False,       # save every connection's weights at the start and end of training (outputs/*_weights_*.npz)
     "probe": None,               # e.g. {"moves": 5000}: record hidden state + task variables for the first and last
-                                 # moves of the run (outputs/<prefix>(<rep>)_probe.npz) for linear probes
+                                 # moves of the run (outputs/<prefix>(<rep>)_probe.npz) for linear probes; "every": N
+                                 # also keeps a window of "moves" samples every N moves (w<k>_*; with dump_weights,
+                                 # the weights at each window start go to outputs/*_weights_w<k>.npz)
     # run
     "backend": None,             # None: GeNN's default (CUDA if available); "single_threaded_cpu" for CPU runs
     "seed": None,                # None: unseeded (as before)
@@ -348,7 +365,7 @@ def apply_env(hp):
                 hp[k] = spec.pop(k)
         if spec:
             raise KeyError(f"env snake: unknown parameters {sorted(spec)}")
-    elif kind in ("selection", "reach"):
+    elif kind in ("selection", "reach", "sequence", "delayed_cue", "pattern_memory"):
         hp[kind] = spec
     elif kind in _ARM_FAMILY:
         hp["arm"] = spec if kind == "arm" else {**spec, "task": kind}
@@ -356,7 +373,7 @@ def apply_env(hp):
         hp["game"] = {"type": kind, **spec}
     else:
         raise KeyError(f"env: unknown type {kind!r} (one of snake, selection, reach, {', '.join(_ARM_FAMILY)}, "
-                       f"{', '.join(_GAMES)})")
+                       f"{', '.join(_GAMES)}, sequence, delayed_cue, pattern_memory)")
     for name, cfg in wrappers.items():
         if name not in ("memory", "cued_foraging", "replay", "switch"):
             raise KeyError(f"env wrappers: unknown wrapper {name!r}")
@@ -369,12 +386,6 @@ def load(defaults=None, env_var="RL_CONFIG", local=True):
     (or SNAKE_CONFIG for the default env_var). Seeds Python's and NumPy's RNGs when "seed" is set."""
     defaults = DEFAULTS if defaults is None else defaults
     hp = dict(defaults)
-    if local:
-        loc = local_config()
-        unknown = set(loc) - set(defaults)
-        if unknown:
-            raise KeyError(f"{LOCAL_CONFIG}: unknown hyperparameters {sorted(unknown)}")
-        hp.update(loc)
     path = os.environ.get(env_var) or (os.environ.get("SNAKE_CONFIG") if env_var == "RL_CONFIG" else None)
     user = {}
     if path:
@@ -383,7 +394,14 @@ def load(defaults=None, env_var="RL_CONFIG", local=True):
         unknown = set(user) - set(defaults) - {"_meta"}
         if unknown:
             raise KeyError(f"{path}: unknown hyperparameters {sorted(unknown)}")
-        hp.update(user)
+    # a job file with "_meta": {"local_config": false} (every queue job) depends only on itself and the defaults
+    if local and (user.get("_meta") or {}).get("local_config", True):
+        loc = local_config()
+        unknown = set(loc) - set(defaults)
+        if unknown:
+            raise KeyError(f"{LOCAL_CONFIG}: unknown hyperparameters {sorted(unknown)}")
+        hp.update(loc)
+    hp.update(user)
     if env_var in ("RL_CONFIG", "SNAKE_CONFIG") and ("entropy_coeff" in user or "entropy_decay_env" in user):
         raise KeyError(f"{path}: 'entropy_coeff' / 'entropy_decay_env' have no effect on the generic policy head; "
                        "use 'entropy_bonus' (and 'entropy_scale', 'entropy_bonus_decay_env')")

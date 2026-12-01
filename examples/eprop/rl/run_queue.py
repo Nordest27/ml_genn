@@ -107,7 +107,7 @@ def output_rows(name, seed):
 def _defaults():
     sys.path.insert(0, str(EXAMPLES))
     from rl import config
-    return {**config.DEFAULTS, **config.local_config()}
+    return dict(config.DEFAULTS)                # queue jobs do not read rl/local_config.py
 
 
 def make_config(job, seed, runs_dir, queue_dir):
@@ -130,6 +130,7 @@ def make_config(job, seed, runs_dir, queue_dir):
         if "move_steps_per_layer" in job:  # a spike needs >= 1 step per layer to cross the stack
             cfg["move_steps"] = max(int(job.get("min_move_steps", 30)), int(round(job["move_steps_per_layer"] * L)))
     cfg.update({"seed": seed, "repetition": seed, "csv_prefix": job["name"]})
+    cfg["_meta"] = {**(cfg.get("_meta") or {}), "local_config": False}   # independent of rl/local_config.py
     out = runs_dir / f"{job['name']}({seed}).json"
     out.write_text(json.dumps(cfg, indent=1))
     return out

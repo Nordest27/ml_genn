@@ -285,11 +285,23 @@ def add_rl_output_head_code(model_copy, pop, compiler):
                entropy_coeff=compiler.entropy_coeff,
                entropy_coeff_decay=compiler.entropy_coeff_decay,
                entropy_coeff_min=compiler.entropy_coeff_min)
+        if getattr(compiler, "policy_pg_input", False):
+            # the policy error from device-side synapses (a GPU environment's surrogate, the motor pools' noise score):
+            # added to the host-staged PG of the same step
+            if policy_type is not PolicyType.GENERIC:
+                raise NotImplementedError("policy_pg_input needs the generic policy head")
+            model_copy.add_additional_input_var("PGIn", "scalar", 0.0)
+            model_copy.append_sim_code("PG += PGIn;")
     else:
         add_value_head_code(model_copy, compiler.gamma, compiler.reward_decay, compiler.value_reg,
                             getattr(compiler, "value_afterglow", None), getattr(compiler, "value_transform", None),
                             getattr(compiler, "value_centring", None), getattr(compiler, "episodic", False),
                             getattr(compiler, "external_td", False))
+        if getattr(compiler, "value_reward_input", False):
+            # the reward from a device-side environment (e.g. the GPU arm): a synaptic input added to the decaying
+            # reward at the start of the step, as the training loop's host-side update would before the step
+            model_copy.add_additional_input_var("RewardIn", "scalar", 0.0)
+            model_copy.prepend_sim_code("reward += RewardIn;")
 
 
 def add_supervised_error_code(model_copy):
@@ -716,6 +728,31 @@ def add_inhibition_tracking(model_copy, tau, warmup, dt, reversal):
         """)
 
 
+def add_explore_noise(model_copy, sigma):
+    """Uncredited exploration noise (rule.explore_noise): sigma * N(0, 1) from its own draw enters the membrane every
+    step; it is not Noise1 and never reaches the noise trace, so no score credits it."""
+    sim = model_copy.model.get("sim_code", "")
+    source = "V = Alpha * V + Isyn"
+    if sim.count(source) != 1:
+        raise RuntimeError("explore noise: the ALIF membrane update was not found exactly once")
+    model_copy.add_param("ExploreSigma", "scalar", float(sigma))
+    model_copy.replace_sim_code(source, "V = Alpha * V + Isyn + ExploreSigma * gennrand_normal()")
+
+
+def add_activity_deviation(model_copy, decay=0.999):
+    """The neuron's activity deviation, for the back links (rule backprop_source "links"): ZDev = its spike trace
+    (+1 per spike, x Alpha per step, as HebbZ) minus that trace's running mean (decay), read by the links that relay
+    it to the neurons in its cone of influence."""
+    for v in ("ZDevT", "ZDevM", "ZDev"):
+        model_copy.add_var(v, "scalar", 0.0)
+    model_copy.append_sim_code(f"""
+        ZDevT *= Alpha;
+        ZDevM = {float(decay)!r} * ZDevM + {float(1 - decay)!r} * ZDevT;
+        ZDev = ZDevT - ZDevM;
+        """)
+    model_copy.append_reset_code("ZDevT += 1.0;")
+
+
 def enable_node_noise(model_copy):
     """Turn on membrane ("node") noise in an ALIF hidden neuron: PertEps = Sigma * N(0, 1) is added to
     the membrane and filtered into PertEpsTrace by the neuron model itself."""
@@ -799,3 +836,68 @@ def apply_plateau(model_copy, g, theta_p, s, tau_p, gain):
            f"    P = P + ((1.0 / (1.0 + exp(-(V - PlatTheta) / PlatS))) - P) / PlatTau;\n"
            f"    V = Alpha * V + PlatG * pOld + PlatGain * ({inp});\n}}")
     model_copy.model["sim_code"] = code[:m.start()] + new + code[m.end():]
+
+
+def retarget_dual_threshold(model_copy):
+    """ml_genn.neurons.DualWeightLIF: its threshold is Vthresh - M (M the threshold integrator), where the compiler's
+    edits (intrinsic plasticity, ...) wrote the ALIF threshold Vthresh + Beta A. Rewrites every such expression; the
+    neuron has no A or Beta, so any reference left is an error."""
+    import re
+    for key in ("sim_code", "reset_code", "threshold_condition_code"):
+        code = model_copy.model.get(key)
+        if not code:
+            continue
+        code = code.replace("(Beta * A)", "(-M)").replace("Beta * A", "(-M)")
+        if re.search(r"\b(A|Beta)\b", code):
+            raise RuntimeError(f"dual-weight LIF: an ALIF adaptation reference is left in its {key}")
+        model_copy.model[key] = code
+
+
+
+def retarget_latch_threshold(model_copy):
+    """ml_genn.neurons.LatchLIF: its threshold is Vthresh - Kappa PThr (PThr the latch before this step's update),
+    where the compiler's edits wrote the ALIF threshold Vthresh + Beta A."""
+    import re
+    for key in ("sim_code", "reset_code", "threshold_condition_code"):
+        code = model_copy.model.get(key)
+        if not code:
+            continue
+        code = code.replace("(Beta * A)", "(-Kappa * PThr)").replace("Beta * A", "(-Kappa * PThr)")
+        if re.search(r"\b(A|Beta)\b", code):
+            raise RuntimeError(f"latch LIF: an ALIF adaptation reference is left in its {key}")
+        model_copy.model[key] = code
+
+
+
+def add_latch_kappa_learning(model_copy, learn):
+    """Per-neuron learning of a LatchLIF's Kappa, mirroring the synapse rule's terms with the threshold's
+    sensitivity to Kappa (dz/dKappa = psi (PThr + Kappa dP/dKappa)) in place of the presynaptic trace:
+      e-prop: KEl = psi (PThr + Kappa DPK), DPK <- (Rho + (1-Rho) Kappa Phi) DPK + (1-Rho) Phi PThr;
+              KTrE <- lam KTrE + KEl * PG;  dK += eprop * delta * KTrE
+      noise (ours): the threshold uses Kappa + KSig * KXi, a perturbation KSig KXi PThr of the drive;
+              drift score (psi - psibar) PThr KXi / KSig, G score -psibar PThr KXi / KSig, each lam-traced;
+              dK += drift * delta * KTrP + gradient * delta * KTrG
+    Kappa -= eta * dK (the weights' convention w -= lr * DeltaG), clipped to [k_min, k_max]. delta = TdE + PRew."""
+    lam = float(learn.get("lam", 0.985))
+    for name in ("DPK", "KTrE", "KTrP", "KTrG", "KPsiBar"):
+        model_copy.add_var(name, "scalar", 0.0)
+    params = {"KEta": float(learn.get("eta", 1e-4)), "KCe": float(learn.get("eprop", 0.0)),
+              "KCd": float(learn.get("drift", 0.0)), "KCg": float(learn.get("gradient", 0.0)),
+              "KLam": lam, "KMin": float(learn.get("k_min", -1.5)), "KMax": float(learn.get("k_max", 1.5))}
+    for k, v in params.items():
+        model_copy.add_param(k, "scalar", v)
+    model_copy.append_sim_code("""
+        {
+        const scalar kPsi = (RefracTime > 0.0) ? 0.0 :
+            (1.0 / Vthresh) * 0.3 * fmax(0.0, 1.0 - fabs((V - (Vthresh - Kappa * PThr)) / Vthresh));
+        KPsiBar = 0.99 * KPsiBar + 0.01 * kPsi;
+        const scalar kEl = kPsi * (PThr + Kappa * DPK);
+        DPK = (Rho + (1.0 - Rho) * Kappa * Phi) * DPK + (1.0 - Rho) * Phi * PThr;
+        KTrE = KLam * KTrE + kEl * PG;
+        KTrP = KLam * KTrP + (kPsi - KPsiBar) * PThr * KXi / KSig;
+        KTrG = KLam * KTrG - KPsiBar * PThr * KXi / KSig;
+        const scalar kDelta = TdE + PRew;
+        const scalar dK = KCe * kDelta * KTrE + KCd * kDelta * KTrP + KCg * kDelta * KTrG;
+        Kappa = fmin(KMax, fmax(KMin, Kappa - KEta * dK));
+        }
+        """)

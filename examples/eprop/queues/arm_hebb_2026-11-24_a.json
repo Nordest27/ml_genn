@@ -1,0 +1,187 @@
+[
+ {
+  "name": "hebb_s2_l0.97",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "overrides": {
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2.0,
+     "trace_lambda": 0.97
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_s2_l0.97"
+   }
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "hebb_s2_l0.9",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "overrides": {
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2.0,
+     "trace_lambda": 0.9
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_s2_l0.9"
+   }
+  },
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "hebb_nohidden_s2_l0.9",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false
+   },
+   "intrinsic_plasticity": null,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2.0,
+     "trace_lambda": 0.9
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_nohidden_s2_l0.9"
+   }
+  }
+ },
+ {
+  "name": "hebb_regonly_s2_l0.9",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.9661,
+     "rate": 0.02897,
+     "decorr": 0.0005368,
+     "contrast": 0.0,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "center_drift": false,
+    "center_gradient": false
+   },
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2.0,
+     "trace_lambda": 0.9
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_regonly_s2_l0.9"
+   }
+  }
+ },
+ {
+  "name": "hebb_full_hs-5",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "log_syn_sigma": -5.0
+   },
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -3.0,
+     "trace_lambda": 0.97
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_full_hs-5"
+   }
+  }
+ },
+ {
+  "name": "hebb_walk_l0.97",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false,
+    "random_walk": 1.0,
+    "log_syn_sigma": -11.905999999999999
+   },
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -3.0,
+     "trace_lambda": 0.97,
+     "random_walk": 0.0
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_walk_l0.97"
+   },
+   "intrinsic_plasticity": null
+  }
+ },
+ {
+  "name": "ours_motor_x0.05",
+  "config": "configs/arm_hebb_2026-11-24/arm_ours_motor.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "headless": {
+    "motor_rule": {
+     "explore_noise": 0.05,
+     "log_syn_sigma": -5.0
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_ours_motor_x0.05"
+   }
+  }
+ },
+ {
+  "name": "hebb_full_hs-3",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0,
+   1
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "log_syn_sigma": -3.0
+   },
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -3.0,
+     "trace_lambda": 0.97
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_full_hs-3"
+   }
+  }
+ }
+]

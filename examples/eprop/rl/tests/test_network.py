@@ -269,3 +269,63 @@ def test_centre_shift_displaces_a_layers_e_and_i_together():
     ecell = (np.floor((iy + 0.5) / 8 * 12).astype(int) * 12 + np.floor((ix + 0.5) / 8 * 12).astype(int)) * 3
     diff = np.abs(ci - ce[ecell]); diff = np.minimum(diff, 12 - diff)
     assert np.median(diff.sum(1)) < 1.0            # same displaced neighbourhood (independent shuffles: ~2 cells)
+
+
+def test_credit_connections_only_into_the_targets():
+    """network.credit "targets": only the listed populations (e.g. the motor neurons) get credit connections, from the
+    listed sources (no self connections with self_k 0); unknown targets are rejected."""
+    np.random.seed(0)
+    b = build(network={"credit": {"sources": ["L1_E"], "k": 8, "self_k": 0, "targets": ["policy_field"]}})
+    lab = {p: l for p, l in b.labels.items()}
+    credit = [c for c in b.network.connections if getattr(c, "is_credit", False)]
+    assert credit and {lab[c.target()] for c in credit} == {"policy_field"}
+    assert {lab[c.source()] for c in credit} == {"L1_E"}
+    c = credit[0]
+    n_t = int(np.prod(c.target().shape))
+    assert len(c.connectivity.pre_ind) == 8 * n_t and np.all(np.asarray(c.connectivity.weight) == 0.0)
+    everyone = build(network={"credit": {"sources": ["L1_E"], "k": 8, "self_k": 0}})
+    assert len({c.target() for c in everyone.network.connections if getattr(c, "is_credit", False)}) > 1
+    with pytest.raises(KeyError):
+        build(network={"credit": {"sources": ["L1_E"], "targets": ["nope"]}})
+
+
+def test_pool_relay_one_source_per_pool():
+    """The pool relay: one synapse per member, from the pool's first member, weight 1 / sqrt(pool size), so every
+    member receives the same N(0, 1 / n) sample per step (the distribution of the pool's mean sample)."""
+    np.random.seed(0)
+    b = build(network={"fields": {"shape": 6}}, headless={"seed": 0, "pool_credit": True,
+                                                         "motor_rule": {"pool_noise_inject": True}})
+    relay = [c for c in b.network.connections if getattr(c, "is_pool", False)]
+    assert len(relay) == 1
+    con = relay[0].connectivity
+    pre, post, w = np.asarray(con.pre_ind), np.asarray(con.post_ind), np.asarray(con.weight)
+    n = int(np.prod(relay[0].target().shape))
+    assert len(post) == n and sorted(post) == list(range(n))           # every member exactly once
+    for src in np.unique(pre):                                         # one source per pool
+        members = post[pre == src]
+        assert src in members and np.allclose(w[pre == src], 1.0 / np.sqrt(len(members)))
+
+
+def test_per_layer_plateau_makes_only_that_layers_e_population_bistable():
+    from ml_genn.neurons import PlateauALIF
+    pl = {"g": 0.2, "theta_p": 0.3, "s": 0.05, "tau_p": 30, "gain": 1.0}
+    b = build(network={"layers": [{}, {"plateau": pl}]}, ei_layers=2)
+    kinds = [[isinstance(p.neuron, PlateauALIF) for p in layer] for layer in b.layers]
+    assert kinds == [[False, False], [True, False]]              # memory layer: E plateau, I standard
+    assert b.layers[1][0].neuron.plateau["g"] == 0.2
+    b2 = build(plateau=pl, network={"layers": [{"plateau": False}, {}]}, ei_layers=2)
+    kinds2 = [[isinstance(p.neuron, PlateauALIF) for p in layer] for layer in b2.layers]
+    assert kinds2 == [[False, False], [True, True]]              # the network-wide setting, switched off in layer 1
+
+
+def test_from_input_connects_the_input_to_a_later_layer():
+    from rl.agent import network as netspec
+    hp = {"hid_e": 6, "hid_i": 4, "fan_in": 50, "ei_layers": 2, "toroidal": "local",
+          "local": {"sigma_cells": 1.0, "input_sigma_ref": "source"}, "explicit_feedback": False, "node_sigma": 0.0}
+    for flag in (False, True):
+        hp["network"] = {"layers": [{}, {"from_input": flag}]}
+        b = netspec.build_network(netspec.spec_from_hparams(hp, (20, 20, 3), 2), {})
+        e2, i2 = b.layers[1]
+        into2 = [c for c in b.network.connections if c.source() is b.input and c.target() in (e2, i2)]
+        assert len(into2) == (2 if flag else 0)
+        assert all(c in b.input_connections for c in into2)

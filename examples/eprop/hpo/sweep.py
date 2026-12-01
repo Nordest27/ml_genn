@@ -216,6 +216,7 @@ def apply_point(cfg, point):
 def run_config(base, point, seed, budget, prefix):
     cfg = apply_point(copy.deepcopy(base), point)
     cfg.update(seed=seed, max_timesteps=budget, min_episodes=0, csv_prefix=prefix, repetition=0, trace_log=False)
+    cfg["_meta"] = {**(cfg.get("_meta") or {}), "local_config": False}   # the run is its config: no rl/local_config.py
     if isinstance(cfg.get("arm"), dict):
         # paired design: within a seed every configuration reaches for the same sequence of targets
         cfg["arm"] = {**cfg["arm"], "seed": seed}
@@ -317,6 +318,10 @@ class Job:
             if SCORE["mode"] in ("arm_cos", "arm_progress"):
                 score = arm_cos(self.csv.with_name(self.csv.stem + "_moves.csv"), frac,
                                 progress=SCORE["mode"] == "arm_progress")
+            elif SCORE["mode"] == "arm_device":
+                parts = arm_device_score(self.csv.with_name(self.csv.stem + "_arm.csv"), data[2] / 1000.0, frac)
+                score = parts.pop("score")
+                self.meta = {**self.meta, **parts}
             score = score if np.isfinite(score) else float("-inf")
             if self.cfg.get("switch"):
                 # snake_switch: the score is the number of task switches reached; the reward rate at the end
@@ -331,6 +336,29 @@ class Job:
 
 RUNNING = set()
 SCORE = {"mode": "reward"}          # set per study by run_study / evaluate ("reward" | "arm_cos" | "arm_progress")
+
+
+ARM_DEVICE_FREQ_REF = 0.015     # spikes per step (15 Hz): no penalty at or below it
+
+
+def arm_device_score(arm_path, freq, frac):
+    """The device arm (rl/envs/arm_gpu.py, its per-segment _arm.csv), over the last `frac` of the segments: the
+    curriculum level first, then reaches, and low firing rates: score = 10 level + reaches / 12 - 0.5 log2(f / f_ref)
+    for f above f_ref (15 Hz), f the network's hidden firing rate per step from the main CSV. A level difference of
+    0.1 outweighs the whole reach range (0-12 per segment); each doubling of the rate above 15 Hz costs 0.5 (half the
+    reach range, 0.05 level)."""
+    try:
+        a = np.atleast_1d(np.genfromtxt(arm_path, delimiter=",", names=True))
+    except (OSError, ValueError, StopIteration):
+        return {"score": float("nan")}
+    if a.size == 0 or a.dtype.names is None or "level" not in a.dtype.names:
+        return {"score": float("nan")}
+    k = max(1, int(round(len(a) * frac)))
+    level, reaches = float(np.mean(a["level"][-k:])), float(np.mean(a["reaches"][-k:]))
+    f = float(np.mean(np.asarray(freq)[-k:])) if len(freq) else float("nan")
+    pen = 0.5 * max(0.0, math.log2(f / ARM_DEVICE_FREQ_REF)) if np.isfinite(f) and f > 0 else 0.0
+    return {"score": 10.0 * level + reaches / 12.0 - pen, "level": round(level, 4), "reaches": round(reaches, 3),
+            "freq": round(f, 5), "freq_penalty": round(pen, 3)}
 
 
 def arm_cos(moves_path, frac, progress=False):
@@ -420,7 +448,11 @@ def run_jobs(specs, jobs, results_path, frac):
             print(f"  start {running[-1].key}", flush=True)
         time.sleep(POLL_S)
         for j in list(running):
-            if j.check() is not None:
+            try:
+                finished = j.check() is not None
+            except (IndexError, ValueError):     # the trainer is still writing its CSV: read it again next poll
+                finished = False
+            if finished:
                 running.remove(j)
                 r = j.result(frac)
                 with open(results_path, "a") as f:
@@ -492,6 +524,13 @@ def run_study(name, root, jobs, retry_failed=False):
                 done = results.get(key)
                 if done and (done["status"] == "ok" or not retry_failed or done["status"].startswith("gated")):
                     continue
+                prev_key = f"r{rung - 1}_c{c:02d}_s{seed}"
+                if rung > 0 and s["rungs"][rung - 1] == budget and prev_key in results:
+                    # the same run at the same length already exists (the previous rung): count it for this rung too
+                    rec = {**results[prev_key], "key": key, "rung": rung, "reused": prev_key}
+                    with open(res_path, "a") as f_:
+                        f_.write(json.dumps(rec) + "\n")
+                    continue
                 cfg = run_config(base, points[c], seed, budget, key)
                 meta = {"study": name, "rung": rung, "config": c, "seed": seed, "point": points[c]}
                 specs.append((key, sdir / "runs" / key, cfg, budget, s.get("gates", {}), meta))
@@ -515,7 +554,8 @@ def report(name, root):
         print(f"[{name}] no results yet"); return
     points = json.loads((root / name / "points.json").read_text())["points"]
     keys = list(s["space"])
-    print(f"\n[{name}] score = reward per env step, last {s['window']:.2g} of each run; mean over seeds")
+    what = {"arm_device": "10 level + reaches / 12 - rate penalty"}.get(s.get("score"), "reward per env step")
+    print(f"\n[{name}] score = {what}, last {s['window']:.2g} of each run; mean over seeds")
     print("  config  " + "  ".join(f"{k.split('.')[-1]:>14s}" for k in keys) + "".join(
         f"  {'rung ' + str(r) + ' (' + format(b, '.2g') + ')':>18s}" for r, b in enumerate(s["rungs"])))
     per_rung = [rung_scores(results, r) for r in range(len(s["rungs"]))]

@@ -1,1 +1,8 @@
-{"hidden_rule": {"noise_site": "soma", "soma_noise_gain": 1.0}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "noise_site": "soma",
+    "soma_noise_gain": 1.0
+  }
+}

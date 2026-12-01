@@ -9,6 +9,9 @@ sig = rule.get("log_syn_sigma", 0.0) if isinstance(rule, dict) else 0.0
 if cfg.get("lr", 1e-5) > 4.5e-5:
     raise SystemExit(3)                                   # a crashing configuration
 level = 0.2 - 0.15 * (math.log10(cfg.get("lr", 1e-5)) - math.log10(8e-6)) ** 2 - 0.05 * (sig - 0.3) ** 2
+layers = (cfg.get("network") or {}).get("layers") or []
+if layers and all((L.get("optimiser") or {}).get("lr", 1) == 0.0 for L in layers):
+    level -= 0.05 * (sig + 1.5)                           # hidden frozen (a pair study's control): the gap grows with sig
 rng = np.random.default_rng(cfg["seed"])
 level += 0.01 * rng.standard_normal()
 os.makedirs("outputs", exist_ok=True)

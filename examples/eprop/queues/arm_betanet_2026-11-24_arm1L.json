@@ -1,0 +1,18 @@
+[
+ {
+  "name": "arm1L_eprop_betanet",
+  "config": "configs/arm_reach_2026-11-23/arm1L_eprop_betanet.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 10000000.0,
+   "min_episodes": 0,
+   "visualize": false,
+   "monitor": true,
+   "arm": {
+    "record_dir": "outputs/arm_episodes_arm1L_eprop_betanet"
+   }
+  }
+ }
+]

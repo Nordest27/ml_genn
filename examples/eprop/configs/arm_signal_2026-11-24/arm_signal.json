@@ -1,0 +1,149 @@
+{
+ "probe": null,
+ "monitor": false,
+ "monitor_every": 10000,
+ "gamma_env": 0.8,
+ "td_lambda_env": 0.95,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "decoder": "joints",
+  "gain": 3.0,
+  "motor_rule": {
+   "eprop": 0.0,
+   "drift": 0.0,
+   "gradient": 0.0,
+   "hebb": 0.0,
+   "local": null,
+   "center_drift": true,
+   "center_gradient": false,
+   "eprop_center_td": false,
+   "log_syn_sigma": 2.0,
+   "credit": 1.0,
+   "credit_td": true,
+   "credit_trace": "eprop",
+   "trace_lambda": 0.97
+  },
+  "joints_decay": 0.97,
+  "joints_balance": 0.0001,
+  "motor_optimiser": {
+   "lr": 2.623e-05
+  }
+ },
+ "selection": null,
+ "move_log": {
+  "probe_every": 1000000000000,
+  "probe_moves": 16
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 0.75,
+  "p_max": 0.791,
+  "input_sigma_cells": 1.857,
+  "inhibition_scale": 7.963,
+  "feedforward_inhibition": true,
+  "p_global": 0.01,
+  "inhibition_sigma_ratio": 1.891,
+  "input_sigma_ref": "source"
+ },
+ "network": {
+  "fields": {
+   "conn": {
+    "sigma_cells": 1.124,
+    "mean_scale": 2.067815588166857,
+    "sd_scale": 0.4135631176333714
+   },
+   "shape": 15,
+   "conn_i": {
+    "sigma_cells": 1.124,
+    "mean_scale": 0.25,
+    "sd_scale": 0.05
+   }
+  },
+  "input": {
+   "mean_scale": 0.4725751766572225,
+   "sd_scale": 0.23628758832861124
+  },
+  "layers": [
+   {}
+  ],
+  "reward_pool": {
+   "channel": "signal",
+   "n": 64,
+   "in_from": [
+    "L1_E"
+   ],
+   "k_in": 16,
+   "targets": [
+    "policy_field"
+   ],
+   "k_out": 8,
+   "out_scale": 1.0,
+   "seed": 0,
+   "rule": {
+    "trace_lambda": 0.999,
+    "log_syn_sigma": -3.0
+   }
+  }
+ },
+ "ei_layers": 1,
+ "hid_e": 20,
+ "hid_i": 15,
+ "fan_in": 300,
+ "arm": {
+  "joint_speed": 0.02,
+  "continuous": true,
+  "episode_per_target": false,
+  "curriculum": {},
+  "target_steps": 300,
+  "reward_mode": "reach",
+  "kinematics": "arm",
+  "view": "hand",
+  "target_time": {
+   "slack": 6.0,
+   "slack_hard": 4.0,
+   "min_steps": 40
+  },
+  "seed": 0,
+  "record_every": 1000,
+  "record_dir": "outputs/arm_episodes",
+  "device": true
+ },
+ "lr": 9.523e-06,
+ "c_reg": 0.0,
+ "intrinsic_plasticity": {
+  "eta": 1.729e-06,
+  "psi_target": 0.07838,
+  "decay": 0.999,
+  "max_bias": 1.0
+ },
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 1.0,
+  "gradient": 1.0,
+  "center_drift": true,
+  "center_gradient": true,
+  "local": {
+   "route": "GRADIENT_INSTANT",
+   "dv": 0.0,
+   "vreg": 0.9661,
+   "rate": 0.02897,
+   "decorr": 0.0005368,
+   "contrast": 0.9982,
+   "contrast_route": "GRADIENT_TRACE"
+  },
+  "log_syn_sigma": -6.906
+ },
+ "seed": 0,
+ "max_timesteps": 10000000.0,
+ "min_episodes": 0,
+ "csv_prefix": "r0_c03_s0",
+ "repetition": 0,
+ "trace_log": false,
+ "visualize": false,
+ "_meta": {
+  "local_config": false,
+  "note": "no surrogate (deterministic decoder, gain 3). Learning-signal neurons (reward_pool channel signal: 64 ALIF reading L1_E, our rule with a long trace, lambda 0.999, noise -3) send S into the motor neurons; the motor neurons learn e-prop style from TdE x S: dW ~ (TdE - TdMean) trace[S eFiltered]. The signal is the signal neurons' action, learned from reward only; no pool information"
+ }
+}

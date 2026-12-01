@@ -1,1 +1,11 @@
-{"headless": {"surrogate_tau": "auto"}, "hidden_rule": {"eprop": 1.0}}
+{
+  "headless": {
+    "surrogate_tau": "auto"
+  },
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "eprop_value": 0.1,
+    "eprop": 1.0
+  }
+}

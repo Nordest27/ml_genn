@@ -1,0 +1,557 @@
+[
+ {
+  "name": "arm_eprop_beta_device",
+  "config": "configs/arm_reach_2026-11-23/arm_eprop_beta_device.json",
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "arm_ours_beta_device",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_beta_device.json",
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "arm_ours_beta_device_fix",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_beta_device.json",
+  "seeds": [
+   0
+  ]
+ },
+ {
+  "name": "nsg_s-5_g1_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -5
+    },
+    "gain": 1.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-5_g1_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-5_g1_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -5
+    },
+    "gain": 1.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-5_g1_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-5_g3_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -5
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-5_g3_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-5_g3_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -5
+    },
+    "gain": 3.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-5_g3_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-1_g1_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -1
+    },
+    "gain": 1.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-1_g1_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-1_g1_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -1
+    },
+    "gain": 1.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-1_g1_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-1_g3_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-1_g3_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s-1_g3_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": -1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s-1_g3_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g1_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 1.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g1_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g1_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 1.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g1_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g3_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g3_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g3_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g3_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g1_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 1.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g1_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g1_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 1.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g1_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g3_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g3_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g3_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 3.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g3_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s3_g1_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 3
+    },
+    "gain": 1.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s3_g1_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s3_g1_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 3
+    },
+    "gain": 1.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s3_g1_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s3_g3_d97",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 3
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s3_g3_d97"
+   }
+  }
+ },
+ {
+  "name": "nsg_s3_g3_d90",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 3
+    },
+    "gain": 3.0,
+    "joints_decay": 0.9,
+    "joints_balance": 0.0001
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s3_g3_d90"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g3_d97_nobal",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g3_d97_nobal"
+   }
+  }
+ },
+ {
+  "name": "nsg_s1_g3_d97_mlr3e-5",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 1
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001,
+    "motor_optimiser": {
+     "lr": 3e-05
+    }
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s1_g3_d97_mlr3e-5"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g3_d97_nobal",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g3_d97_nobal"
+   }
+  }
+ },
+ {
+  "name": "nsg_s2_g3_d97_mlr3e-5",
+  "config": "configs/arm_reach_2026-11-23/arm_ours_poolnoise_device.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 3000000,
+   "headless": {
+    "motor_rule": {
+     "log_syn_sigma": 2
+    },
+    "gain": 3.0,
+    "joints_decay": 0.97,
+    "joints_balance": 0.0001,
+    "motor_optimiser": {
+     "lr": 3e-05
+    }
+   },
+   "arm": {
+    "record_every": 200,
+    "record_dir": "outputs/arm_episodes_nsg_s2_g3_d97_mlr3e-5"
+   }
+  }
+ }
+]

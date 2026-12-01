@@ -1,0 +1,202 @@
+{
+ "probe": null,
+ "monitor": false,
+ "monitor_every": 10000,
+ "gamma_env": 0.9096401181896792,
+ "td_lambda_env": 0.912936995925689,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "decoder": "joints",
+  "gain": 2.3974788652796786,
+  "joints_decay": 0.9140579091912209,
+  "joints_balance": 7.654344922942618e-05,
+  "pool_credit": true,
+  "motor_rule": {
+   "hebb": 1.0,
+   "hebb_decay": 0.999,
+   "trace_lambda": 0.85,
+   "log_syn_sigma": -5.134998281213169,
+   "drift": 0.04243582472120422,
+   "gradient": 0.0,
+   "eprop": 0.0,
+   "local": null,
+   "center_drift": true,
+   "center_gradient": false,
+   "eprop_center_td": false,
+   "pool_noise_inject": true,
+   "hebb_gate": "psi",
+   "explore_noise": 0.03138305199160917
+  },
+  "motor_optimiser": {
+   "lr": 0.0,
+   "epsilon": 0.0001594187031026429,
+   "type": "adam",
+   "betas": [
+    0.95,
+    0.9999
+   ]
+  }
+ },
+ "selection": null,
+ "move_log": {
+  "probe_every": 1000000000000,
+  "probe_moves": 16
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 0.5152410831839243,
+  "p_max": 0.2034844043428401,
+  "input_sigma_cells": 0.8123139401417871,
+  "inhibition_scale": 4.616594182057459,
+  "feedforward_inhibition": true,
+  "p_global": 0.0,
+  "inhibition_sigma_ratio": 1.891,
+  "input_sigma_ref": "source"
+ },
+ "network": {
+  "fields": {
+   "conn": {
+    "sigma_cells": 0.47482850634429075,
+    "mean_scale": 3.1181865939186895,
+    "sd_scale": 0.26,
+    "p_global": 0.0
+   },
+   "shape": 8,
+   "conn_i": {
+    "sigma_cells": 0.6,
+    "mean_scale": 0.25,
+    "sd_scale": 0.05,
+    "p_global": 0.0
+   }
+  },
+  "input": {
+   "mean_scale": 1.3509681234851685,
+   "sd_scale": 0.23628758832861124
+  },
+  "layers": [
+   {
+    "to_next": {
+     "sigma_cells": 0.806467821504598,
+     "p_global": 0.0,
+     "mean_scale": 0.6067392111380102,
+     "sd_scale": 0.4135631176333714
+    },
+    "to_next_i": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 0.25,
+     "sd_scale": 0.05
+    }
+   },
+   {
+    "to_next": {
+     "sigma_cells": 0.806467821504598,
+     "p_global": 0.0,
+     "mean_scale": 0.6067392111380102,
+     "sd_scale": 0.4135631176333714
+    },
+    "to_next_i": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 0.25,
+     "sd_scale": 0.05
+    }
+   },
+   {
+    "to_next": {
+     "sigma_cells": 0.806467821504598,
+     "p_global": 0.0,
+     "mean_scale": 0.6067392111380102,
+     "sd_scale": 0.4135631176333714
+    },
+    "to_next_i": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 0.25,
+     "sd_scale": 0.05
+    }
+   },
+   {
+    "to_next": {
+     "sigma_cells": 0.806467821504598,
+     "mean_scale": 0.6067392111380102
+    }
+   }
+  ]
+ },
+ "ei_layers": 4,
+ "hid_e": 28,
+ "hid_i": 15,
+ "fan_in": 300,
+ "arm": {
+  "joint_speed": 0.02,
+  "continuous": true,
+  "episode_per_target": false,
+  "curriculum": {
+   "knee": 0.75,
+   "radius1": 0.01,
+   "slack1": 1.0,
+   "min_steps1": 0
+  },
+  "target_steps": 300,
+  "reward_mode": "reach",
+  "kinematics": "arm",
+  "view": "hand",
+  "target_time": {
+   "slack": 6.0,
+   "slack_hard": 4.0,
+   "min_steps": 40
+  },
+  "seed": 1,
+  "record_every": 0,
+  "record_dir": "outputs/arm_episodes_local2L",
+  "device": true
+ },
+ "lr": 1.6291852492023303e-05,
+ "c_reg": 0.0004886137791248163,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 0.05961270442521069,
+  "gradient": 0.0,
+  "center_drift": false,
+  "center_gradient": false,
+  "local": {
+   "route": "GRADIENT_INSTANT",
+   "dv": 0.0,
+   "vreg": 0.4020551214384687,
+   "rate": 0.6013578818412889,
+   "decorr": 0.009978537981672898,
+   "contrast": 2.30002203544354,
+   "contrast_route": "GRADIENT_TRACE"
+  },
+  "log_syn_sigma": -3.2169188935131747,
+  "hebb": 0.0,
+  "hebb_gate": "none",
+  "trace_lambda": 0.9440133808015777
+ },
+ "trace_log": false,
+ "visualize": false,
+ "optimiser": "adabelief",
+ "intrinsic_plasticity": {
+  "eta": 4.335624705199582e-06,
+  "psi_target": 0.022005289030459934,
+  "decay": 0.999,
+  "max_bias": 1.0
+ },
+ "f_target": 32.17199253796635,
+ "optimiser_betas": [
+  0.9,
+  0.999
+ ],
+ "_meta": {
+  "local_config": false,
+  "note": "drift_hidden g0021 arch (pools frozen), contrast 2.30 (g0165's) + drift 0.060; IP on (g0165's)"
+ },
+ "seed": 1,
+ "max_timesteps": 10000000.0,
+ "min_episodes": 0,
+ "csv_prefix": "g0021_contrast_drift_ip_s1",
+ "repetition": 0
+}

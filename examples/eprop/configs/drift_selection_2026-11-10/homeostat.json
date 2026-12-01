@@ -1,1 +1,7 @@
-{"hidden_rule": {"homeostat": 1.0}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "homeostat": 1.0
+  }
+}

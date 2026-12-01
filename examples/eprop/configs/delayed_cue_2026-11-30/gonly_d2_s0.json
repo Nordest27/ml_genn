@@ -1,0 +1,44 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": "single_threaded_cpu",
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 0.0
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "seed": 0,
+ "max_timesteps": 1000000,
+ "min_episodes": 0,
+ "csv_prefix": "gonly_d2_s0",
+ "repetition": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "surrogate_tau": 0.05,
+  "motor_rule": {
+   "eprop": 1.0,
+   "drift": 0.0,
+   "gradient": 0.0,
+   "local": null
+  }
+ },
+ "probe": null,
+ "_meta": {
+  "local_config": false,
+  "note": "delayed cue (k 2, delay 2 moves), CPU selection network, surrogate on the motor synapses; gonly; no memory module (intrinsic fading memory)"
+ },
+ "delayed_cue": {
+  "delay": 2,
+  "segment_trials": 50
+ }
+}

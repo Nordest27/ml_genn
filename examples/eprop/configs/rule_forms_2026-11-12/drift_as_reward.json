@@ -1,1 +1,11 @@
-{"hidden_rule": {"drift": 0.0, "center_drift": true, "local": {"sensitivity": 5.0, "sensitivity_route": "GRADIENT_TRACE"}}}
+{
+  "hidden_rule": {
+    "gradient": 1.0,
+    "drift": 0.0,
+    "center_drift": true,
+    "local": {
+      "sensitivity": 5.0,
+      "sensitivity_route": "GRADIENT_TRACE"
+    }
+  }
+}

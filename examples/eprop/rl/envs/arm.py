@@ -24,7 +24,8 @@ class ArmEnv:
     < `near`); `good` = over the last window the hand moved within 45 degrees of the target direction; move_info: cosine
     and length of the hand's displacement over that window, distance.
     `curriculum`: None or {"start": 0.0, "step": 0.1, "threshold": 0.5, "window": 100, "dist0": 0.2,
-    "radius0": 0.25}: a difficulty level in [0, 1] sets the reach radius (radius0 + level * (radius - radius0)) and
+    "radius0": 0.25, "knee": 1.0, "radius1": radius, "slack1": target_time slack_hard, "min_steps1": target_time
+    min_steps}: a difficulty level in [0, 1] sets the reach radius (radius0 + level * (radius - radius0)) and
     how far beyond it new targets may start (hand-target distance in (1.2 r, 1.2 r + dist0 + level * (full reach -
     dist0)], r the current radius); the level
     rises by `step` whenever the reach rate over the last `window` episodes reaches `threshold` (then the window
@@ -64,6 +65,9 @@ class ArmEnv:
     continuous mode, each target's time limit is slack x the fewest steps that can reach it (all motors at full speed
     toward the target's pose, see `ideal_steps`) + `min_steps`, the slack going from `slack` at level 0 to
     `slack_hard` at level 1, so the limit tracks the movement each target actually needs.
+    `latency_steps`: a constant number of steps added to every target's time limit at every level (the curriculum
+    does not scale it): room for the network's reaction time, e.g. proportional to the number of layers a signal
+    crosses (run.py: arm "latency_per_layer" x hidden layers), so deeper networks are not penalised for latency.
     `progress_fade`: None, or the curriculum level at which the progress reward has faded out (it is weighted by
     max(0, 1 - level / progress_fade)): dense guidance while the learner is weak, the clean reach-only reward once it
     reaches the harder levels.
@@ -80,8 +84,19 @@ class ArmEnv:
                  continuous=False, target_steps=300, segment_steps=3000, reward_mode="progress", sign_reward=0.05,
                  episode_per_target=False, progress_fade=None, kinematics="arm", view="allo", point_reach=0.85,
                  target_time=None, joint_sigma=2.0, elbow_amp=0.5,
-                 hand_span=None):
+                 hand_span=None, latency_steps=0.0, dwell_steps=0, trail_decay=0.0,
+                 image_blur=1.0):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
+        # dwell_steps: a reach needs the hand inside the radius for this many consecutive steps (0 / 1: on entry);
+        # each target's time limit grows by the same number of steps. trail_decay: every input pixel shows
+        # max(the current image, trail_decay x its previous value) - a fading comet tail behind each moving bump
+        # (its length tells the speed; the bumps move ~0.1 cell per step, so ~0.99 for a visible tail); 0 = plain
+        self.dwell_steps, self.trail_decay = int(dwell_steps), float(trail_decay)
+        if self.dwell_steps < 0 or not 0.0 <= self.trail_decay < 1.0:
+            raise ValueError("arm: dwell_steps >= 0, 0 <= trail_decay < 1")
+        self._inside, self._trail_img = 0, None
+        self.image_blur = float(image_blur)     # view "hand_image": Gaussian blur s.d. in cells (0: none)
+        self.latency_steps = float(latency_steps)
         self.inp_shape = tuple(inp_shape)
         self.l1, self.l2, self.joint_speed = float(l1), float(l2), float(joint_speed)
         self.elbow_limit, self.radius, self.progress = float(elbow_limit), float(radius), float(progress)
@@ -91,12 +106,21 @@ class ArmEnv:
         self.record_every, self.record_dir = int(record_every), str(record_dir)
         self.curriculum = None if curriculum is None else {"start": 0.0, "step": 0.1, "threshold": 0.5, "window": 100,
                                                            "dist0": 0.2, "radius0": 0.25, **dict(curriculum)}
+        if self.curriculum is not None:     # an extended top (knee < 1): beyond the knee only precision and speed tighten
+            self.curriculum = {"knee": 1.0, "radius1": float(radius), **self.curriculum}
+            k = float(self.curriculum["knee"])
+            if not 0.0 < k <= 1.0 or self.curriculum["radius1"] <= 0:
+                raise ValueError("arm curriculum: knee in (0, 1], radius1 > 0")
         self.level = 1.0 if self.curriculum is None else float(self.curriculum["start"])
         self._hits = []
         if reward_mode not in ("progress", "sign", "reach"):
             raise ValueError("arm reward_mode must be 'progress', 'sign' or 'reach'")
         self.episode_per_target = bool(episode_per_target)
-        if kinematics not in ("arm", "point", "polar") or view not in ("allo", "ego", "joint", "body", "hand") or \
+        if view == "hand_image" and (kinematics != "arm" or tuple(inp_shape)[2:] != (3,)
+                                     or inp_shape[0] != inp_shape[1]):
+            raise ValueError("arm view 'hand_image': kinematics 'arm' and a square 3-channel (RGB) input")
+        if kinematics not in ("arm", "point", "polar") or view not in ("allo", "ego", "joint", "body", "hand",
+                                                                       "hand_image") or \
                 (view == "ego" and kinematics != "point") or (view in ("joint", "body", "hand") and kinematics == "point"):
             raise ValueError("arm: kinematics 'arm', 'point' or 'polar', view 'allo', 'ego' (point only), 'joint' or "
                              "'body' / 'hand' (arm / polar)")
@@ -152,18 +176,26 @@ class ArmEnv:
             return t[1] * np.array([np.cos(t[0]), np.sin(t[0])])
         return self.elbow(t) + self.l2 * np.array([np.cos(t[0] + t[1]), np.sin(t[0] + t[1])])
 
+    def _uv(self):
+        """Progress below the curriculum's knee (u, 0..1) and beyond it (v, 0..1); knee 1: u = level, v = 0."""
+        k = float(self.curriculum["knee"])
+        return min(self.level / k, 1.0), (max(self.level - k, 0.0) / (1.0 - k) if k < 1.0 else 0.0)
+
     @property
     def cur_radius(self):
         if self.curriculum is None:
             return self.radius
-        return self.curriculum["radius0"] + self.level * (self.radius - self.curriculum["radius0"])
+        u, v = self._uv()
+        c = self.curriculum
+        return c["radius0"] + u * (self.radius - c["radius0"]) + v * (c["radius1"] - self.radius)
 
     @property
     def cur_max_dist(self):
         full = self.point_reach if self.kinematics == "point" else 2.0 * (self.l1 + self.l2)
         if self.curriculum is None:
             return full
-        return 1.2 * self.cur_radius + self.curriculum["dist0"] + self.level * (full - self.curriculum["dist0"])
+        u, _ = self._uv()
+        return 1.2 * self.cur_radius + self.curriculum["dist0"] + u * (full - self.curriculum["dist0"])
 
     def _new_target(self):
         rad, dmax = self.cur_radius, self.cur_max_dist
@@ -172,7 +204,7 @@ class ArmEnv:
             dmax = max(dmax, dmin + 1e-3) if self.curriculum is not None else self.point_reach
             ang = self.rng.uniform(0, 2 * np.pi); dist = self.rng.uniform(dmin, dmax)
             self.target = self.hand() + dist * np.array([np.cos(ang), np.sin(ang)])
-            self._tsteps = 0
+            self._tsteps, self._inside = 0, 0
             self._set_limit()
             return
         for tries in range(100000):
@@ -180,7 +212,7 @@ class ArmEnv:
             d = np.linalg.norm(self.offset)
             if np.linalg.norm(self.target) >= self.min_reach and dmin < d <= dmax:
                 break
-        self._tsteps = 0
+        self._tsteps, self._inside = 0, 0
         self._set_limit()
 
     def ideal_steps(self, target=None):
@@ -222,11 +254,17 @@ class ArmEnv:
 
     def _set_limit(self):
         if self.target_time is None:
-            self._tlimit = self.target_steps
+            self._tlimit = int(np.ceil(self.target_steps + self.latency_steps)) + self.dwell_steps
             return
         c = self.target_time
-        slack = c["slack"] + self.level * (c["slack_hard"] - c["slack"])
-        self._tlimit = int(np.ceil(slack * self.ideal_steps() + c["min_steps"]))
+        if self.curriculum is None:
+            u, v, cur = self.level, 0.0, {}
+        else:
+            (u, v), cur = self._uv(), self.curriculum
+        slack = (c["slack"] + u * (c["slack_hard"] - c["slack"])
+                 + v * (cur.get("slack1", c["slack_hard"]) - c["slack_hard"]))
+        min_steps = c["min_steps"] + v * (cur.get("min_steps1", c["min_steps"]) - c["min_steps"])
+        self._tlimit = int(np.ceil(slack * self.ideal_steps() + min_steps + self.latency_steps)) + self.dwell_steps
 
     def _random_theta(self):
         if self.kinematics == "point":
@@ -272,8 +310,13 @@ class ArmEnv:
 
     def _render(self):
         h, w, c = self.inp_shape
-        if self.view in ("joint", "body", "hand"):
-            self._obs = {"joint": self._joint_view, "body": self._body_view, "hand": self._hand_view}[self.view]()
+        if self.view in ("joint", "body", "hand", "hand_image"):
+            self._obs = {"joint": self._joint_view, "body": self._body_view, "hand": self._hand_view,
+                         "hand_image": self._hand_image_view}[self.view]()
+            if self.trail_decay > 0:
+                if self._trail_img is not None:
+                    self._obs = np.maximum(self._obs, self.trail_decay * self._trail_img)
+                self._trail_img = self._obs
             if self.noise > 0:
                 self._obs = np.where(self.rng.random(self._obs.shape) < self.noise, 1.0 - self._obs, self._obs)
             return
@@ -352,6 +395,56 @@ class ArmEnv:
     def _edge(self, u):
         m = np.max(np.abs(u))
         return u if m <= 0.999 else u * 0.999 / m       # beyond the frame: at the edge, in its direction
+
+    # view "hand_image": the hand camera's scene as an RGB picture. Every object's colour mixes all three channels,
+    # so no channel stands for one object: the network has to tell them apart by hue, shape and place
+    IMAGE_COLOURS = {"target": (1.0, 0.5, 0.15), "link": (0.6, 0.65, 0.9), "joint": (0.75, 0.8, 1.0),
+                     "hand": (1.0, 0.85, 0.6)}
+    IMAGE_SIZES = {"link": 0.055, "joint": 0.075, "hand": 0.09, "target_min": 0.08}   # world units (radii)
+
+    def image_layers(self):
+        """The hand_image scene in frame units (hand_span = 1): [(kind, points, radius, colour, alpha)], painted in
+        order. Shared by the host renderer and the device one (rl/envs/arm_gpu.py)."""
+        C, S, span = self.IMAGE_COLOURS, self.IMAGE_SIZES, self.hand_span
+        sh, el, hd = self.hand_frame(np.zeros(2)), self.hand_frame(self.elbow()), np.zeros(2)
+        tg = self._edge(self.hand_frame(self.target))
+        return [("disc", [tg], max(self.cur_radius, S["target_min"]) / span, C["target"], 1.0),
+                ("seg", [sh, el, hd], S["link"] / span, C["link"], 1.0),
+                ("disc", [sh, el], S["joint"] / span, C["joint"], 1.0),
+                ("disc", [hd], S["hand"] / span, C["hand"], 0.8)]
+
+    def _hand_image_view(self):
+        """The hand camera (as view 'hand': hand at the centre, shoulder straight below, +-hand_span) as a picture.
+        Every object is drawn already blurred, in closed form: a Gaussian whose variance is the blur's
+        ((image_blur cells)^2 + a pixel's box 1/12) plus the shape's own (a disc of radius r: r^2/4 per axis; a link
+        of half-width r across it: r^2/3, along it the distance to the segment), with the shape's mass (amplitude
+        capped at 1): small objects come out dimmer and wider, large ones saturated. Painted in order with alpha
+        compositing: target disc (current reach radius, at least IMAGE_SIZES['target_min']; beyond the frame at the
+        edge), links, shoulder and elbow joints, hand (alpha 0.8)."""
+        h, w, _ = self.inp_shape
+        px = 2.0 / w
+        xs = (np.arange(w) + 0.5) / w * 2 - 1
+        ys = 1 - (np.arange(h) + 0.5) / h * 2
+        X, Y = np.meshgrid(xs, ys)
+        sb2 = (self.image_blur * px) ** 2 + px * px / 12.0
+        img = np.zeros((h, w, 3))
+        for kind, pts, r, colour, alpha in self.image_layers():
+            if kind == "disc":
+                s2 = sb2 + r * r / 4.0
+                amp = min(1.0, r * r / (2.0 * s2))
+                d2 = np.min([(X - p[0]) ** 2 + (Y - p[1]) ** 2 for p in pts], axis=0)
+            else:
+                s2 = sb2 + r * r / 3.0
+                amp = min(1.0, 2.0 * r / np.sqrt(2.0 * np.pi * s2))
+                d2s = []
+                for a, b in zip(pts[:-1], pts[1:]):
+                    ab = b - a
+                    t = np.clip(((X - a[0]) * ab[0] + (Y - a[1]) * ab[1]) / max(float(ab @ ab), 1e-12), 0.0, 1.0)
+                    d2s.append((X - a[0] - t * ab[0]) ** 2 + (Y - a[1] - t * ab[1]) ** 2)
+                d2 = np.min(d2s, axis=0)
+            cov = alpha * amp * np.exp(-d2 / (2.0 * s2))
+            img = img * (1.0 - cov[..., None]) + cov[..., None] * np.asarray(colour)
+        return img
 
     def _hand_view(self):
         h, w, c = self.inp_shape
@@ -456,7 +549,8 @@ class ArmEnv:
             )
             reward = self.reward_w  * self.progress * (n0 - d1)
         self._tsteps += 1
-        if d1 < self.cur_radius:
+        self._inside = self._inside + 1 if d1 < self.cur_radius else 0
+        if self._inside >= max(1, self.dwell_steps):
             self._flash = 15
             self.snake.append(None)
             reward += self.reach_reward

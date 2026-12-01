@@ -17,6 +17,10 @@ rl.config translates the "env" form into the legacy keys, so both run the same c
 """
 from .snake import SnakeEnv
 from .selection import SelectionEnv
+from .mnist_selection import MNISTSelectionEnv
+from .sequence import SequenceEnv
+from .delayed_cue import DelayedCueEnv
+from .pattern_memory import PatternMemoryEnv
 from .reach import ReachEnv
 from .arm import ArmEnv
 from .coin_gaze import CoinGazeEnv
@@ -31,7 +35,7 @@ from .switching import SwitchingEnv, MANGLES
 ARM_TASKS = {"coins": CoinGazeEnv, "shooter": ShooterEnv, "arena": ArenaEnv}
 
 # base environments selectable with {"env": {"type": ...}}; the arm family maps onto HP["arm"]
-BASE_TYPES = ("snake", "selection", "reach", "arm", "coins", "shooter", "arena")
+BASE_TYPES = ("snake", "selection", "sequence", "delayed_cue", "pattern_memory", "reach", "arm", "coins", "shooter", "arena")
 WRAPPER_TYPES = ("memory", "cued_foraging", "replay", "switch")
 
 
@@ -41,6 +45,12 @@ def num_actions(hp, vector_decoder=False):
     arm's reaching task 4 (flexor / extensor per joint), Snake 4 (absolute directions). The games declare their own."""
     if hp["arm"] and hp["arm"].get("task") in ARM_TASKS:
         return 8
+    if hp.get("sequence"):      # one pool per button
+        return int(hp["sequence"].get("k", 2))
+    if hp.get("delayed_cue"):   # one pool per cue
+        return int(hp["delayed_cue"].get("k", 2))
+    if hp.get("pattern_memory"):   # yes / no
+        return 2
     if hp["selection"] or hp["reach"] or vector_decoder:
         return 2
     return 4
@@ -52,12 +62,23 @@ def make_env(hp, wait_inc, input_shape, snake_kwargs, switch_log_path=None, on_b
     with the base environment before wrapping (the move log attaches there). `game`: an already built game
     (rl/envs/games.py) to use as the base environment."""
     env = SnakeEnv(**snake_kwargs) if game is None else game
-    if hp["selection"]:
-        env = SelectionEnv(wait_inc, input_shape, **hp["selection"])
+    if hp["selection"]:     # "source": "mnist" -> MNIST digits as the candidates (rl/envs/mnist_selection.py)
+        sel = {k: v for k, v in hp["selection"].items() if k != "source"}
+        source = hp["selection"].get("source", "patterns")
+        if source not in ("patterns", "mnist"):
+            raise ValueError(f"selection source: 'patterns' or 'mnist', not {source!r}")
+        env = (MNISTSelectionEnv if source == "mnist" else SelectionEnv)(wait_inc, input_shape, **sel)
+    if hp.get("sequence"):
+        env = SequenceEnv(wait_inc, input_shape, **hp["sequence"])
+    if hp.get("delayed_cue"):
+        env = DelayedCueEnv(wait_inc, input_shape, **hp["delayed_cue"])
+    if hp.get("pattern_memory"):
+        env = PatternMemoryEnv(wait_inc, input_shape, **hp["pattern_memory"])
     if hp["reach"]:
         env = ReachEnv(wait_inc, input_shape, **hp["reach"])
     if hp["arm"]:
-        env = ARM_TASKS.get(hp["arm"].get("task"), ArmEnv)(wait_inc, input_shape, **hp["arm"])
+        env = ARM_TASKS.get(hp["arm"].get("task"), ArmEnv)(wait_inc, input_shape,
+                                                            **{k: v for k, v in hp["arm"].items() if k not in ("device", "frame_every")})
     if on_base is not None:
         on_base(env)
     if hp["memory"]:

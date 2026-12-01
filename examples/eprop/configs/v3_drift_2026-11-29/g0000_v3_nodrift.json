@@ -1,0 +1,552 @@
+{
+  "probe": null,
+  "monitor": false,
+  "monitor_every": 10000,
+  "gamma_env": 0.6527157484082333,
+  "td_lambda_env": 0.9142749184913339,
+  "episodic_traces": false,
+  "entropy_bonus": 0.0,
+  "headless": {
+    "seed": 0,
+    "decoder": "joints",
+    "gain": 2.3974788652796786,
+    "joints_decay": 0.9140579091912209,
+    "joints_balance": 7.654344922942618e-05,
+    "pool_credit": true,
+    "motor_rule": {
+      "hebb": 1.0,
+      "hebb_decay": 0.999,
+      "trace_lambda": 0.85,
+      "log_syn_sigma": -5.134998281213169,
+      "drift": 0.04243582472120422,
+      "gradient": 0.0,
+      "eprop": 0.0,
+      "local": null,
+      "center_drift": true,
+      "center_gradient": false,
+      "eprop_center_td": false,
+      "pool_noise_inject": true,
+      "hebb_gate": "psi",
+      "explore_noise": 0.03138305199160917
+    },
+    "motor_optimiser": {
+      "lr": 0.0,
+      "epsilon": 0.0001594187031026429,
+      "type": "adam",
+      "betas": [
+        0.95,
+        0.9999
+      ]
+    }
+  },
+  "selection": null,
+  "move_log": {
+    "probe_every": 1000000000000,
+    "probe_moves": 16
+  },
+  "toroidal": "local",
+  "local": {
+    "sigma_cells": 0.75,
+    "p_max": 0.791,
+    "input_sigma_cells": 1.0,
+    "inhibition_scale": 4.7778,
+    "feedforward_inhibition": true,
+    "p_global": 0.0,
+    "inhibition_sigma_ratio": 1.891,
+    "input_sigma_ref": "source"
+  },
+  "network": {
+    "fields": {
+      "conn": {
+        "sigma_cells": 0.6,
+        "mean_scale": 1.3,
+        "sd_scale": 0.26,
+        "p_global": 0.0
+      },
+      "shape": 15,
+      "conn_i": {
+        "sigma_cells": 0.6,
+        "mean_scale": 0.25,
+        "sd_scale": 0.05,
+        "p_global": 0.0
+      }
+    },
+    "input": {
+      "mean_scale": 0.2725751766572225,
+      "sd_scale": 0.13628758832861124
+    },
+    "layers": [
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 0.7399103330961585,
+          "center_drift": false,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 9.106316057337684e-05,
+            "contrast": 1.877160912324162,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 1.4133622271477535
+          },
+          "log_syn_sigma": -3.034992575194039,
+          "hebb": 0.006583995777437068,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 3.7552025833724084e-06
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 0.7949808130405431,
+          "center_drift": false,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 8.900604066396e-05,
+            "contrast": 1.6793747353251982,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 1.2702901333736754
+          },
+          "log_syn_sigma": -3.067870530403659,
+          "hebb": 0.055089842272065176,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 5.000950653651681e-06
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 0.8578595356191593,
+          "center_drift": false,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 8.665724922023556e-05,
+            "contrast": 1.4535451771669519,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 1.106932368882659
+          },
+          "log_syn_sigma": -3.10541013105115,
+          "hebb": 0.1104731559504067,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 6.936057935211387e-06
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 0.9269146511091568,
+          "center_drift": false,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 8.407774286646829e-05,
+            "contrast": 1.2055330423756478,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 0.9275284492338318
+          },
+          "log_syn_sigma": -3.146637136814821,
+          "hebb": 0.1712966104583274,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 9.934065220807603e-06
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 0.9995872809593255,
+          "center_drift": true,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 8.136310675134023e-05,
+            "contrast": 0.9445285687440124,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 0.7387262938280226
+          },
+          "log_syn_sigma": -3.1900238563711443,
+          "hebb": 0.23530635635909197,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 1.4498205496737432e-05
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 1.072714685836416,
+          "center_drift": true,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 7.863148282780499e-05,
+            "contrast": 0.6818907660754716,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 0.5487426412686826
+          },
+          "log_syn_sigma": -3.2336820838747506,
+          "hebb": 0.2997166661857156,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 2.1209427984167515e-05
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 1.1430550484975714,
+          "center_drift": true,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 7.60039669497521e-05,
+            "contrast": 0.42926265327310253,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 0.36599967311364145
+          },
+          "log_syn_sigma": -3.275676402706499,
+          "hebb": 0.3616721609819142,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 3.05806684185405e-05
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        },
+        "to_next": {
+          "p_global": 0.0,
+          "sd_scale": 0.2135631176333714,
+          "sigma_cells": 0.6,
+          "mean_scale": 1.067815588166857
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        }
+      },
+      {
+        "rule": {
+          "const_syn_sigma": true,
+          "prune_unused_traces": true,
+          "preset": "proposed",
+          "drift": 0.0,
+          "gradient": 1.207840077192389,
+          "center_drift": true,
+          "center_gradient": false,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 7.358396675191763e-05,
+            "contrast": 0.19658657771943933,
+            "contrast_route": "GRADIENT_TRACE",
+            "spike_cost": 0.19768936040269502
+          },
+          "log_syn_sigma": -3.3143540985216298,
+          "hebb": 0.41873454104823,
+          "hebb_gate": "none",
+          "trace_lambda": 0.9828096836761645
+        },
+        "optimiser": {
+          "lr": 4.283650016605377e-05
+        },
+        "ip": false,
+        "e": 20,
+        "i": 15,
+        "internal": {
+          "p_max": 0.791,
+          "sigma_cells": 0.75
+        },
+        "internal_i": {
+          "p_max": 0.791,
+          "sigma_cells": 1.41825
+        }
+      }
+    ]
+  },
+  "ei_layers": 8,
+  "hid_e": 20,
+  "hid_i": 15,
+  "fan_in": 300,
+  "arm": {
+    "joint_speed": 0.02,
+    "continuous": true,
+    "episode_per_target": false,
+    "curriculum": {
+      "knee": 0.75,
+      "radius1": 0.01,
+      "slack1": 1.0,
+      "min_steps1": 0
+    },
+    "target_steps": 300,
+    "reward_mode": "reach",
+    "kinematics": "arm",
+    "view": "hand",
+    "target_time": {
+      "slack": 6.0,
+      "slack_hard": 4.0,
+      "min_steps": 40
+    },
+    "seed": 0,
+    "record_every": 0,
+    "record_dir": "outputs/arm_episodes_local2L",
+    "device": true,
+    "latency_per_layer": 1.0
+  },
+  "lr": 1.4784321994140889e-05,
+  "c_reg": 0.0,
+  "hidden_rule": {
+    "preset": "proposed",
+    "drift": 0.0,
+    "gradient": 1.315512185710892,
+    "center_drift": true,
+    "center_gradient": false,
+    "local": {
+      "route": "GRADIENT_INSTANT",
+      "dv": 0.0,
+      "vreg": 0.0,
+      "rate": 0.0,
+      "decorr": 0.0010823618071527479,
+      "contrast": 2.30002203544354,
+      "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -3.1441108518872927,
+    "hebb": 0.29782511920098526,
+    "hebb_gate": "none",
+    "trace_lambda": 0.9828096836761645
+  },
+  "trace_log": false,
+  "visualize": false,
+  "optimiser": "adabelief",
+  "intrinsic_plasticity": {
+    "eta": 2.690467015825515e-06,
+    "psi_target": 0.07849283616257863,
+    "decay": 0.999,
+    "max_bias": 1.0
+  },
+  "f_target": 23.812425108479264,
+  "optimiser_betas": [
+    0.9,
+    0.999
+  ],
+  "_meta": {
+    "local_config": false,
+    "note": "g0165's 2L layer design stacked to 8 identical layers (full rule, IP on, same connectivity, L1's forward link between all layers); pools frozen; 1 move of latency room per layer"
+  },
+  "freeze_input": true,
+  "seed": 0,
+  "max_timesteps": 10000000.0,
+  "min_episodes": 0,
+  "csv_prefix": "g0000_v3_nodrift",
+  "repetition": 0
+}

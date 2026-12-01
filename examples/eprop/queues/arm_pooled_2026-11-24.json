@@ -1,0 +1,76 @@
+[
+ {
+  "name": "hebb_iponly_pooled_ms-5",
+  "config": "configs/arm_hebb_2026-11-24/arm_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false,
+    "log_syn_sigma": -11.906
+   },
+   "headless": {
+    "pool_credit": true,
+    "motor_rule": {
+     "log_syn_sigma": -5.0,
+     "trace_lambda": 0.97,
+     "pool_noise_inject": true
+    }
+   },
+   "arm": {
+    "record_dir": "outputs/arm_episodes_hebb_iponly_pooled_ms-5"
+   }
+  }
+ },
+ {
+  "name": "local2L_pooled_hebb_iponly",
+  "config": "configs/arch_2026-11-24/arm_local2L_pooled_hebb.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "hidden_rule": {
+    "drift": 0.0,
+    "gradient": 0.0,
+    "local": null,
+    "center_drift": false,
+    "center_gradient": false
+   },
+   "intrinsic_plasticity": {
+    "eta": 1.729e-06,
+    "psi_target": 0.07838,
+    "decay": 0.999,
+    "max_bias": 1.0
+   },
+   "max_timesteps": 10000000.0,
+   "min_episodes": 0,
+   "visualize": false,
+   "monitor": true,
+   "arm": {
+    "record_dir": "outputs/arm_episodes_local2L_pooled_hebb_iponly"
+   }
+  }
+ },
+ {
+  "name": "local2L_pooled_hebb_eprop_cone_lr5e-5",
+  "config": "configs/arch_2026-11-24/arm_local2L_pooled_hebb_eprop_cone.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 10000000.0,
+   "min_episodes": 0,
+   "visualize": false,
+   "monitor": true,
+   "arm": {
+    "record_dir": "outputs/arm_episodes_local2L_pooled_hebb_eprop_cone_lr5e-5"
+   },
+   "lr": 5e-05
+  }
+ }
+]

@@ -1,1 +1,10 @@
-{"hidden_rule": {"local": {"contrast": 0.0, "contrast_route": null}}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+      "contrast": 0.0,
+      "contrast_route": null
+    }
+  }
+}

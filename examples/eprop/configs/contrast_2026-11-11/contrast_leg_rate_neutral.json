@@ -1,1 +1,8 @@
-{"hidden_rule": {"contrast_drift": 1.0, "contrast_drift_gate": "rate_neutral"}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "contrast_drift": 1.0,
+    "contrast_drift_gate": "rate_neutral"
+  }
+}

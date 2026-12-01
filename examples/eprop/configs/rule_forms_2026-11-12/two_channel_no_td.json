@@ -1,1 +1,9 @@
-{"hidden_rule": {"local": {"td": 0.0}}}
+{
+  "hidden_rule": {
+    "drift": 1.0,
+    "gradient": 1.0,
+    "local": {
+      "td": 0.0
+    }
+  }
+}

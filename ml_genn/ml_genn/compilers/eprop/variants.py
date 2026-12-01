@@ -131,6 +131,10 @@ class LocalObjectives:
                                      # with the cells that drive that inhibition). Neuron-local: its own spikes and
                                      # its own total inhibitory input (GRADIENT_* routes only)
     decorr_tau: float = 1000.0       # ... time constant (ms) of the running means zbar and Ibar_inh
+    spike_cost: float = 0.0          # weight of the spike cost -(z - zbar): every spike is equally expensive (no rate
+                                     # target, only the weight to tune); zbar (time constant decorr_tau) is just a
+                                     # baseline, so the expected push is -d E[z] / dw. Credited per step through the
+                                     # neuron's noise score with the other local terms (GRADIENT_* routes only)
     cancel: float = 0.0              # weight of the cancellation reward -|dV| / (|dI_exc| + cancel_eps * mean|dI_exc|):
                                      # the neuron's own membrane change relative to the change of its excitatory
                                      # drive. Small when inhibition / recurrence cancel input changes in time (a
@@ -287,11 +291,13 @@ class FactorNorm:
 
 @dataclass(frozen=True)
 class HiddenRuleConfig:
-    """Hidden-layer rule of the RL / TD(lambda) variant. Zero coefficients remove their terms."""
+    """Hidden-layer rule of the RL / TD(lambda) variant. Zero coefficients remove their terms; every learning term
+    defaults to 0 (drift, gradient, e-prop and its value term), so a rule has exactly the terms its config or
+    preset names (e.g. {"drift": 1.0, "gradient": 1.0} or {"preset": "proposed"} for the perturbation rule)."""
     noise: NoisePlacement = NoisePlacement.WEIGHT_SHARED
     estimator: Estimator = Estimator.TRACE
-    drift: float = 1.0               # c_P: TD error x lambda-trace of the drift part
-    gradient: float = 1.0            # c_G: TD error x lambda-trace of the gradient part
+    drift: float = 0.0               # c_P: TD error x lambda-trace of the drift part
+    gradient: float = 0.0            # c_G: TD error x lambda-trace of the gradient part
     center_drift: bool = False       # drift modulated by delta minus its running mean (critic bias removed)
     center_gradient: bool = False    # the gradient part G modulated by delta minus its running mean: the same
                                      # lambda-trace credit (TD error x trace of the noise score), with the critic's
@@ -370,7 +376,7 @@ class HiddenRuleConfig:
                                      # standard-uniform-in-log draw per neuron (from its index, so every synapse
                                      # group targeting the neuron agrees); neurons settle at different sparseness
     eprop: float = 0.0               # e-prop learning signal: lambda-trace of eFiltered * (PG - eprop_value * VE)
-    eprop_value: float = 0.1
+    eprop_value: float = 0.0
     eprop_broadcast: bool = False    # e-prop without feedback: the learning signal is the broadcast TD error for every
                                      # neuron, i.e. reward x lambda-trace of eFiltered (a three-factor rule, no noise)
     eprop_center_value: bool = False     # the critic part of e-prop's update uses delta minus its running mean: a
@@ -400,6 +406,15 @@ class HiddenRuleConfig:
                                      # dW = lr * c_B * delta * trace[e * sum_k w_kj (z_k - mean z_k)] (a positive TD
                                      # error makes it drive the targets that fired above their average more); no
                                      # noise needed; delta centred with center_drift
+    back_link_eta: float = 0.0       # backprop_source "links": the links into this rule's neurons adapt, g += eta (ZDev_pre
+                                     # ZDev_post - g): each link tracks the covariance of the motor neuron's and this
+                                     # neuron's activity deviations (its measured influence); 0: fixed links
+    backprop_source: str = "weights" # where the backward signal Back comes from: "weights" (the downstream hidden
+                                     # neurons send it back through their incoming weights, as above) or "links"
+                                     # (fixed links carry the motor neurons' activity deviation ZDev = spike trace -
+                                     # its running mean, network.reward_links channel "back", e.g. topology "direct":
+                                     # one hop from the motor pools to every neuron in their cone of influence;
+                                     # e-prop with direct feedback of the motor neurons' own variability, no head)
     local: Optional[LocalObjectives] = None
     fire_rate_gradient: bool = True  # e-prop-style firing-rate regulariser c_reg (F - F*) eFiltered
     vreg_gradient: float = 0.0       # e-prop-style voltage regulariser (gradient, not noise-credited): the derivative of
@@ -423,7 +438,7 @@ class HiddenRuleConfig:
                                      # weight derivative of the adaptation trace, which lowered firing rates by
                                      # ~10-15 Hz without a clear purpose (the regularisers keep epsA)
     kappa: bool = True               # multiply the score by 1 - Alpha^2
-    log_syn_sigma: float = 0.0       # initial LogSynSig; SynSig = exp(LogSynSig - 5) (weight noise)
+    log_syn_sigma: float = -5.0      # initial LogSynSig; SynSig = exp(LogSynSig) (weight noise; -5: SynSig ~ 6.7e-3)
     event_driven: int = 0            # > 0: the event-driven version of the perturbation rule with windows of this
                                      # many steps (event_rule.py): the same traces, updated at spike delivery and
                                      # at each window's end; the optimiser runs at those updates (k-step AdaBelief)
@@ -438,21 +453,47 @@ class HiddenRuleConfig:
     noise_site: str = "synapse"      # WEIGHT_SHARED: where the neuron's noise sample Noise1 enters the membrane.
                                      # "synapse": every transmitting synapse delivers SynSig * Noise1 (the injected
                                      # noise grows with the number of inputs firing in a step). "soma": the neuron adds
-                                     # sigma * Noise1 every step (uniform with activity; sigma = exp(log_syn_sigma - 5)
+                                     # sigma * Noise1 every step (uniform with activity; sigma = exp(log_syn_sigma)
                                      # * soma_noise_gain), and the synapses only keep the bookkeeping: a synapse adds
                                      # sigma * Noise1 to its noise trace when it transmits (the steps at which its
                                      # weight enters the membrane, where Stein's identity needs the noise), so the
                                      # scores keep their per-synapse form. Same sample and step as the synapse path
-    soma_noise_gain: float = 1.0     # "soma": the somatic amplitude in units of exp(log_syn_sigma - 5) (e.g. the mean
+    soma_noise_gain: float = 1.0     # "soma": the somatic amplitude in units of exp(log_syn_sigma) (e.g. the mean
                                      # number of inputs firing per step, to match the synapse path's total noise)
     soma_noise_scaling: str = "constant"   # "soma": "constant" (sigma * Noise1); "input": the amplitude follows a slow,
                                      # noise-free estimate of the neuron's input activity (like the ALIF threshold):
                                      # NoiseAct = d NoiseAct + (1 - d) (|Isyn| + |ISynInh|), amplitude sigma_unit *
-                                     # soma_noise_gain * NoiseAct (sigma_unit = exp(log_syn_sigma - 5); NoiseAct starts
+                                     # soma_noise_gain * NoiseAct (sigma_unit = exp(log_syn_sigma); NoiseAct starts
                                      # at 1 / soma_noise_gain, one synapse's worth), so busy neurons explore more, as with
                                      # synapse noise. The bookkeeping then adds SynSig^2 * Noise1 / amplitude (each
                                      # step's noise over its own variance: Stein's identity stays exact)
     soma_noise_tau: float = 1000.0   # "input": time constant (ms) of NoiseAct
+    noise_adapt_tau: Optional[float] = None   # WEIGHT noise: also a slow noise trace (decay noise_adapt_tau ms, e.g.
+                                     # tau_adapt) for the effects of noise that act through the adaptation (a noise-
+                                     # driven spike raises A and lowers later firing), which the membrane-filtered
+                                     # normXi misses: the residual normXiR = kappa (NoiseTraceL - NoiseTrace) / SynSig^2
+                                     # (the noise older than the membrane window) gets its own lambda-trace(s) (drift, G and contrast), credited
+                                     # with noise_adapt_lr_scale. normXi + normXiR is the slow trace, ~unbiased for the
+                                     # drift's de/dW on ALIF (FD toy 2026-12-01: normXi alone 0.36-0.55x, rate-dependent)
+    noise_adapt_lr_scale: float = 1.0   # the residual's credit relative to the short part's (1: unbiased sum; < 1:
+                                     # slower, less noisy adaptation credit; the residual needs ~2-7x the samples of the
+                                     # short part for the drift, ~70x for dz/dW)
+    latch_trace: str = "pathwise"    # synapses onto ml_genn.neurons.LatchLIF: "pathwise" (e-prop's exact latch form
+                                     # psi (ZFilter + Kappa epsP); the noise scores use ZFilter * normXi) or "switch":
+                                     # the switch noise trace, which keeps the noise that could have caused a write or
+                                     # a forget. N = sum of x n / sigma^2 over the synapse's transmissions, split by a
+                                     # predictable gate (the latch's band, from the state before the noise): samples
+                                     # in the band go to LatchL (decay latch_hold_tau), the rest to LatchE (decay
+                                     # latch_fast_tau). For the drift and G it is the latch's credit trace: it replaces
+                                     # normXi (scores keep the presynaptic factor, ZFilter * N). For e-prop it is the
+                                     # Stein estimate of dz/dW, eligibility z N. Checked against finite differences
+                                     # (2026-12-01 toys: unbiased up to the hold-tau decay, bounded variance). Needs
+                                     # weight noise (see __post_init__). "stein" is the old name of "switch".
+    latch_band: float = 0.02         # "switch": a step is in the latch's band when 4 s (1 - s) > latch_band, s the
+                                     # latch sigmoid at Alpha Vd + Kappa P (low enough to catch near-misses)
+    latch_fast_tau: float = 200.0    # "switch": decay (ms) of LatchE, the noise outside the band
+    latch_hold_tau: float = 1920.0   # "switch": decay (ms) of LatchL, the noise inside the band (~10x the longest
+                                     # hold that matters gives ~10% bias; 1920 = 64 moves of 30 steps)
     drift_centre: str = "psibar"     # centre of the drift gate psi - c: "psibar" (its running mean, which carries the
                                      # neuron's recent noise, so it also centres the drift in expectation) or "shadow":
                                      # psi of the neuron's noise-free shadow (same inputs and dynamics, no injected
@@ -482,6 +523,23 @@ class HiddenRuleConfig:
                                      # Delta w = c * L * ZFilter: a dense, denoised, state-dependent version of the
                                      # gradient part, biased where the prediction is wrong. 0: off
     credit_eta: float = 1e-3         # learning rate of the credit connections
+    explore_noise: float = 0.0       # s.d. of extra membrane noise per step, NOT credited (its own draw, never in
+                                     # Noise1 or the noise trace): exploration the rule does not see (e.g. motor
+                                     # pools that need to move the action more than the credited noise does). 0: off
+    random_walk: float = 0.0         # control: a reward-free random walk of the weights with the structure of the
+                                     # noise-credited terms, Delta w ~ random_walk * ZFilter * normXi (zero mean, no
+                                     # task, no local reward); what those terms reduce to when the noise is too small
+                                     # to carry a signal (AdaBelief makes its steps ~ lr whatever the weight). Needs
+                                     # weight noise. 0: off
+    credit_td: bool = False          # True: the learned signal S (ISynCredit, e.g. from learning-signal neurons,
+                                     # network.reward_pool channel "signal") is a policy-gradient-like factor and
+                                     # the TD error multiplies it, e-prop style: RLCreditTrace = Lambda RLCreditTrace
+                                     # + S x eligibility, Delta w = credit (TdE - TdMean) RLCreditTrace (centred with
+                                     # center_drift) - as the surrogate's TdE x PG with S in place of PG
+    credit_trace: str = "zfilter"    # the eligibility the learned signal multiplies: "zfilter" (Delta w = c L
+                                     # ZFilter) or "eprop" (Delta w = c L eFiltered, e-prop's eligibility with the
+                                     # adaptation term, psi (ZFilter - Beta epsA), kappa-filtered: the e-prop motor
+                                     # rule with the learned L in place of the surrogate's TdE * PG)
     link_eta: float = 0.0            # reward / learning-signal links INTO this rule's neurons (network.reward_links,
                                      # network.reward_pool) learn when > 0: u += link_eta * (ZF_sender * C_receiver -
                                      # link_decay * u), C = delta * H the receiver's perturbation credit (first-order
@@ -583,6 +641,32 @@ class HiddenRuleConfig:
                                           or not self.inject_noise or self.estimator is Estimator.EXACT):
             raise ValueError("noise_site 'soma' needs WEIGHT_SHARED noise, the trace estimator, no noise_proxy and "
                              "inject_noise")
+        if self.noise_adapt_tau is not None:
+            if self.noise not in (NoisePlacement.WEIGHT_SHARED, NoisePlacement.WEIGHT_INDEPENDENT):
+                raise ValueError("noise_adapt_tau needs WEIGHT noise (it is a second synaptic noise trace)")
+            if self.noise_adapt_tau <= 0:
+                raise ValueError("noise_adapt_tau must be > 0 (ms)")
+            if (self.estimator is Estimator.EXACT or self.noise_proxy or self.pool_noise or self.event_driven
+                    or self.split_optimiser or self.center_eligibility is not None):
+                raise NotImplementedError("noise_adapt_tau is implemented for the trace estimator only (no exact "
+                                          "estimator, noise_proxy, pool_noise, event_driven, split_optimiser or "
+                                          "center_eligibility)")
+        if self.latch_trace == "stein":     # old name (configs before 2026-12-01 evening)
+            object.__setattr__(self, "latch_trace", "switch")   # (frozen dataclass)
+        if self.latch_trace not in ("pathwise", "switch"):
+            raise ValueError(f"latch_trace must be 'pathwise' or 'switch', not {self.latch_trace!r}")
+        if self.latch_trace == "switch":
+            if self.noise is NoisePlacement.NONE:
+                raise ValueError("latch_trace 'switch' is a noise trace, but this rule has "
+                                 "no noise (noise=NONE): give it WEIGHT_SHARED (synapse or soma site) or WEIGHT_INDEPENDENT noise")
+            if self.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
+                raise ValueError("latch_trace 'switch' needs WEIGHT_SHARED or WEIGHT_INDEPENDENT noise")
+            # WEIGHT_SHARED at the synapse site (the post sample delivered by each of the k transmitting inputs):
+            # every score is the soma-noise target x ~E[k | the synapse transmits] (FD toy 2026-12-01: 1.65-2.0)
+            if self.event_driven:
+                raise NotImplementedError("latch_trace 'switch' is not implemented for the event-driven rule")
+            if self.latch_band <= 0 or self.latch_fast_tau <= 0 or self.latch_hold_tau <= 0:
+                raise ValueError("latch_band, latch_fast_tau and latch_hold_tau must be > 0")
         if self.soma_noise_gain <= 0:
             raise ValueError("soma_noise_gain must be > 0")
         if self.soma_noise_scaling not in ("constant", "input"):
@@ -640,12 +724,21 @@ class HiddenRuleConfig:
                              "trace estimator, no noise_proxy and inject_noise")
         if not self.inject_noise and not self.noise_proxy:
             raise ValueError("inject_noise=False needs noise_proxy (the score would read noise that is never injected)")
-        if self.backprop != 0 and (self.noise is NoisePlacement.NONE or self.estimator is Estimator.EXACT):
+        if (self.backprop != 0 and self.backprop_signal == "noise" and self.backprop_source == "weights"
+                and (self.noise is NoisePlacement.NONE or self.estimator is Estimator.EXACT)):
             raise ValueError("backprop propagates the trace estimator's gradient score: it needs noise and "
                              "estimator=TRACE")
+        if self.back_link_eta < 0:
+            raise ValueError("back_link_eta must be >= 0")
+        if self.backprop_source not in ("weights", "links"):
+            raise ValueError(f"backprop_source must be 'weights' or 'links', not {self.backprop_source!r}")
         if self.backprop_signal not in ("noise", "activity"):
             raise ValueError(f"backprop_signal must be 'noise' or 'activity', not {self.backprop_signal!r}")
         has_contrast = self.local is not None and self.local.contrast != 0
+        if self.explore_noise < 0:
+            raise ValueError("explore_noise must be >= 0")
+        if self.credit_trace not in ("zfilter", "eprop"):
+            raise ValueError(f"credit_trace must be 'zfilter' or 'eprop', not {self.credit_trace!r}")
         if self.hebb_gate not in ("none", "psi"):
             raise ValueError(f"hebb_gate must be 'none' or 'psi', not {self.hebb_gate!r}")
         if self.contrast_drift_gate not in ("covariance", "rate_neutral"):
@@ -656,8 +749,10 @@ class HiddenRuleConfig:
             raise ValueError("contrast_drift needs noise and estimator=TRACE")
         if (self.center_drift and self.drift == 0 and self.hebb == 0 and not has_contrast and self.contrast_drift == 0
                 and not (self.local is not None and self.local.sensitivity != 0)
-                and not (self.backprop != 0 and self.backprop_signal == "activity")):
-            raise ValueError("center_drift needs drift != 0 (or hebb / contrast != 0)")
+                and not (self.backprop != 0 and (self.backprop_signal == "activity"
+                                                 or self.backprop_source == "links"))
+                and not (self.credit != 0 and self.credit_td)):
+            raise ValueError("center_drift needs drift != 0 (or hebb / contrast / credit_td != 0)")
         if self.local is not None and self.local.critic_level not in ("synapse", "neuron"):
             raise ValueError("critic_level must be 'synapse' or 'neuron'")
         if self.local is not None and self.local.critic_eta != 0 and self.local.td_route is None:
@@ -709,8 +804,8 @@ PRESETS = {
     "node_proposed": HiddenRuleConfig(noise=NoisePlacement.NODE, drift=1.0, gradient=1.0),
     "ind_noise_proposed": HiddenRuleConfig(noise=NoisePlacement.WEIGHT_INDEPENDENT, drift=1.0, gradient=1.0),
     # e-prop (feedback learning signal, no noise) and its combination with the perturbation gradient
-    "eprop": HiddenRuleConfig(noise=NoisePlacement.NONE, drift=0.0, gradient=0.0, eprop=1.0),
-    "eprop_plus_gradient": HiddenRuleConfig(drift=0.0, gradient=1.0, eprop=1.0),
+    "eprop": HiddenRuleConfig(noise=NoisePlacement.NONE, drift=0.0, gradient=0.0, eprop=1.0, eprop_value=0.1),
+    "eprop_plus_gradient": HiddenRuleConfig(drift=0.0, gradient=1.0, eprop=1.0, eprop_value=0.1),
     # backward propagation of the perturbation gradient through the forward weights (hidden -> hidden)
     "proposed_backprop": HiddenRuleConfig(drift=1.0, gradient=1.0, backprop=1.0),
     # symmetric e-prop where the readout gradient reaches (populations connected to the heads), the proposed rule
@@ -723,10 +818,10 @@ PRESETS = {
                                                    eprop_scope=EpropScope.SIGNAL_RECIPIENTS),
     "proposed_homeostat_backprop": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, center_drift=True,
                                                     backprop=1.0),
-    "eprop_plus_drift": HiddenRuleConfig(drift=1.0, gradient=0.0, eprop=1.0),
-    "eprop_plus_proposed": HiddenRuleConfig(drift=1.0, gradient=1.0, eprop=1.0),
-    "eprop_plus_proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, eprop=10.0),
-    "eprop_plus_homeostat": HiddenRuleConfig(drift=0.0, gradient=0.0, homeostat=1.0, eprop=1.0),
+    "eprop_plus_drift": HiddenRuleConfig(drift=1.0, gradient=0.0, eprop=1.0, eprop_value=0.1),
+    "eprop_plus_proposed": HiddenRuleConfig(drift=1.0, gradient=1.0, eprop=1.0, eprop_value=0.1),
+    "eprop_plus_proposed_homeostat": HiddenRuleConfig(drift=1.0, gradient=1.0, homeostat=1.0, eprop=10.0, eprop_value=0.1),
+    "eprop_plus_homeostat": HiddenRuleConfig(drift=0.0, gradient=0.0, homeostat=1.0, eprop=1.0, eprop_value=0.1),
     # hidden layer learns only the firing-rate regulariser (the "baseline"; set f_target in the compiler)
     "baseline": HiddenRuleConfig(noise=NoisePlacement.NONE, drift=0.0, gradient=0.0),
     # reservoir: no hidden learning at all (the weights stay at their initial values); only the readout learns

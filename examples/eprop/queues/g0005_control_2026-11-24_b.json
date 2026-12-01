@@ -1,0 +1,19 @@
+[
+ {
+  "name": "g0005_no_hidden_learning_v2",
+  "config": "configs/evolve_2026-11-24/g0005_no_hidden_learning_v2.json",
+  "seeds": [
+   0
+  ],
+  "overrides": {
+   "max_timesteps": 10000000.0,
+   "min_episodes": 0,
+   "visualize": false,
+   "monitor": true,
+   "arm": {
+    "seed": 0,
+    "record_dir": "outputs/arm_episodes_g0005_nohidden_v2"
+   }
+  }
+ }
+]

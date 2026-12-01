@@ -1,0 +1,47 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": "single_threaded_cpu",
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 1.0,
+  "gradient": 1.0,
+  "hebb": 1.0,
+  "hebb_gate": "psi",
+  "center_drift": true
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "seed": 0,
+ "max_timesteps": 1000000,
+ "min_episodes": 0,
+ "csv_prefix": "hebbpsi_g_drift_sur_s0",
+ "repetition": 0,
+ "trace_log": false,
+ "episodic_traces": true,
+ "selection": {
+  "n_candidates": 8
+ },
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "surrogate_tau": 0.05,
+  "motor_rule": {
+   "eprop": 1.0,
+   "drift": 0.0,
+   "gradient": 0.0,
+   "local": null
+  }
+ },
+ "probe": null,
+ "_meta": {
+  "local_config": false,
+  "note": "CPU selection (port of strictly-online-rsnn/analysis/selection, hid_e 6, 1M steps); hebbpsi_g_drift_sur_s0: motor synapses learn with the surrogate (tau 0.05, motor_rule eprop only, as route_pool_2026-11-16/rule_surrogate_motor), hidden = our rule"
+ }
+}
