@@ -58,3 +58,26 @@ def test_contrast_gets_the_residual_trace():
     assert "reward * RLContrRtrace" in code
     _, code0 = _code(_rule({"preset": "proposed", "contrast_drift": 1.0}))
     assert "RLContrRtrace" not in code0
+
+
+def test_default_terms_drift_and_contrast_not_g():
+    from ml_genn.compilers.eprop.variants import hidden_rule_from_dict
+    cfg = hidden_rule_from_dict({"preset": "proposed", "noise_adapt_tau": 300.0})
+    assert cfg.noise_adapt_terms == ("drift", "contrast")
+    _, code = _code(cfg)
+    line = [l for l in code.splitlines() if l.startswith("RLNoiseRtrace =")][0]
+    assert "(Psi - PsiBar)" in line and "2.0 * PsiBar" not in line     # the drift's gate only, no G centre
+    _, code_g = _code(_rule({"preset": "proposed", "noise_adapt_tau": 300.0,
+                             "noise_adapt_terms": ["drift", "gradient", "contrast"]}))
+    line_g = [l for l in code_g.splitlines() if l.startswith("RLNoiseRtrace =")][0]
+    assert "2.0 * PsiBar" in line_g                                     # drift + G: the combined gate
+
+
+def test_g_only_rule_has_no_residual_by_default():
+    _, code = _code(_rule({"preset": "proposed", "drift": 0.0, "noise_adapt_tau": 300.0}))
+    assert "NoiseTraceL" not in code and "normXiR" not in code
+
+
+def test_bad_term_name():
+    with pytest.raises(ValueError, match="noise_adapt_terms"):
+        _rule({"preset": "proposed", "noise_adapt_tau": 300.0, "noise_adapt_terms": ["drift", "hebb"]})

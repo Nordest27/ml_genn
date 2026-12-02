@@ -442,8 +442,10 @@ def report(name, root, top, genes=6):
     order = order[:top]
     m = lambda rs, k: float(np.nanmean([r.get(k, np.nan) for r in rs])) if rs else float("nan")
     pair = bool(s.get("pair"))
-    print(f"\n  {'id':6s} {'origin':13s} {'screen':>7s} {'full mean':>10s} {'sd':>6s} {'n':>2s} {'level':>6s} "
-          f"{'reaches':>7s} {'Hz':>5s}" + (f" {'ours':>6s} {'ctrl':>6s} {'lvl_c':>6s}" if pair else ""))
+    curric = s.get("score") == "delay_curriculum"    # columns: delay reached and final accuracy instead of the arm's
+    c1, c2 = (("delay", "acc"), ("delay", "acc_last")) if curric else (("level", "reaches"), ("level", "reaches"))
+    print(f"\n  {'id':6s} {'origin':13s} {'screen':>7s} {'full mean':>10s} {'sd':>6s} {'n':>2s} {c1[0]:>6s} "
+          f"{c1[1]:>7s} {'Hz':>5s}" + (f" {'ours':>6s} {'ctrl':>6s} {'lvl_c':>6s}" if pair else ""))
     for cid in order:
         c = pop.cands[cid]
         f, sc = pop.runs(cid, "full"), pop.runs(cid, "screen")
@@ -451,8 +453,8 @@ def report(name, root, top, genes=6):
         sd = f"{float(np.std([r['score'] for r in f])):6.3f}" if len(f) > 1 else f"{'-':>6s}"
         fm = f"{pop.fitness(cid):+10.3f}" if f else f"{'-':>10s}"
         scr = f"{pop.fitness(cid, 'screen'):+7.3f}" if sc else f"{'-':>7s}"
-        print(f"  {cid:6s} {c['origin']:13s} {scr} {fm} {sd} {len(f):2d} {m(rs, 'level'):6.3f} "
-              f"{m(rs, 'reaches'):7.2f} {1000 * m(rs, 'freq'):5.1f}"
+        print(f"  {cid:6s} {c['origin']:13s} {scr} {fm} {sd} {len(f):2d} {m(rs, c2[0]):6.3f} "
+              f"{m(rs, c2[1]):7.2f} {1000 * m(rs, 'freq'):5.1f}"
               + (f" {m(rs, 'main'):+6.2f} {m(rs, 'ctrl'):+6.2f} {m(rs, 'level_ctrl'):6.3f}" if pair else ""))
     if order and genes:
         cols = order[:genes]

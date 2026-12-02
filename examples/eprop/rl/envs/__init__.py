@@ -70,10 +70,15 @@ def make_env(hp, wait_inc, input_shape, snake_kwargs, switch_log_path=None, on_b
         env = (MNISTSelectionEnv if source == "mnist" else SelectionEnv)(wait_inc, input_shape, **sel)
     if hp.get("sequence"):
         env = SequenceEnv(wait_inc, input_shape, **hp["sequence"])
+    # the run's seed also seeds these tasks unless their own settings give one (they drew from an unseeded
+    # generator before 2026-12-02, so runs with identical configs saw different trial sequences)
+    task_seed = {} if hp.get("seed") is None else {"seed": hp["seed"] + 7}
     if hp.get("delayed_cue"):
-        env = DelayedCueEnv(wait_inc, input_shape, **hp["delayed_cue"])
+        env = DelayedCueEnv(wait_inc, input_shape, **{**task_seed, **hp["delayed_cue"]})
     if hp.get("pattern_memory"):
-        env = PatternMemoryEnv(wait_inc, input_shape, **hp["pattern_memory"])
+        import inspect
+        pm_seed = task_seed if "seed" in inspect.signature(PatternMemoryEnv.__init__).parameters else {}
+        env = PatternMemoryEnv(wait_inc, input_shape, **{**pm_seed, **hp["pattern_memory"]})
     if hp["reach"]:
         env = ReachEnv(wait_inc, input_shape, **hp["reach"])
     if hp["arm"]:

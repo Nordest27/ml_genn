@@ -126,3 +126,121 @@ def test_stein_eligibility_matches_finite_differences():
 
 def test_old_name_stein_maps_to_switch():
     assert _rule({"preset": "proposed", "latch_trace": "stein"}).latch_trace == "switch"
+
+
+# ---- latch_trace "wipe": buffer + undecayed long trace, overwritten at switches ------------------------------------
+
+def test_wipe_codegen():
+    cfg = _rule({"preset": "proposed", "latch_trace": "wipe"})
+    kw, code = _build(cfg, LATCH)
+    syn = kw["model"]["synapse_dynamics_code"]
+    names = [v[0] for v in kw["model"]["vars"]]
+    assert {"LatchF", "LatchL", "LatchSt0", "LatchBandPrev"} <= set(names) and "LatchE" not in names
+    assert "LatchDL" not in kw["param_vals"]                                   # the long trace does not decay
+    assert "LatchL = LatchF;" in syn and "LatchL += LatchF;" in syn
+    assert syn.index("const scalar normXi =") < syn.index("const scalar latchN = normXi +")
+    assert "ZFilter * latchN" in code
+
+
+def _sim_wipe(g, N, seed, K, b=0.004, sb=0.02, forget=0.08, eps=0.02, tf=200.0):
+    """Multi-event toy (latch_sym_nt.py): pre; K x [write, hold, forget, rest x 6]; final write; hold x 3 (evaluated).
+    The synapse update in the generated code's order: band flags from the previous update, start / end of a band
+    period, buffer, credit normXi + LatchL (both unscaled here)."""
+    a, rho = np.exp(-1/20), np.exp(-1/30); th, S, k, vt, M = 0.45, 0.05, 0.8, 1.0, 30
+    kinds = ["pre"] + (["write", "hold", "forget"] + ["rest"] * 6) * K + ["write", "hold", "hold", "hold"]
+    r = np.random.default_rng(seed)
+    V = np.zeros(N); Vd = np.zeros(N); P = np.zeros(N); NT = np.zeros(N)
+    F = np.zeros(N); L = np.zeros(N); band = np.zeros(N, bool); bandp = np.zeros(N, bool); st0 = np.zeros(N, bool)
+    dF = np.exp(-1 / tf); zl = np.zeros(N); el = np.zeros(N)
+    for t in range(len(kinds) * M):
+        m = t // M; kind = kinds[m]
+        x = r.random(N) < (0.5 if kind == "write" else 0.1); n = sb * r.normal(size=N); s = x * n / sb**2
+        lon = P > 0.5
+        st0 = np.where(band & ~bandp, lon, st0)
+        end = ~band & bandp; sw = end & (lon != st0)
+        L = np.where(sw, F, np.where(end, L + F, L)); F = np.where(end, 0.0, F)
+        F = np.where(band, 1.0, dF) * F + s
+        bandp = band.copy()
+        NT = a * NT + s
+        inh = forget if (kind == "forget" and t % M < 10) else 0.0
+        sg = 1/(1+np.exp(-(Vd + k*P - th)/S)); Pt = P; P = rho*P + (1-rho)*sg
+        I = x*g + b + n - inh; V = a*V + I; Vd = a*Vd + I
+        z = V >= vt - k*Pt; V = V - z*vt
+        lsg = 1/(1+np.exp(-(a*Vd + k*P - th)/S)); band = 4*lsg*(1-lsg) > eps
+        if m == len(kinds) - 1 or kinds[m] == "hold" and m >= len(kinds) - 3:
+            zl += z; el += z * (NT + L)
+    return zl.mean(), el.mean()
+
+
+def test_wipe_matches_finite_differences_after_earlier_events():
+    g, d, K = 0.03, 0.003, 2
+    fd, est = [], []
+    for ch in range(3):
+        zp, _ = _sim_wipe(g + d, 20000, 300 + ch, K); zm, _ = _sim_wipe(g - d, 20000, 300 + ch, K)
+        fd.append((zp - zm) / (2 * d)); est.append(_sim_wipe(g, 20000, 400 + ch, K)[1])
+    ratio = np.mean(est) / np.mean(fd)
+    assert np.mean(fd) > 1.0
+    assert 0.7 < ratio < 1.15, ratio      # toy (2026-12-01): 0.85-0.88 with normXi + long, flat in K
+
+
+def test_contrast_uses_the_switch_credit_on_latch_synapses():
+    for trace in ("switch", "wipe"):
+        cfg = _rule({"preset": "proposed", "latch_trace": trace, "contrast_drift": 1.0, "contrast_drift_centre": 1.0})
+        _, code = _build(cfg, LATCH)
+        line = [l for l in code.splitlines() if "RLContrTrace = Lambda" in l][0]
+        assert line.rstrip().endswith("* latchN;"), line
+
+
+def test_surprise_gated_contrast_reward():
+    cfg = _rule({"preset": "proposed", "latch_trace": "wipe", "drift": 0.0, "gradient": 0.0,
+                 "local": {"route": "GRADIENT_INSTANT", "contrast": 1.0, "contrast_mod": "surprise"}})
+    kw, code = _build(cfg, LATCH)
+    assert "ContrR = (fabs(TdE_post + PRew_post) - AbsTd) * ContrD;" in code
+    assert "AbsTd = " in code
+    assert "latchN" in code              # credited through G's score = the switch credit on latch synapses
+    with pytest.raises(ValueError, match="contrast_mod"):
+        _rule({"preset": "proposed", "local": {"contrast": 1.0, "contrast_mod": "abs"}})
+
+
+def test_surprise_broadcast_eprop_on_wipe_eligibility():
+    cfg = _rule({"preset": "proposed", "latch_trace": "wipe", "drift": 1.0, "gradient": 0.0,
+                 "eprop": 1.0, "eprop_broadcast": True, "eprop_mod": "surprise"})
+    kw, code = _build(cfg, LATCH)
+    assert "const scalar e = LatchZ * latchN;" in code            # the Stein (wipe) eligibility
+    assert "RLTrace = Lambda * RLTrace + eFiltered;" in code       # broadcast: no feedback
+    assert "- 1.0 * (fabs(reward) - AbsTd) * RLTrace" in code
+    assert "AbsTd = " in code
+    with pytest.raises(ValueError, match="eprop_broadcast"):
+        _rule({"preset": "proposed", "eprop": 1.0, "eprop_mod": "surprise"})
+
+
+def test_surprise_broadcast_eprop_on_alif_is_deterministic():
+    cfg = _rule({"preset": "proposed", "drift": 1.0, "gradient": 0.0,
+                 "eprop": 0.2, "eprop_broadcast": True, "eprop_mod": "surprise"})
+    _, code = _build(cfg, None)                                       # an ALIF target: no latch
+    assert "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;" in code   # e-prop's deterministic eligibility
+    assert "latchN" not in code
+    assert "- 0.2 * (fabs(reward) - AbsTd) * RLTrace" in code
+
+
+def test_deterministic_spike_cost():
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    cfg = _rule({"preset": "proposed", "drift": 1.0, "gradient": 0.0, "spike_cost_det": 0.1})
+    _, code = _build(cfg, None)                                       # ALIF: deterministic eligibility
+    assert "DeltaG += 0.1 * (SCZ - SCZMean) * e;" in code
+    assert "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;" in code
+    assert "SCZ = 1.0;" in code and "SCZMean = " in code
+    _, code_l = _build(_rule({"preset": "proposed", "latch_trace": "wipe", "spike_cost_det": 0.1}), LATCH)
+    assert "const scalar e = LatchZ * latchN;" in code_l and "(SCZ - SCZMean) * e" in code_l
+    _, code0 = _build(_rule({"preset": "proposed"}), None)
+    assert "SCZ" not in code0
+
+
+def test_spike_cost_det_does_not_leak_latch_code_into_alif_synapses():
+    _, code = _build(_rule({"preset": "proposed", "spike_cost_det": 0.1}), None)
+    assert "LatchZ" not in code
+
+
+def test_absolute_spike_cost_without_mean():
+    _, code = _build(_rule({"preset": "proposed", "spike_cost_det": 0.1, "spike_cost_det_tau": None}), None)
+    assert "DeltaG += 0.1 * SCZ * e;" in code and "SCZMean" not in code

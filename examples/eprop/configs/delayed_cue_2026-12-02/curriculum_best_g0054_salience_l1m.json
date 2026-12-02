@@ -1,0 +1,128 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": null,
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 1.0,
+  "gradient": 1.0,
+  "center_drift": false,
+  
+  "eprop": 0.1,
+  "eprop_broadcast": true,
+  "eprop_mod": "surprise",
+  
+  "log_syn_sigma": -4,
+  "noise_adapt_tau": 300,
+  "local": {
+      "route": "GRADIENT_INSTANT",
+      "dv": 0.0,
+      "vreg": 1.0,
+      "rate": 0.0,
+      "decorr": 0.0,
+      "spike_cost": 1.0,
+      "contrast": 1.0,
+      "contrast_route": "GRADIENT_TRACE"
+  }
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "min_episodes": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": null,
+ "delayed_cue": {
+  "delay": 1,
+  "segment_trials": 50,
+  "go_level": 0.0,
+  "noise": 0.1,
+  "grow_delay": {
+   "threshold": 0.75,
+   "max": 16,
+   "window": 200
+  }
+ },    
+ "dale": {"every_episodes": 1, "local": true, "connections": "inhibitory"}, 
+ "ei_layers": 2,
+ "network": {
+  "layers": [
+   {
+    "e": 6,
+    "internal": {
+     "mean_scale": 1.0,
+     "sigma_cells": 0.7
+    },
+    "internal_i": {
+     "mean_scale": 1.0,
+     "sigma_cells": 3.0
+    },
+    "latch": {
+     "kappa": 1.3,
+     "kappa_sd": 0.3
+    },
+    "rule": {
+     "preset": "proposed",
+     "drift": 1.0,
+     "gradient": 0.0,
+     "log_syn_sigma": -4,
+     "latch_trace": "wipe",
+     "latch_band": 0.02153782985465787,
+     "center_drift": false,
+     "eprop": 0.5,
+     "eprop_broadcast": true,
+     "eprop_mod": "surprise",
+     "noise_adapt_tau": null,
+     "local": {
+        "route": "GRADIENT_INSTANT",
+        "dv": 0.0,
+        "vreg": 0.0,
+        "rate": 0.0,
+        "decorr": 0.0,
+        "spike_cost": 0.0,
+        "contrast": 0.0,
+        "contrast_route": "GRADIENT_TRACE"
+    }
+    },
+    "optimiser": {
+     "lr": 5e-06
+    }
+   },
+   {
+    "from_input": true,
+    "optimiser": {
+     "lr": 1e-05
+    }
+   }
+  ],
+  "fields": null
+ },
+ "probe": {"moves": 3500, "counts": true, "every": 20000},
+ "dump_weights": true,
+ "logit_centre": {
+  "tau": 120.87795739729866
+ },
+ "input_bound": {
+  "layers": "all",
+  "every": 50,
+  "l2": 5.054096379044275,
+  "sum": true
+ },
+ "td_lambda_env": 0.12413374556576064,
+ "lr": 1e-05,
+ "gamma_env": 0.7318228118423725,
+ "max_timesteps": 6000000,
+ "seed": 0,
+ "csv_prefix": "curriculum_best_g0054_salience_l1m",
+ "repetition": 0,
+ "_meta": {
+  "local_config": false,
+  "note": "delayed cue curriculum (delay 4 -> 16); the search's best (g0054) + in M the surprise-modulated e-prop without feedback (|delta| - mean |delta| x lambda-trace of z x wipe trace: salience storage) + L1 feeding back into M (to_prev, fixed p 0.1); M still feeds L1 as before"
+ }
+}

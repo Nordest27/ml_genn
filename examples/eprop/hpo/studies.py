@@ -1075,3 +1075,111 @@ EVOLVE["selection_cpu"] = {
     "patience": 150, "tol": 0.02, "rng_seed": 0,
     "gates": {"max_hz": 400, "hz_after": 0.2, "timeout_s": 5400},
 }
+
+
+# ------------------------------------------------------------------------------------------------
+# memory_curriculum (2026-12-01): delayed cue with a memory module (M = LatchLIF layer 0, the stream = layer 1, the
+# softmax head reads the stream), curriculum grow_delay 4 -> 16 (200-trial window >= 0.75). Score
+# "delay_curriculum": delay reached + 4 x (accuracy over the last 1000 trials - 0.75). Rule: ours (drift + G) in
+# both layers, M always with the switch trace in its "wipe" form (undecayed long trace overwritten at switches,
+# credit normXi + long; until 19:15 2026-12-01 the search used the decaying band-gated form - kept in
+# hpo/evolve/memory_curriculum_switchdecay). Genes: both layers' rules, per-layer lr (the head keeps the main
+# lr), lambda / gamma, the action-bias homeostat, the switch trace's band / hold, kappa and its spread, the bound.
+# "~" genes go through _derive_memory (path genes cannot index the layer list).
+_MEM = _json.loads((_Path(__file__).resolve().parent.parent / "configs" / "memory_evolve_2026-12-01" /
+                    "base.json").read_text())
+
+
+def _derive_memory(cfg, g):
+    m, st = cfg["network"]["layers"][0], cfg["network"]["layers"][1]
+    m["rule"] = {"preset": "proposed", "drift": g["~m_drift"], "gradient": g["~m_gradient"],
+                 "log_syn_sigma": g["~m_sigma"], "latch_trace": "wipe",
+                 "latch_band": g["~m_band"],
+                 "center_drift": cfg["hidden_rule"].get("center_drift", False)}
+    m["latch"] = {"kappa": g["~kappa"], "kappa_sd": g["~kappa_sd"]}
+    m["optimiser"] = {"lr": g["~m_lr"]}
+    st["optimiser"] = {"lr": g["~stream_lr"]}
+    return cfg
+
+
+EVOLVE["memory_curriculum"] = {
+    "base": _MEM, "derive": _derive_memory,
+    "space": {
+        "lr": ("log", 2e-6, 5e-5),                          # main optimiser: the softmax head (and defaults)
+        "td_lambda_env": ("lin", 0.1, 0.4),                 # short: lambda cannot carry the write's credit
+        "gamma_env": ("lin", 0.3, 0.9),
+        "logit_centre.tau": ("log", 20.0, 2000.0),
+        "input_bound.l2": ("lin", 1.5, 6.0),
+        "hidden_rule.drift": ("log", 0.05, 3.0),            # the stream layer's rule
+        "hidden_rule.gradient": ("log", 1e-3, 3.0),
+        "hidden_rule.center_drift": ("choice", [False, True]),
+        "hidden_rule.log_syn_sigma": ("lin", -6.5, -3.5),
+        "hidden_rule.noise_adapt_tau": ("choice", [None, 300.0]),
+        "~stream_lr": ("log", 1e-6, 5e-5),
+        "~m_lr": ("log", 1e-6, 5e-5),
+        "~m_drift": ("log", 0.05, 3.0),
+        "~m_gradient": ("log", 1e-3, 3.0),
+        "~m_sigma": ("lin", -6.5, -3.5),
+        "~m_band": ("log", 0.005, 0.1),
+        "~kappa": ("lin", 0.5, 1.2),
+        "~kappa_sd": ("lin", 0.0, 0.4),
+    },
+    # seed: the hand-run switch + lambda 0.3 + homeostat (seed 1 reached delay 16 at trial 4500)
+    "seed_genome": {"lr": 1e-5, "td_lambda_env": 0.3, "gamma_env": 0.5, "logit_centre.tau": 200.0, "input_bound.l2": 3.0,
+                    "hidden_rule.drift": 1.0, "hidden_rule.gradient": 1.0, "hidden_rule.center_drift": False,
+                    "hidden_rule.log_syn_sigma": -5.0, "hidden_rule.noise_adapt_tau": None,
+                    "~stream_lr": 1e-5, "~m_lr": 1e-5, "~m_drift": 1.0, "~m_gradient": 1.0, "~m_sigma": -5.0,
+ "~m_band": 0.02, "~kappa": 0.8, "~kappa_sd": 0.0},
+    "budget": 6e6, "screen_budget": 3e6, "screen_top": 4, "batch": 12, "min_generations": 3,
+    "window": 0.2, "score": "delay_curriculum",
+    "seeds": 2, "elite": 6, "random": 12, "p_random": 0.2, "p_cross": 0.2,
+    "patience": 60, "tol": 0.01, "rng_seed": 0,
+    "gates": {"max_hz": 300, "hz_after": 0.2, "timeout_s": 7200},
+}
+# Switch-trace regime only (user, 2026-12-01): M always uses the switch trace and lambda stays short (<= 0.4 per
+# move), so the known solutions (default latch credit, long lambda) cannot come back; the search is for what makes the
+# switch trace fast (one hand run reached delay 16 by trial 4500) and what makes it collapse. One seed genome: that run.
+
+
+# ------------------------------------------------------------------------------------------------
+# memory_l1m_frozen (2026-12-02): the memory_curriculum winner (g0054) with the input frozen (static input synapses)
+# and L1 (the stream) feeding back into M (to_prev); adds the surprise-modulated feedback-free e-prop and the absolute
+# deterministic spike cost (z x e, no mean) in both layers, and the L1 -> M connection's density and strength.
+_MEM2 = _json.loads((_Path(__file__).resolve().parent / "evolve" / "memory_curriculum" / "best.json").read_text())
+for _k in ("_meta", "csv_prefix", "repetition", "seed", "max_timesteps"):
+    _MEM2.pop(_k, None)
+_MEM2.update(freeze_input=True, probe=None, dump_weights=False)
+_MEM2["hidden_rule"] = {"preset": "proposed", "center_drift": False, "eprop": 0.1, "eprop_broadcast": True,
+                        "eprop_mod": "surprise", "spike_cost_det": 0.01, "spike_cost_det_tau": None}
+
+
+def _derive_memory_l1m(cfg, g):
+    cfg = _derive_memory(cfg, {**g, "~m_hold_tau": 1920.0})
+    m, st = cfg["network"]["layers"][0], cfg["network"]["layers"][1]
+    m["rule"].update(eprop=g["~m_eprop"], eprop_broadcast=True, eprop_mod="surprise",
+                     spike_cost_det=g["~m_spike_cost"], spike_cost_det_tau=None)
+    st["to_prev"] = {"type": "fixed", "p": g["~l1m_p"], "mean_scale": g["~l1m_scale"], "sd_scale": 0.05}
+    return cfg
+
+
+_SPACE2 = {k: v for k, v in EVOLVE["memory_curriculum"]["space"].items()}
+_SPACE2.update({
+    "hidden_rule.eprop": ("log", 1e-3, 1.0),                 # the stream's surprise e-prop
+    "hidden_rule.spike_cost_det": ("log", 1e-4, 0.3),        # the stream's absolute deterministic spike cost
+    "~m_eprop": ("log", 1e-3, 1.0),
+    "~m_spike_cost": ("log", 1e-4, 0.3),
+    "~l1m_p": ("lin", 0.02, 0.3),
+    "~l1m_scale": ("log", 0.02, 0.5),
+})
+_G54 = {}
+for _l in open(_Path(__file__).resolve().parent / "evolve" / "memory_curriculum" / "results.jsonl"):
+    _r = _json.loads(_l)
+    if _r.get("type") == "candidate" and _r["id"] == "g0054":
+        _G54 = _r["genome"]
+EVOLVE["memory_l1m_frozen"] = {
+    **EVOLVE["memory_curriculum"], "base": _MEM2, "derive": _derive_memory_l1m, "space": _SPACE2,
+    "seed_genome": {**{k: v for k, v in _G54.items() if k in _SPACE2},
+                    "hidden_rule.eprop": 0.1, "hidden_rule.spike_cost_det": 0.01, "~m_eprop": 0.3,
+                    "~m_spike_cost": 0.01, "~l1m_p": 0.1, "~l1m_scale": 0.1},
+}
+EVOLVE["memory_l1m_frozen"].pop("seed_genomes", None)

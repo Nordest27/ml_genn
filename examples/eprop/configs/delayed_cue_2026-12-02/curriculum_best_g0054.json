@@ -1,0 +1,98 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": null,
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 0.5741498491949523,
+  "gradient": 0.08257014712153388,
+  "center_drift": false,
+  "log_syn_sigma": -4.015810164788304,
+  "noise_adapt_tau": null
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "min_episodes": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": null,
+ "probe": null,
+ "delayed_cue": {
+  "delay": 4,
+  "segment_trials": 50,
+  "go_level": 0.0,
+  "noise": 0.1,
+  "grow_delay": {
+   "threshold": 0.75,
+   "max": 16,
+   "window": 200
+  }
+ },
+ "ei_layers": 2,
+ "network": {
+  "layers": [
+   {
+    "e": 6,
+    "internal": {
+     "mean_scale": 1.0,
+     "sigma_cells": 0.7
+    },
+    "internal_i": {
+     "mean_scale": 1.0,
+     "sigma_cells": 3.0
+    },
+    "latch": {
+     "kappa": 1.1772781752031003,
+     "kappa_sd": 0.32127178771194803
+    },
+    "rule": {
+     "preset": "proposed",
+     "drift": 0.5544239999011807,
+     "gradient": 0.004617037957090841,
+     "log_syn_sigma": -4.797467778137984,
+     "latch_trace": "wipe",
+     "latch_band": 0.02153782985465787,
+     "center_drift": false
+    },
+    "optimiser": {
+     "lr": 3.568719858861653e-06
+    }
+   },
+   {
+    "from_input": true,
+    "optimiser": {
+     "lr": 4.3404302206174934e-05
+    }
+   }
+  ],
+  "fields": null
+ },
+ "dump_weights": false,
+ "input_bound": {
+  "layers": "all",
+  "every": 50,
+  "l2": 5.054096379044275,
+  "sum": true
+ },
+ "logit_centre": {
+  "tau": 120.87795739729866
+ },
+ "td_lambda_env": 0.12413374556576064,
+ "lr": 1.1697113533150847e-05,
+ "gamma_env": 0.7318228118423725,
+ "max_timesteps": 6000000,
+ "seed": 0,
+ "csv_prefix": "curriculum_best_g0054",
+ "repetition": 0,
+ "_meta": {
+  "local_config": false,
+  "note": "delayed cue curriculum (delay 4 -> 16, 200-trial window >= 0.75); the memory_curriculum search's best (g0054): wipe switch trace on M, M drift only, lambda 0.124, homeostat 121, kappa N(1.18, 0.32)"
+ }
+}

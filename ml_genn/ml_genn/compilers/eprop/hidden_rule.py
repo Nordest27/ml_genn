@@ -124,7 +124,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     exact = cfg.estimator is Estimator.EXACT
     # latch: the postsynaptic neuron is a LatchLIF ({"theta_p", "s", "dt"}); with cfg.latch_trace "switch" the scores
     # and e-prop's eligibility use the switch noise trace latchN = LatchE + LatchL (see variants.latch_trace)
-    switch = latch is not None and cfg.latch_trace == "switch"
+    switch_band = latch is not None and cfg.latch_trace == "switch"   # band-gated, decaying long part
+    wipe = latch is not None and cfg.latch_trace == "wipe"            # buffer + undecayed long trace, overwritten at switches
+    switch = switch_band or wipe
     if switch and cfg.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
         raise ValueError("latch_trace 'switch' needs WEIGHT_SHARED or WEIGHT_INDEPENDENT noise")
     local = cfg.local
@@ -157,7 +159,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
                    or contrast_route is LocalRoute.GRADIENT_TRACE or sens_route is LocalRoute.GRADIENT_TRACE
                    or td_route is LocalRoute.GRADIENT_TRACE
                    or route is LocalRoute.GRADIENT_TRACE or cfg.surprise_drift != 0 or cfg.drift_td != 1.0)
-    use_abs_td = cfg.homeostat != 0 or cfg.surprise_drift != 0
+    use_abs_td = (cfg.homeostat != 0 or cfg.surprise_drift != 0 or (use_contrast and local.contrast_mod == "surprise")
+                  or (cfg.eprop != 0 and cfg.eprop_mod == "surprise"))
     use_P = needs_split and (cfg.drift != 0 or cfg.homeostat != 0)
     use_G = needs_split and (cfg.gradient != 0 or route is LocalRoute.GRADIENT_TRACE
                              or contrast_route is LocalRoute.GRADIENT_TRACE or sens_route is LocalRoute.GRADIENT_TRACE
@@ -166,6 +169,12 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     # noise_adapt_tau: the residual of a slow noise trace over normXi (the noise acting through the adaptation)
     # (not on latch synapses with the switch trace, whose long noise trace already covers it)
     slow_noise = cfg.noise_adapt_tau is not None and weight_noise and not exact and not switch
+    # which terms get the residual (noise_adapt_terms): the drift and contrast pair psi now with the noise, so they need
+    # the adaptation window; G (REINFORCE x PsiBar) gets it through lambda already
+    sn_drift = slow_noise and "drift" in cfg.noise_adapt_terms and cfg.drift != 0
+    sn_grad = slow_noise and "gradient" in cfg.noise_adapt_terms and cfg.gradient != 0
+    sn_contr = slow_noise and "contrast" in cfg.noise_adapt_terms and cfg.contrast_drift != 0
+    slow_noise = sn_drift or sn_grad or sn_contr
     uses_psibar = (cfg.homeostat != 0 or use_P or (use_G and not exact) or send_back or diag or parts
                    or (use_combined and cfg.drift + cfg.gradient != 0)
                    or (route is LocalRoute.GRADIENT_INSTANT and not exact))
@@ -284,13 +293,16 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if exact:
         vars_.append(("FreshEps", "scalar")); var_vals["FreshEps"] = 0.0
     if switch:
-        for name in ("LatchFresh", "LatchE", "LatchL", "LatchBand"):
+        names = (("LatchFresh", "LatchE", "LatchL", "LatchBand") if switch_band else
+                 ("LatchFresh", "LatchF", "LatchL", "LatchBand", "LatchBandPrev", "LatchSt0"))
+        for name in names:
             vars_.append((name, "scalar")); var_vals[name] = 0.0
         dt = float(latch.get("dt", 1.0))
-        for name, val in (("LatchThetaP", float(latch["theta_p"])), ("LatchS", float(latch["s"])),
-                          ("LatchEps", float(cfg.latch_band)),
-                          ("LatchDE", float(np.exp(-dt / cfg.latch_fast_tau))),
-                          ("LatchDL", float(np.exp(-dt / cfg.latch_hold_tau)))):
+        plist = [("LatchThetaP", float(latch["theta_p"])), ("LatchS", float(latch["s"])),
+                 ("LatchEps", float(cfg.latch_band)), ("LatchDE", float(np.exp(-dt / cfg.latch_fast_tau)))]
+        if switch_band:
+            plist.append(("LatchDL", float(np.exp(-dt / cfg.latch_hold_tau))))
+        for name, val in plist:
             params.append((name, "scalar")); param_vals[name] = val
     for name, used in (("RLNoiseTrace", use_combined), ("RLNoisePtrace", use_P),
                        ("RLNoiseGtrace", use_G), ("RLTrace", use_eprop), ("RLBackTrace", use_backprop),
@@ -299,9 +311,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
                        ("PartPtrace", parts), ("PartGtrace", parts), ("AccP", parts), ("AccGp", parts), ("AccPx", parts),
                        ("EligMean", use_P and cfg.center_eligibility is not None),
                        ("RLHebbTrace", use_hebb), ("RLContrTrace", use_cdrift),
-                       ("RLNoiseRtrace", slow_noise and use_combined), ("RLNoisePRtrace", slow_noise and use_P and cfg.drift != 0),
-                       ("RLNoiseGRtrace", slow_noise and use_G and cfg.gradient != 0),
-                       ("RLContrRtrace", slow_noise and use_cdrift),
+                       ("RLNoiseRtrace", (sn_drift or sn_grad) and use_combined), ("RLNoisePRtrace", sn_drift and use_P),
+                       ("RLNoiseGRtrace", sn_grad and use_G),
+                       ("RLContrRtrace", sn_contr),
                        ("CritA", use_critic), ("CritU", use_critic), ("CritC", use_critic), ("CritV", use_critic),
                        ("CCritA", c_syn), ("CCritU", c_syn),
                        ("XiSq", fn_noise), ("ReviveTrace", use_revive),
@@ -314,6 +326,12 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     post_var_vals = {"Psi": 0.0}
     if switch:   # this step's postsynaptic spike, for e-prop's eligibility z * latchN (Stein)
         post_vars.append(("LatchZ", "scalar")); post_var_vals["LatchZ"] = 0.0
+    use_scdet = cfg.spike_cost_det != 0
+    sc_mean = cfg.spike_cost_det_tau is not None   # None: an absolute cost (every spike), no running mean
+    if use_scdet:   # deterministic spike cost: this step's spike (and its running mean)
+        post_vars.append(("SCZ", "scalar")); post_var_vals["SCZ"] = 0.0
+        if sc_mean:
+            post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
     if cfg.uses_shadow:
         post_vars.append(("PsiS", "scalar")); post_var_vals["PsiS"] = 0.0
     if cfg.drift_centre == "shadow_cv":
@@ -384,6 +402,12 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if switch:   # cleared before the spike code of the same update sets it, so the synapses see the latest spike
         post_spike.append("LatchZ = 1.0;")
         post_dyn.append("LatchZ = 0.0;")
+    if use_scdet:   # cleared before the spike code of the same update sets it (as LatchZ), mean of the last steps
+        if sc_mean:
+            dsc = float(np.exp(-1.0 / cfg.spike_cost_det_tau))
+            post_dyn.append(f"SCZMean = {dsc!r} * SCZMean + {1.0 - dsc!r} * SCZ;")
+        post_dyn.append("SCZ = 0.0;")
+        post_spike.append("SCZ = 1.0;")
     if use_dvc:   # change from the previous post-reset voltage (relative reset by Vthresh)
         post_dyn.append("DVc = fabs(V_post - (PrevV - Vthresh_post * Z));")
         post_dyn.append("Z = 0.0;")
@@ -391,6 +415,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_dyn.append("FAvg *= AlphaFAv;")
     if use_contrast:   # the neuron's reward: the TD error times the trace of its squared deviation from its mean
         mod_c = "(TdE_post + PRew_post - TdMean)" if cfg.center_drift else "(TdE_post + PRew_post)"
+        if local.contrast_mod == "surprise":   # salience: |delta| above its running mean
+            mod_c = "(fabs(TdE_post + PRew_post) - AbsTd)"
         if c_gate:   # the factors of ContrR for a delta-gated baseline (the mean of past ContrD, excluding this one)
             if not c_syn:
                 post_dyn.append(f"ContrQMean = {_f(cfg.td_stats_decay)} * ContrQMean + "
@@ -559,11 +585,26 @@ else {
         # (predictable: a gate that depends on the noise it gates is selection-biased), then the band of the
         # current state for the next sample
         syn.append("const scalar latchS = LatchFresh / (SynSig * SynSig);\nLatchFresh = 0.0;")
-        syn.append("LatchE = LatchDE * LatchE + ((LatchBand > 0.5) ? 0.0 : latchS);")
-        syn.append("LatchL = LatchDL * LatchL + ((LatchBand > 0.5) ? latchS : 0.0);")
+        if switch_band:
+            syn.append("LatchE = LatchDE * LatchE + ((LatchBand > 0.5) ? 0.0 : latchS);")
+            syn.append("LatchL = LatchDL * LatchL + ((LatchBand > 0.5) ? latchS : 0.0);")
+        else:
+            # wipe (FD toy latch_sym_nt.py, 2026-12-01): a band period is the run of steps whose predicted band flag is
+            # on; at its start the latch state (P > 0.5) is recorded; at its end the buffer LatchF (all the samples
+            # since, decaying only outside the band) overwrites the undecayed long trace LatchL if the state changed
+            # (a write or a forget: the noise before it no longer matters) or is added to it (a near miss that kept the
+            # state); then the buffer restarts
+            syn.append("{\nconst bool lc = LatchBand > 0.5, lp = LatchBandPrev > 0.5, lon = P_post > 0.5;\n"
+                       "if (lc && !lp) { LatchSt0 = lon ? 1.0 : 0.0; }\n"
+                       "if (!lc && lp) { if (lon != (LatchSt0 > 0.5)) { LatchL = LatchF; } else { LatchL += LatchF; }"
+                       " LatchF = 0.0; }\n"
+                       "LatchF = (lc ? 1.0 : LatchDE) * LatchF + latchS;\n"
+                       "LatchBandPrev = LatchBand;\n}")
         syn.append("{\nconst scalar lsg = 1.0 / (1.0 + exp(-(Alpha * Vd_post + Kappa_post * P_post - LatchThetaP) / LatchS));"
                    "\nLatchBand = (4.0 * lsg * (1.0 - lsg) > LatchEps) ? 1.0 : 0.0;\n}")
-        syn.append("const scalar latchN = LatchE + LatchL;")
+        if switch_band:
+            syn.append("const scalar latchN = LatchE + LatchL;")
+        # wipe: latchN = normXi + the long trace, defined after normXi below
     if proxy:   # the synapses that transmitted add the neuron's noise estimate once it is in the voltage
         last = "ProxyFlag2" if cfg.noise_proxy_delay == 2 else "ProxyFlag1"
         # minus the synapse's own transmitted weight, which arrives in the voltage with the noise
@@ -571,6 +612,8 @@ else {
         syn.append("ProxyFlag2 = ProxyFlag1;\nProxyFlag1 = 0.0;" if cfg.noise_proxy_delay == 2 else "ProxyFlag1 = 0.0;")
     if norm_xi is not None:
         syn.append(f"const scalar normXi = {norm_xi};")
+        if wipe:   # credit: the short noise trace (normXi) + the long trace, in normXi's normalisation
+            syn.append(f"const scalar latchN = normXi + {kappa}LatchL;")
     if slow_noise:
         syn.append(f"const scalar normXiR = {norm_xi_r};")
     lr_r = _f(cfg.noise_adapt_lr_scale)
@@ -582,7 +625,7 @@ else {
     g_terms = set()     # split_optimiser: the indices of the terms credited through the gradient score (DeltaGG)
     if use_combined:
         dg.append("reward * RLNoiseTrace")
-        if slow_noise:
+        if sn_drift or sn_grad:
             dg.append(f"{lr_r} * reward * RLNoiseRtrace")
     if use_P and cfg.drift != 0:
         mod = "(reward - TdMean)" if cfg.center_drift else "reward"
@@ -593,14 +636,14 @@ else {
             mod = f"{mod} + {surprise}" if mod else surprise
         mod = f"({mod})" if mod else "0.0"
         dg.append(_scaled(cfg.drift, f"{mod} * RLNoisePtrace"))
-        if slow_noise:
+        if sn_drift:
             dg.append(_scaled(cfg.drift * cfg.noise_adapt_lr_scale, f"{mod} * RLNoisePRtrace"))
     if cfg.route != 0:   # routed credit through the learned computation sensitivities, weighted by the neuron's trust
         dg.append(f"{_f(cfg.route)} * RtW_post * reward * RLRouteTrace")
     if use_G and cfg.gradient != 0:
         dg.append(_scaled(cfg.gradient, ("(reward - TdMean)" if cfg.center_gradient else "reward") + " * RLNoiseGtrace"))
         g_terms.add(len(dg) - 1)
-        if slow_noise:
+        if sn_grad:
             dg.append(_scaled(cfg.gradient * cfg.noise_adapt_lr_scale,
                               ("(reward - TdMean)" if cfg.center_gradient else "reward") + " * RLNoiseGRtrace"))
     if cfg.homeostat != 0:
@@ -620,7 +663,7 @@ else {
     if use_cdrift:   # w -= lr * DeltaG: a positive TD error ascends the squared deviation (sharpens the response)
         dg.append(f"- {_f(cfg.contrast_drift)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward")
                   + " * RLContrTrace")
-        if slow_noise:   # the contrast's adaptation-path credit (same gate, the residual noise trace)
+        if sn_contr:   # the contrast's adaptation-path credit (same gate, the residual noise trace)
             dg.append(f"- {_f(cfg.contrast_drift * cfg.noise_adapt_lr_scale)} * "
                       + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLContrRtrace")
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
@@ -630,6 +673,10 @@ else {
         dg.append(_scaled(cfg.eprop, "(reward - TdMean) * RLTrace"))
     elif use_eprop and cfg.eprop_center_value:    # policy part with delta, critic part with delta - its mean
         dg.append(_scaled(cfg.eprop, f"(reward * RLTrace - {_f(cfg.eprop_value)} * (reward - TdMean) * RLValueTrace)"))
+    elif use_eprop and cfg.eprop_mod == "surprise":   # w -= lr * DeltaG: positive surprise raises dz/dW (e >= 0 on
+        # average for excitatory inputs, so the centring by mean |delta| is what keeps routine moments from pushing
+        # every write pathway up)
+        dg.append(f"- {_f(cfg.eprop)} * (fabs(reward) - AbsTd) * RLTrace")
     elif use_eprop:
         dg.append(_scaled(cfg.eprop, "reward * RLTrace"))
     if use_backprop and (cfg.backprop_signal == "activity" or back_links):   # w -= lr * DeltaG: a positive TD error raises the drive
@@ -725,6 +772,9 @@ else {
         syn.append("addToPre(g * (HebbZ - HebbMean));" if back_activity else "addToPre(g * (-PsiBar * normXi));")
     syn.append("const scalar e = LatchZ * latchN;" if switch
                else "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;")
+    if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
+        # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
+        syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
     syn.append("epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;")
     if use_efiltered:
         syn.append("eFiltered = (eFiltered * Kappa) + e;")
@@ -762,15 +812,23 @@ else {
         if pre_P == pre_G:
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({gate}) * "
                        + (f"{pre} * latchN;" if switch else f"{pre} * normXi;"))
-            if slow_noise:
-                syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({gate}) * {pre} * normXiR;")
+            if sn_drift or sn_grad:
+                if sn_drift and sn_grad:
+                    gate_r = gate
+                elif sn_drift:   # the drift part only: drift * (its gate)
+                    gate_r = _scaled(cfg.drift, d_gate)
+                else:
+                    gate_r = f"- {_f(cfg.gradient)} * {c_grad}"
+                syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({gate_r}) * {pre} * normXiR;")
         else:   # the drift and gradient parts with different presynaptic factors
             score = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") if cfg.drift != 0 else ""),
                                          (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}" if cfg.gradient != 0 else "")) if x)
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({score or '0.0'}) * "
                        + ("latchN;" if switch else "normXi;"))
-            if slow_noise:
-                syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({score or '0.0'}) * normXiR;")
+            if sn_drift or sn_grad:
+                score_r = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") if sn_drift else ""),
+                                               (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}" if sn_grad else "")) if x)
+                syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({score_r}) * normXiR;")
     if use_revive:
         syn.append("ReviveTrace = Lambda * ReviveTrace + DeadDist * ZFilter;")
     if cfg.coactivity_decay is not None:   # for activity-dependent rewiring: co-activity and age of the synapse
@@ -784,7 +842,7 @@ else {
             syn.append(f"EligMean = {_f(d)} * EligMean + {_f(1 - d)} * pInc;")
         else:
             syn.append(f"RLNoisePtrace = Lambda * RLNoisePtrace + {p_score};")
-        if slow_noise and cfg.drift != 0:
+        if sn_drift:
             syn.append(f"RLNoisePRtrace = Lambda * RLNoisePRtrace + {d_gate} * {pre_P} * normXiR;")
     if cfg.route != 0:
         rgate = "RtGate_post" if cfg.route_gate == "activity" else "Psi"
@@ -801,13 +859,13 @@ else {
         if cdrift_rate_neutral:   # minus the rate's share of the variance: F * z, F = mean dev^2 / mean z
             centre += " - DevMean / fmax(HebbMean, 1e-4) * HebbZ"
         syn.append(f"RLContrTrace = Lambda * RLContrTrace + ((HebbZ - HebbMean) * (HebbZ - HebbMean){centre})"
-                   f" * {pre_P} * normXi;")
-        if slow_noise:
+                   f" * {pre_P} * " + ("latchN;" if switch else "normXi;"))   # latch synapses: the switch credit
+        if sn_contr:
             syn.append(f"RLContrRtrace = Lambda * RLContrRtrace + ((HebbZ - HebbMean) * (HebbZ - HebbMean){centre})"
                        f" * {pre_P} * normXiR;")
     if use_G:
         syn.append(f"RLNoiseGtrace = Lambda * RLNoiseGtrace + {g_score};")
-        if slow_noise and cfg.gradient != 0:
+        if sn_grad:
             syn.append(f"RLNoiseGRtrace = Lambda * RLNoiseGRtrace - {c_grad} * {pre} * normXiR;")
     if use_eprop:
         if cfg.eprop_broadcast:   # no feedback: every neuron's learning signal is the broadcast TD error itself

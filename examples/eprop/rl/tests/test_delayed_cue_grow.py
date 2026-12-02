@@ -2,6 +2,7 @@
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -53,3 +54,30 @@ def test_window_must_fill_at_each_delay():
     env = DelayedCueEnv(0, (4, 4, 3), delay=2, segment_trials=10, grow_delay={"threshold": 0.75, "max": 5, "window": 30})
     _run(env, 100, oracle=True)
     assert [t for t, _ in env.delay_log] == [30, 60, 90]
+
+
+def test_cue_reward_ignores_the_action():
+    env = DelayedCueEnv(0, (4, 4, 3), delay=2, segment_trials=10, cue_reward=[1.0, -1.0], seed=0)
+    got = {0: set(), 1: set()}
+    for i in range(400):
+        if env.done:
+            env.reset()
+        cue = env.cue
+        _, r, _ = env.step(i % 2)                      # actions alternate: irrelevant to the outcome
+        if r != 0:
+            got[cue].add(r)
+    assert got == {0: {1.0}, 1: {-1.0}}
+
+
+def test_cue_reward_shuffle_is_independent_of_the_cue():
+    env = DelayedCueEnv(0, (4, 4, 3), delay=1, segment_trials=10, cue_reward=[1.0, -1.0], cue_reward_shuffle=True, seed=1)
+    got = {0: [], 1: []}
+    for i in range(3000):
+        if env.done:
+            env.reset()
+        cue = env.cue
+        _, r, _ = env.step(0)
+        if r != 0:
+            got[cue].append(r)
+    assert set(got[0]) == {1.0, -1.0} and set(got[1]) == {1.0, -1.0}
+    assert abs(np.mean(got[0])) < 0.15 and abs(np.mean(got[1])) < 0.15

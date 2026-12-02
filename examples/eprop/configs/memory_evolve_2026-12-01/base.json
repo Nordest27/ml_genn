@@ -1,0 +1,71 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": null,
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed"
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "min_episodes": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": null,
+ "probe": null,
+ "delayed_cue": {
+  "delay": 4,
+  "segment_trials": 50,
+  "go_level": 0.0,
+  "noise": 0.1,
+  "grow_delay": {
+   "threshold": 0.75,
+   "max": 16,
+   "window": 200
+  }
+ },
+ "ei_layers": 2,
+ "network": {
+  "layers": [
+   {
+    "e": 6,
+    "internal": {
+     "mean_scale": 1.0,
+     "sigma_cells": 0.7
+    },
+    "internal_i": {
+     "mean_scale": 1.0,
+     "sigma_cells": 3.0
+    },
+    "latch": {
+     "kappa": 0.8
+    },
+    "rule": {
+     "preset": "proposed",
+     "latch_trace": "switch"
+    }
+   },
+   {
+    "from_input": true
+   }
+  ],
+  "fields": null
+ },
+ "dump_weights": false,
+ "input_bound": {
+  "layers": "all",
+  "every": 50,
+  "l2": 3.0,
+  "sum": true
+ },
+ "logit_centre": {
+  "tau": 200
+ },
+ "td_lambda_env": 0.3
+}

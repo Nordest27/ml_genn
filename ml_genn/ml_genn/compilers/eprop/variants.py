@@ -157,6 +157,11 @@ class LocalObjectives:
                                      # GRADIENT_TRACE: credited on its own (own running-mean baseline) through the
                                      # instantaneous score or the gradient score's lambda-trace, whatever `route` the
                                      # other local rewards use (GRADIENT_TRACE reproduces the runs of 2026-11-11)
+    contrast_mod: str = "td"         # the contrast reward's modulator: "td" (the centred TD error, as above) or
+                                     # "surprise": |delta| - its running mean (salience: be distinct around surprising
+                                     # outcomes, good or bad). The reward is the neuron's own squared deviation, so its
+                                     # Stein credit is a real derivative even where the outcome does not depend on the
+                                     # neuron (unlike |delta| alone, whose noise correlation has zero mean there)
     contrast_baseline: str = "mean"  # baseline of the contrast reward on its own route (contrast_route), whose reward
                                      # is delta * ContrD: "mean": its running mean (ContrR - ContrMean);
                                      # "gated_mean": delta * (ContrD - running mean of ContrD); "gated_synapse":
@@ -212,6 +217,9 @@ class LocalObjectives:
                                      # neuron's spiking spread sqrt(zbar (1 - zbar)) and its inhibition's s.d.:
                                      # only how aligned the firing is with the inhibition counts, not how much it fires
 
+    def __post_init__(self):
+        if self.contrast_mod not in ("td", "surprise"):
+            raise ValueError(f"local.contrast_mod must be 'td' or 'surprise', not {self.contrast_mod!r}")
 
 @dataclass(frozen=True)
 class PlasticInhibitionConfig:
@@ -379,6 +387,20 @@ class HiddenRuleConfig:
     eprop_value: float = 0.0
     eprop_broadcast: bool = False    # e-prop without feedback: the learning signal is the broadcast TD error for every
                                      # neuron, i.e. reward x lambda-trace of eFiltered (a three-factor rule, no noise)
+    spike_cost_det: float = 0.0      # deterministic spike cost: w -= lr * c * (z - zbar) * e every step, with z this
+                                     # step's spike, zbar its running mean (spike_cost_det_tau) and e e-prop's
+                                     # eligibility (deterministic on ALIF; the Stein switch eligibility on latch
+                                     # synapses). Local in space and time, and with the variance of the eligibility
+                                     # rather than of a noise score, so it can balance the surprise e-prop
+    spike_cost_det_tau: Optional[float] = 1000.0   # ms; None: no running mean, every spike costs the same (an
+                                     # absolute cost: also taxes the average rate, so rates settle where the task
+                                     # terms balance it instead of slowly adapting)
+    eprop_mod: str = "td"            # eprop_broadcast's learning signal: "td" (the TD error) or "surprise": |delta| minus
+                                     # its running mean, w += lr * eprop * (|delta| - mean|delta|) * lambda-trace(e):
+                                     # writes made around surprising outcomes become more likely (salience storage).
+                                     # E[update] = Cov(|delta|, dz/dW) != 0 even where the outcome does not depend on
+                                     # the neuron, since e = z x noise trace estimates dz/dW (unlike G, whose psibar
+                                     # does not depend on the noise)
     eprop_center_value: bool = False     # the critic part of e-prop's update uses delta minus its running mean: a
                                          # biased critic (E[delta] != 0) otherwise pushes every neuron's incoming
                                          # weights coherently (the eligibility is >= 0), by the sign of its value
@@ -475,6 +497,11 @@ class HiddenRuleConfig:
                                      # (the noise older than the membrane window) gets its own lambda-trace(s) (drift, G and contrast), credited
                                      # with noise_adapt_lr_scale. normXi + normXiR is the slow trace, ~unbiased for the
                                      # drift's de/dW on ALIF (FD toy 2026-12-01: normXi alone 0.36-0.55x, rate-dependent)
+    noise_adapt_terms: tuple = ("drift", "contrast")   # the terms that get the residual: the drift and contrast pair
+                                     # psi now with the noise (their target de/dW needs the adaptation window);
+                                     # "gradient" (G = REINFORCE x PsiBar) already gets the adaptation path through
+                                     # lambda (each noise sample meets every later TD error), so adding it there only
+                                     # adds variance
     noise_adapt_lr_scale: float = 1.0   # the residual's credit relative to the short part's (1: unbiased sum; < 1:
                                      # slower, less noisy adaptation credit; the residual needs ~2-7x the samples of the
                                      # short part for the drift, ~70x for dz/dW)
@@ -489,6 +516,13 @@ class HiddenRuleConfig:
                                      # Stein estimate of dz/dW, eligibility z N. Checked against finite differences
                                      # (2026-12-01 toys: unbiased up to the hold-tau decay, bounded variance). Needs
                                      # weight noise (see __post_init__). "stein" is the old name of "switch".
+                                     # "wipe": the switch trace without a decaying long part - a buffer LatchF (every
+                                     # sample since the last band period ended, decaying with latch_fast_tau only
+                                     # outside the band) and an undecayed long trace LatchL; when a band period ends the
+                                     # buffer overwrites LatchL if the latch state changed (a write or a forget: older
+                                     # noise no longer matters) or is added to it (a near miss kept the state). Credit
+                                     # normXi + LatchL (FD toy 2026-12-01: 0.85-0.88, flat in the number of earlier
+                                     # events, bounded variance). latch_hold_tau is not used.
     latch_band: float = 0.02         # "switch": a step is in the latch's band when 4 s (1 - s) > latch_band, s the
                                      # latch sigmoid at Alpha Vd + Kappa P (low enough to catch near-misses)
     latch_fast_tau: float = 200.0    # "switch": decay (ms) of LatchE, the noise outside the band
@@ -631,6 +665,10 @@ class HiddenRuleConfig:
         if self.noise_proxy and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT
                                  or self.noise_proxy_delay not in (1, 2)):
             raise ValueError("noise_proxy needs WEIGHT_SHARED noise, the trace estimator and noise_proxy_delay 1 or 2")
+        if self.eprop_mod not in ("td", "surprise"):
+            raise ValueError(f"eprop_mod must be 'td' or 'surprise', not {self.eprop_mod!r}")
+        if self.eprop_mod == "surprise" and not self.eprop_broadcast:
+            raise ValueError("eprop_mod 'surprise' is a broadcast learning signal: set eprop_broadcast")
         if self.eprop_broadcast and (self.eprop == 0 or self.eprop_center_value):
             raise ValueError("eprop_broadcast needs eprop != 0 and no eprop_center_value (there is no critic part)")
         if self.score_adaptation not in (True, False, "drift", "gradient"):
@@ -641,6 +679,10 @@ class HiddenRuleConfig:
                                           or not self.inject_noise or self.estimator is Estimator.EXACT):
             raise ValueError("noise_site 'soma' needs WEIGHT_SHARED noise, the trace estimator, no noise_proxy and "
                              "inject_noise")
+        terms = tuple(self.noise_adapt_terms) if not isinstance(self.noise_adapt_terms, str) else (self.noise_adapt_terms,)
+        if set(terms) - {"drift", "gradient", "contrast"}:
+            raise ValueError(f"noise_adapt_terms: drift, gradient, contrast (not {terms})")
+        object.__setattr__(self, "noise_adapt_terms", terms)
         if self.noise_adapt_tau is not None:
             if self.noise not in (NoisePlacement.WEIGHT_SHARED, NoisePlacement.WEIGHT_INDEPENDENT):
                 raise ValueError("noise_adapt_tau needs WEIGHT noise (it is a second synaptic noise trace)")
@@ -653,9 +695,9 @@ class HiddenRuleConfig:
                                           "center_eligibility)")
         if self.latch_trace == "stein":     # old name (configs before 2026-12-01 evening)
             object.__setattr__(self, "latch_trace", "switch")   # (frozen dataclass)
-        if self.latch_trace not in ("pathwise", "switch"):
-            raise ValueError(f"latch_trace must be 'pathwise' or 'switch', not {self.latch_trace!r}")
-        if self.latch_trace == "switch":
+        if self.latch_trace not in ("pathwise", "switch", "wipe"):
+            raise ValueError(f"latch_trace must be 'pathwise', 'switch' or 'wipe', not {self.latch_trace!r}")
+        if self.latch_trace in ("switch", "wipe"):
             if self.noise is NoisePlacement.NONE:
                 raise ValueError("latch_trace 'switch' is a noise trace, but this rule has "
                                  "no noise (noise=NONE): give it WEIGHT_SHARED (synapse or soma site) or WEIGHT_INDEPENDENT noise")

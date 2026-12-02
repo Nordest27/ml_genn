@@ -412,6 +412,13 @@ class ProbeRecorder:
                 self.window_started = True
             if k < self.moves:
                 self.windows[-1].append(row)
+            if k == self.moves - 1 and getattr(self, "dump_path", None):
+                # a window has just been completed: rewrite the file so the run can be analysed while it trains
+                # (written to a temporary file first, then renamed, so a reader never sees a half-written file)
+                import os
+                tmp = self.dump_path[:-4] + ".partial.npz"
+                self.dump(tmp)
+                os.replace(tmp, self.dump_path)
         self.n_samples += 1
 
     def dump(self, path):

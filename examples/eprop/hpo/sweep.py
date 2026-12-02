@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -242,6 +243,24 @@ def read_csv(path):
     return a["score"], a["ep_steps"], 1000.0 * a["frequency"]
 
 
+def delay_curriculum_score(log_path, seg_score, cfg, last_segments=20):
+    """Delayed cue with grow_delay: the delay reached (last "delay -> N" line of the run log, else the start delay) plus
+    4 x (accuracy over the last `last_segments` logging segments - 0.75): reaching 16 and holding 0.9 scores 16.6,
+    reaching 16 and collapsing to chance 15.0. Accuracy of a segment = (sum of +-1 rewards / segment_trials + 1) / 2."""
+    dc = cfg.get("delayed_cue") or {}
+    delay = int(dc.get("delay", 1))
+    try:
+        found = re.findall(r"delay -> (\d+)", Path(log_path).read_text(errors="ignore"))
+        if found:
+            delay = int(found[-1])
+    except OSError:
+        pass
+    n = float(dc.get("segment_trials", 50))
+    seg = np.asarray(seg_score, dtype=float)[-last_segments:]
+    acc = float(np.mean((seg / n + 1.0) / 2.0)) if seg.size else float("nan")
+    return {"score": delay + 4.0 * (acc - 0.75), "delay": delay, "acc_last": round(acc, 4)}
+
+
 def window_rate(score, steps, t_end, frac):
     """Reward per environment step over the episodes ending in (t_end * (1 - frac), t_end]."""
     cum = np.cumsum(steps)
@@ -318,6 +337,10 @@ class Job:
             if SCORE["mode"] in ("arm_cos", "arm_progress"):
                 score = arm_cos(self.csv.with_name(self.csv.stem + "_moves.csv"), frac,
                                 progress=SCORE["mode"] == "arm_progress")
+            elif SCORE["mode"] == "delay_curriculum":
+                parts = delay_curriculum_score(self.dir / "log.txt", data[0], self.cfg)
+                score = parts.pop("score")
+                self.meta = {**self.meta, **parts}
             elif SCORE["mode"] == "arm_device":
                 parts = arm_device_score(self.csv.with_name(self.csv.stem + "_arm.csv"), data[2] / 1000.0, frac)
                 score = parts.pop("score")

@@ -52,6 +52,10 @@ import os
 import csv
 
 HP = config.load()
+if HP.get("seed") is not None:
+    # the network builder, the weight initialisers and the action sampling use numpy's global generator: seed it
+    # from the run's seed so a run (on the CPU backend) is reproducible (2026-12-02: identical configs diverged)
+    np.random.seed(int(HP["seed"]) + 11)
 
 import json
 print(json.dumps(HP, indent=2))
@@ -1120,6 +1124,45 @@ def noise_argmax_policy(logits, sigma, samples=256):
 
 HEADLESS_LAST = {"probs": None, "margin": None, "scale": None}
 LOGIT_MEAN = {"m": None}     # logit_centre: running mean of the policy logits over decisions
+LAYER_STATS = {}             # per hidden layer E population: running V, voltage loss against its own threshold, rate,
+                             # and for LatchLIF the fraction latched (P > 0.5); updated once per move
+
+
+def _layer_stats_update():
+    """Per layer: mean V, the voltage-regulariser loss against that population's own threshold (ALIF v_thresh + Beta A;
+    LatchLIF v_thresh - Kappa PThr: a latched neuron's threshold drops, possibly below 0, and its V sits far below
+    because every spike subtracts the full v_thresh), and for latch layers the fraction latched."""
+    for k, layer in enumerate(built.layers or ()):
+        pop = layer[0]
+        gp = compiled_net.neuron_populations.get(pop)
+        if gp is None or "V" not in gp.vars:
+            continue
+        gp.vars["V"].pull_from_device(); v = np.asarray(gp.vars["V"].view, dtype=float)
+        vt = float(getattr(pop.neuron, "v_thresh", 1.0)); latched = None
+        if "PThr" in gp.vars:
+            gp.vars["PThr"].pull_from_device(); gp.vars["Kappa"].pull_from_device(); gp.vars["P"].pull_from_device()
+            thr = vt - np.asarray(gp.vars["Kappa"].view, float) * np.asarray(gp.vars["PThr"].view, float)
+            latched = float(np.mean(np.asarray(gp.vars["P"].view) > 0.5))
+        elif "A" in gp.vars:
+            gp.vars["A"].pull_from_device(); gp.vars["Beta"].pull_from_device()
+            thr = vt + np.asarray(gp.vars["Beta"].view, float) * np.asarray(gp.vars["A"].view, float)
+        else:
+            thr = vt
+        loss = float(np.mean(np.maximum(v - thr, 0.0) + np.maximum(-v - thr, 0.0)))
+        st = LAYER_STATS.setdefault(built.labels.get(pop, f"L{k + 1}_E"), {"v": float(np.mean(v)), "loss": loss,
+                                                                          "latched": latched})
+        st["v"] = 0.999 * st["v"] + 0.001 * float(np.mean(v))
+        st["loss"] = 0.999 * st["loss"] + 0.001 * loss
+        if latched is not None:
+            st["latched"] = latched if st["latched"] is None else 0.999 * st["latched"] + 0.001 * latched
+
+
+def _layer_stats_str():
+    parts = []
+    for name, st in LAYER_STATS.items():
+        extra = f", latched {st['latched']:.2f}" if st.get("latched") is not None else ""
+        parts.append(f"{name} V {st['v']:.2f} (vloss {st['loss']:.2f}{extra})")
+    return " | ".join(parts)
 
 
 def headless_contrast(stats):
@@ -2206,6 +2249,8 @@ def train_agent(episodes=10000,
         elif HP["probe"]:
             probe = monitors.ProbeRecorder(compiled_net, built.hidden, [built.labels[p] for p in built.hidden],
                                                num_actions=NUM_OUTPUT, **HP["probe"])
+            if HP["probe"].get("every"):   # windowed probes are also saved as each window completes (interim analysis)
+                probe.dump_path = f"outputs/{CSV_PREFIX}({REPETITION})_probe.npz"
         best_reward = -np.inf
         shown_task = 0                     # snake_switch: task whose best run the viewers show
         best_run = []
@@ -2633,10 +2678,12 @@ def train_agent(episodes=10000,
                     # print("Betas mean:", np.mean(beta))
 
                     v_avg = v_avg*0.999 + 0.001*np.mean(v)
+                    _vt0 = float(getattr(getattr(list(hidden_layers.values())[0], "neuron", None), "v_thresh", 0.61))
                     v_reg_loss_avg = v_reg_loss_avg*0.999 + 0.001*np.mean(abs(
-                        np.maximum( v - (0.61 + beta * A), 0.0) +
-                        np.maximum(-v - (0.61 + beta * A), 0.0)
+                        np.maximum( v - (_vt0 + beta * A), 0.0) +
+                        np.maximum(-v - (_vt0 + beta * A), 0.0)
                     ))
+                    _layer_stats_update()
                     if np.isnan(v_avg):
                         raise ValueError("Nan errors found in voltages") 
 
@@ -2935,6 +2982,7 @@ def train_agent(episodes=10000,
                     f"- Frequency running avg: {1000 * freq_avg:.2f} "
                     f"- Frame death: {ep_frames} "
                     f"- Alpha: {compiled_net.optimisers[0][0].alpha:.8f}"
+                    + (f"\n    layers: {_layer_stats_str()}" if LAYER_STATS else "")
                 )
 
             # optional checkpoint / early stop etc.

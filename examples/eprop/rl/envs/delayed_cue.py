@@ -22,11 +22,16 @@ class DelayedCueEnv:
     segment, if the accuracy over the last `window` trials at the current delay reaches `threshold`, the delay grows by
     `step` (up to `max`) from the next trial on, and the window starts again (each delay earns its own `window` trials;
     a single 50-trial segment at 0.75 happens by chance ~5% of the time at a true accuracy of 0.65); every change is
-    printed and `delay_log` keeps (trial, new delay)."""
+    printed and `delay_log` keeps (trial, new delay).
+
+    `cue_reward` [r_0, r_1, ...]: the reward at the judged move is r_cue whatever the action (a good cue and a bad
+    cue: nothing the agent does changes the outcome; for testing which memories a module stores when they only
+    correlate with outcomes). `cue_reward_shuffle` True: the reward is drawn from the same values independently of
+    the cue (the control). The logged score then counts the trials with a positive reward."""
 
     def __init__(self, wait_inc, inp_shape, k=2, delay=1, random_delay=None, correct_reward=1.0, wrong_reward=-1.0,
                  segment_trials=50, noise=0.0, reverse_every=None, go_level=1.0, distractor_at=None, grow_delay=None,
-                 seed=None):
+                 cue_reward=None, cue_reward_shuffle=False, seed=None):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
         h, w, c = self.inp_shape
@@ -79,6 +84,15 @@ class DelayedCueEnv:
             if grow_delay["step"] < 1 or grow_delay["max"] < self.delay or not 0 < grow_delay["threshold"] <= 1:
                 raise ValueError("delayed cue: grow_delay needs step >= 1, max >= delay, 0 < threshold <= 1")
         self.grow_delay = grow_delay
+        if cue_reward is not None:
+            cue_reward = [float(v) for v in cue_reward]
+            if len(cue_reward) != self.k:
+                raise ValueError("delayed cue: cue_reward needs one reward per cue")
+            if grow_delay is not None or reverse_every is not None:
+                raise ValueError("delayed cue: cue_reward takes no grow_delay or reverse_every")
+        elif cue_reward_shuffle:
+            raise ValueError("delayed cue: cue_reward_shuffle needs cue_reward")
+        self.cue_reward, self.cue_reward_shuffle = cue_reward, bool(cue_reward_shuffle)
         self.seg_corrects = 0
         self.delay_log = []
         self.recent = []                    # grow_delay: outcomes (1/0) of the trials at the current delay
@@ -135,9 +149,14 @@ class DelayedCueEnv:
         self.wait_count = self.wait_inc
         reward = 0.0
         self.last_move = (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift)
-        if self.go:                         # the judged answer
+        if self.go and self.cue_reward is not None:   # the outcome is set by the cue (or at random), not the action
+            j = int(self.rng.integers(self.k)) if self.cue_reward_shuffle else self.cue
+            reward = self.cue_reward[j]
+            ok = reward > 0
+        elif self.go:                       # the judged answer
             ok = int(action) == (self.cue + self.shift) % self.k
             reward = self.correct_reward if ok else self.wrong_reward
+        if self.go:
             self.corrects += ok
             self.seg_corrects += ok
             if self.grow_delay is not None:
