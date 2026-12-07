@@ -44,6 +44,9 @@ ap.add_argument("--frust", type=float, default=0.0, help="frustration generator 
 ap.add_argument("--frust_mode", default="global", choices=["global", "neuron", "thr", "thr_signed"], help="global/neuron: noise x (1 + k F); thr: near-miss neurons lower threshold after failures (leak 0.999/trial); thr_signed: also raise after success")
 ap.add_argument("--quiet", type=float, default=0.0, help="quiet trace Q <- lam Q + (1 - z) e: near-miss neurons")
 ap.add_argument("--quiet_mode", default="neg", choices=["neg", "signed"], help="neg: delta<0 -> w += c|delta|Q; signed: w -= c delta Q")
+ap.add_argument("--nm", type=float, default=0.0, help="near-miss EVENT credit: no spike but V within --nm_margin of thr")
+ap.add_argument("--nm_margin", type=float, default=0.1)
+ap.add_argument("--nm_mode", default="neg", choices=["neg", "signed"])
 ap.add_argument("--cost_floor", type=float, default=0.0, help="cost only on the rate above this floor: per neuron x clip((zrate - f)/f, 0, 1)")
 ap.add_argument("--cost_absd", action="store_true", help="scale the spike cost by the running mean |delta| (fades once solved)")
 ap.add_argument("--np_shuffle", action="store_true", help="control: the noise units get delta permuted across the batch")
@@ -98,6 +101,7 @@ zfbar = np.zeros(L)
 Ffr = 0.0; Fi = np.zeros(n)
 bias = np.zeros(n)                                           # homeostat: intrinsic excitability (kept across trials)                                     # each neuron's running spike rate (per step)
 Gacc = np.zeros((n, L)); Gn = 0
+nmcount = 0.0
 
 for b0 in range(0, a.trials, B):
     cue = rng.integers(2, size=B)
@@ -163,6 +167,10 @@ for b0 in range(0, a.trials, B):
             Pq += (1.0 - z) * psi / (a.Tc + a.D)
         if a.quiet:
             QTr = a.lam * QTr + (1.0 - z)[:, :, None] * e
+        if a.nm:
+            nmz = ((1.0 - z) * (V > thr - a.nm_margin))
+            nmcount += nmz.mean()
+            QTr = a.lam * QTr + nmz[:, :, None] * e
         V -= z * thr
         zc = 0.999 * zc + 0.001 * z.mean(0)
         if a.homeo:
@@ -202,12 +210,13 @@ for b0 in range(0, a.trials, B):
                 bias = 0.999 * bias + a.frust * (neg[:, None] * Pq).mean(0)
             else:
                 bias = bias - a.frust * (dn[:, None] * Pq).mean(0)
-        if a.quiet:
+        if a.quiet or a.nm:
             dq = R - rbar[cue]
-            if a.quiet_mode == "neg":
-                g = g + a.quiet * np.einsum("b,bnl->nl", np.maximum(-dq, 0.0), QTr) / B
+            cq = a.quiet or a.nm
+            if (a.quiet_mode if a.quiet else a.nm_mode) == "neg":
+                g = g + cq * np.einsum("b,bnl->nl", np.maximum(-dq, 0.0), QTr) / B
             else:
-                g = g - a.quiet * np.einsum("b,bnl->nl", dq, QTr) / B
+                g = g - cq * np.einsum("b,bnl->nl", dq, QTr) / B
         v2 = 0.999 * v2 + 0.001 * g * g
         dW = a.sgd * g if a.sgd else a.eta * g / (np.sqrt(v2) + 1e-8)
         if a.drift:
@@ -252,6 +261,7 @@ for b0 in range(0, a.trials, B):
 print(f"drift {a.drift} tag {a.tag:9s} D {a.D:4d} lam {a.lam} seed {a.seed} cost {a.cost}: acc per block "
       + " ".join(f"{r[1]:.2f}" for r in out) + f" | spikes/step/neuron {out[0][2]:.3f} -> {out[-1][2]:.3f}"
       + (f" | noise on cue/delay {nq[0]:.3f}/{nq[1]:.3f} -> {nq[2]:.3f}/{nq[3]:.3f}" if a.npop else ""))
+if a.nm: print(f"near-miss events/step/neuron {nmcount / (a.trials / B * (a.Tc + a.D)):.4f}")
 print(f"W end: cue lines mean {W[:, :2].mean():+.3f}, bg lines mean {W[:, 2:].mean():+.3f}, frac bg<0 {(W[:, 2:] < 0).mean():.2f}")
 if a.align:
     useful = Rfix[:, 0] - Rfix[:, 1]                 # cue 0 line: raise neurons that vote for action 0
