@@ -135,32 +135,33 @@ def test_wipe_codegen():
     kw, code = _build(cfg, LATCH)
     syn = kw["model"]["synapse_dynamics_code"]
     names = [v[0] for v in kw["model"]["vars"]]
-    assert {"LatchF", "LatchL", "LatchSt0", "LatchBandPrev"} <= set(names) and "LatchE" not in names
+    # 2026-12-05 form: a decaying trace LatchT of all samples; at a switch (P crosses 0.5) it overwrites LatchL,
+    # while the state holds only the in-band samples are added to LatchL (undecayed)
+    assert {"LatchT", "LatchL", "LatchPrevOn"} <= set(names) and not {"LatchE", "LatchF", "LatchSt0"} & set(names)
     assert "LatchDL" not in kw["param_vals"]                                   # the long trace does not decay
-    assert "LatchL = LatchF;" in syn and "LatchL += LatchF;" in syn
+    assert "LatchL = LatchT;" in syn and "LatchL += latchS;" in syn
     assert syn.index("const scalar normXi =") < syn.index("const scalar latchN = normXi +")
     assert "ZFilter * latchN" in code
 
 
 def _sim_wipe(g, N, seed, K, b=0.004, sb=0.02, forget=0.08, eps=0.02, tf=200.0):
     """Multi-event toy (latch_sym_nt.py): pre; K x [write, hold, forget, rest x 6]; final write; hold x 3 (evaluated).
-    The synapse update in the generated code's order: band flags from the previous update, start / end of a band
-    period, buffer, credit normXi + LatchL (both unscaled here)."""
+    The synapse update in the generated code's order (2026-12-05 form): band flag from the previous update, the
+    decaying trace T of all samples, at a switch (P crosses 0.5) L = T, while holding L += in-band samples; credit
+    normXi + LatchL (both unscaled here). FD (scratchpad wipe_user_fd.py): 0.89 / 0.86 / 0.84 at K = 0 / 2 / 8."""
     a, rho = np.exp(-1/20), np.exp(-1/30); th, S, k, vt, M = 0.45, 0.05, 0.8, 1.0, 30
     kinds = ["pre"] + (["write", "hold", "forget"] + ["rest"] * 6) * K + ["write", "hold", "hold", "hold"]
     r = np.random.default_rng(seed)
     V = np.zeros(N); Vd = np.zeros(N); P = np.zeros(N); NT = np.zeros(N)
-    F = np.zeros(N); L = np.zeros(N); band = np.zeros(N, bool); bandp = np.zeros(N, bool); st0 = np.zeros(N, bool)
+    T = np.zeros(N); L = np.zeros(N); band = np.zeros(N, bool); prev_on = np.zeros(N, bool)
     dF = np.exp(-1 / tf); zl = np.zeros(N); el = np.zeros(N)
     for t in range(len(kinds) * M):
         m = t // M; kind = kinds[m]
         x = r.random(N) < (0.5 if kind == "write" else 0.1); n = sb * r.normal(size=N); s = x * n / sb**2
         lon = P > 0.5
-        st0 = np.where(band & ~bandp, lon, st0)
-        end = ~band & bandp; sw = end & (lon != st0)
-        L = np.where(sw, F, np.where(end, L + F, L)); F = np.where(end, 0.0, F)
-        F = np.where(band, 1.0, dF) * F + s
-        bandp = band.copy()
+        T = dF * T + s                                       # all samples, decaying (latch_fast_tau)
+        L = np.where(lon != prev_on, T, np.where(band, L + s, L))   # switch: overwrite; holding: in-band samples
+        prev_on = lon
         NT = a * NT + s
         inh = forget if (kind == "forget" and t % M < 10) else 0.0
         sg = 1/(1+np.exp(-(Vd + k*P - th)/S)); Pt = P; P = rho*P + (1-rho)*sg
@@ -244,3 +245,133 @@ def test_spike_cost_det_does_not_leak_latch_code_into_alif_synapses():
 def test_absolute_spike_cost_without_mean():
     _, code = _build(_rule({"preset": "proposed", "spike_cost_det": 0.1, "spike_cost_det_tau": None}), None)
     assert "DeltaG += 0.1 * SCZ * e;" in code and "SCZMean" not in code
+
+
+def test_latch_split_short_to_drift_long_to_eprop():
+    """latch_split (wipe): the TD-credited terms use the short trace (normXi), e-prop's eligibility the long one."""
+    base = {"preset": "proposed", "latch_trace": "wipe", "drift": 1.0, "gradient": 0.0,
+            "eprop": 1.0, "eprop_broadcast": True, "eprop_mod": "surprise"}
+    _, joint = _build(_rule(base), LATCH)
+    _, split = _build(_rule({**base, "latch_split": True}), LATCH)
+    assert "latchN = normXi + " in joint and "LatchZ * latchN;" in joint
+    assert "const scalar latchN = normXi;" in split and "latchN = normXi + " not in split
+    assert "const scalar latchLong = " in split and "LatchL;" in split
+    assert "const scalar e = LatchZ * latchLong;" in split
+    # the drift trace is the same expression on latchN (now the short trace only)
+    drift = [l for l in split.splitlines() if "RLNoiseTrace = Lambda * RLNoiseTrace" in l or "RLNoisePtrace = " in l]
+    assert drift and all("latchN" in l and "latchLong" not in l for l in drift)
+    with pytest.raises(ValueError, match="latch_split"):
+        _rule({"preset": "proposed", "latch_trace": "switch", "latch_split": True})
+
+
+def test_latch_write_action_credit():
+    """latch_write: the held write is the neuron's action - tag = input pattern at the write, held while latched,
+    cleared at a forget; w += lr * c * delta * tag (DeltaG is descended)."""
+    cfg = _rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 2.0})
+    kw, code = _build(cfg, LATCH)
+    assert "if (wOn && WritePrevOn < 0.5) { WriteTag = ZFilter; }" in code
+    assert "else if (!wOn) { WriteTag = 0.0; }" in code
+    assert "- 2.0 * reward * WriteTag" in code and "DeltaG += " in code
+    assert kw["post_neuron_var_refs"]["P_post"] == "P"
+    _, alif = _build(cfg, None)                      # not a latch target: nothing
+    assert "WriteTag" not in alif
+    # the tag logic, step by step: write at t=2 tags that step's input, held through t=5, cleared by the forget at t=6
+    P = [0, 0, 1, 1, 1, 1, 0, 0, 1]
+    Z = [0.1, 0.2, 0.7, 0.3, 0.9, 0.4, 0.5, 0.6, 0.8]
+    tag, prev, tags = 0.0, 0.0, []
+    for p, z in zip(P, Z):
+        on = p > 0.5
+        if on and prev < 0.5:
+            tag = z
+        elif not on:
+            tag = 0.0
+        prev = 1.0 if on else 0.0
+        tags.append(tag)
+    assert tags == [0.0, 0.0, 0.7, 0.7, 0.7, 0.7, 0.0, 0.0, 0.8]
+
+
+def test_latch_write_gate_tag():
+    """latch_write_tag "gate": the tag is E <- Rho E + (1 - Rho) Phi ZFilter (Rho from tau_p), read at the switch."""
+    cfg = _rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 2.0, "latch_write_tag": "gate"})
+    kw, code = _build(cfg, {**LATCH, "tau_p": 30.0})
+    assert "WriteE = WriteRho * WriteE + (1.0 - WriteRho) * Phi_post * ZFilter;" in code
+    assert "if (wOn && WritePrevOn < 0.5) { WriteTag = WriteE; }" in code
+    assert np.isclose(kw["param_vals"]["WriteRho"], np.exp(-1.0 / 30.0))
+    assert kw["post_neuron_var_refs"]["Phi_post"] == "Phi"
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert syn.index("WriteE = ") < syn.index("WriteTag = WriteE")      # this step's E is the one tagged
+    with pytest.raises(ValueError):
+        _rule({"preset": "proposed", "latch_write": 1.0, "latch_write_tag": "x"})
+
+
+def test_spike_write_trace_only_at_spikes():
+    """spike_write: SpkTrace <- l SpkTrace + SCZ e (e-prop's ALIF eligibility with epsA, only at spikes); w += lr c delta
+    SpkTrace. ALIF targets only; its own lambda optional; the spike flag exists without spike_cost_det."""
+    cfg = _rule({"preset": "proposed", "spike_write": 3.0, "spike_write_lambda": 0.999})
+    kw, code = _build(cfg, None)
+    assert "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;" in code
+    assert "SpkTrace = SWLambda * SpkTrace + SCZ * e;" in code
+    assert "DeltaG -= 3.0 * reward * SpkTrace;" in code
+    assert kw["param_vals"]["SWLambda"] == 0.999
+    assert "SCZ = 1.0;" in kw["model"]["post_spike_code"] and "SCZ = 0.0;" in kw["model"]["post_dynamics_code"]
+    assert "SCZMean" not in code                                   # no spike cost: no running mean
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert syn.index("DeltaG -= 3.0 * reward * SpkTrace") < syn.index("SpkTrace = SWLambda")   # delta credits the past
+    assert syn.index("SpkTrace = SWLambda") < syn.index("epsilonA = ")                          # e before epsA update
+    _, c2 = _build(_rule({"preset": "proposed", "spike_write": 3.0}), None)
+    assert "SpkTrace = Lambda * SpkTrace + SCZ * e;" in c2
+    _, latch = _build(_rule({"preset": "proposed", "spike_write": 3.0, **SOMA}), LATCH)
+    assert "SpkTrace" not in latch                                  # latch synapses: latch_write instead
+    with pytest.raises(ValueError):
+        _rule({"preset": "proposed", "spike_write": 1.0, "spike_write_lambda": 1.5})
+
+
+def test_latch_write_cost_paid_once_at_the_write():
+    cfg = _rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 2.0, "latch_write_cost": 0.1})
+    _, code = _build(cfg, LATCH)
+    assert "if (wOn && WritePrevOn < 0.5) { WriteTag = ZFilter; DeltaG += 0.2 * WriteTag; }" in code
+
+
+def test_spike_event_only_touches_synapses_at_postsynaptic_spikes():
+    """spike_event: no synapse dynamics; per-neuron delta accumulator; at a post spike each synapse collects T * K,
+    writes psi * ZFilter, pays the cost and applies a lazy Adam step. Other learning terms are refused."""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    cfg = _rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "spike_write": 2.0, "spike_write_lambda": 0.99,
+                 "spike_cost_det": 0.5, "spike_cost_det_tau": None, "spike_event": True, "local": None})
+    opt = SimpleNamespace(alpha=1e-4, beta1=0.9, beta2=0.999, epsilon=1e-8)
+    kw = build_td_hidden_model(cfg, c_reg=0.0, alpha=0.9, rho=0.97, f_target=0.01, alpha_fav=0.999, v_thresh=1.0,
+                               td_lambda=0.95, optimiser=opt)
+    m = kw["model"]
+    assert "synapse_dynamics_code" not in m
+    assert "SwK += SwLam * (TdE_post + PRew_post);\nSwLam *= SWLam;" in m["post_dynamics_code"]
+    assert "SwKp = SwK;" in m["post_spike_code"] and "SwPsi = Psi;" in m["post_spike_code"]
+    code = m["post_spike_syn_code"]
+    assert "const scalar e = SwPsi * ZFilter;" in code and "-SWc * SpT * SwKp + SWCost * e" in code
+    assert "SwM = pow(SWB1, dS) * SwM" in code
+    names = {v[0] for v in m["vars"]}
+    assert {"g", "SpT", "SwTL", "SwM", "SwV"} <= names and "SpkTrace" not in names and "epsilonA" not in names
+    assert kw["param_vals"]["SWLam"] == 0.99 and kw["param_vals"]["SWAlpha"] == 1e-4
+    with pytest.raises(ValueError):
+        _rule({"preset": "proposed", "drift": 1.0, "spike_write": 1.0, "spike_event": True})
+
+
+def test_spike_event_equals_per_step_trace_credit():
+    """The per-neuron accumulator reproduces the per-step rule exactly: per step, credit delta_t x the trace before
+    this step's write, then T <- lam T + z e. Event form: K += Lam delta; Lam *= lam every step; at a spike the
+    synapse collects T K, T <- Lam T + e, K = 0, Lam = 1 (post dynamics run before the spike code)."""
+    rng = np.random.default_rng(0)
+    lam, n = 0.97, 400
+    z = rng.random(n) < 0.05; e = rng.random(n); delta = rng.normal(size=n)
+    T = 0.0; ref = 0.0
+    for t in range(n):
+        ref += delta[t] * T
+        T = lam * T + z[t] * e[t]
+    T = 0.0; got = 0.0; K = 0.0; Lam = 1.0
+    for t in range(n):
+        K += Lam * delta[t]; Lam *= lam          # post dynamics
+        if z[t]:                                 # post spike code, then the synapses' post-spike code
+            got += T * K; T = Lam * T + e[t]
+            K, Lam = 0.0, 1.0
+    got += T * K                                 # credit still pending at the end (delivered at the next spike)
+    assert np.isclose(got, ref)

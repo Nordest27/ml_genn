@@ -1,0 +1,133 @@
+{
+  "hid_e": 20,
+  "hid_i": 15,
+  "fan_in": 50,
+  "backend": null,
+  "monitor": false,
+  "monitor_every": 20000,
+  "hidden_rule": {
+    "preset": "proposed",
+    "drift": 1.0,
+    "gradient": 0.0,
+    "center_drift": false,
+    "log_syn_sigma": -5,
+    "noise_adapt_tau": 300,
+    "local": {
+      "route": "GRADIENT_INSTANT",
+      "dv": 0.0,
+      "vreg": 0.1,
+      "rate": 0.0,
+      "decorr": 0.0,
+      "spike_cost": 0.1,
+      "contrast": 1.0,
+      "contrast_route": "GRADIENT_TRACE"
+    }
+  },
+  "toroidal": "local",
+  "local": {
+    "sigma_cells": 0.75,
+    "p_max": 0.791,
+    "input_sigma_cells": 1.0,
+    "inhibition_scale": 7.963,
+    "feedforward_inhibition": false,
+    "p_global": 0.0,
+    "inhibition_sigma_ratio": 1.891,
+    "input_sigma_ref": "source"
+  },
+  "min_episodes": 0,
+  "trace_log": false,
+  "episodic_traces": false,
+  "entropy_bonus": 0.0,
+  "headless": null,
+  "delayed_cue": {
+    "delay": 0,
+    "segment_trials": 50,
+    "go_level": 0.0,
+    "noise": 0.1,
+    "grow_delay": {
+      "threshold": 0.75,
+      "max": 1000,
+      "window": 200
+    },
+    "xor": true
+  },
+  "dale": {
+    "every_episodes": 1,
+    "local": true,
+    "connections": "inhibitory"
+  },
+  "ei_layers": 2,
+  "network": {
+    "input": {
+      "mean_scale": 0.2725751766572225,
+      "sd_scale": 0.13628758832861124
+    },
+    "layers": [
+      {
+        "e": 20,
+        "latch": {
+          "kappa": 0.0,
+          "kappa_sd": 0.6
+        },
+        "to_next": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 2.067815588166857,
+          "sd_scale": 0.4135631176333714
+        },
+        "to_next_i": {
+          "sigma_cells": 0.6,
+          "p_global": 0.0,
+          "mean_scale": 0.25,
+          "sd_scale": 0.05
+        },
+        "rule": {
+          "preset": "proposed",
+          "drift": 1.0,
+          "gradient": 0.0,
+          "log_syn_sigma": -5,
+          "center_drift": false,
+          "latch_trace": "pathwise",
+          "latch_band": 1.0,
+          "local": {
+            "route": "GRADIENT_INSTANT",
+            "dv": 0.0,
+            "vreg": 0.0,
+            "rate": 0.0,
+            "decorr": 0.1,
+            "spike_cost": 0.1,
+            "contrast": 0.0,
+            "contrast_route": "GRADIENT_TRACE"
+          }
+        },
+        "optimiser": {
+          "lr": 1e-06
+        }
+      },
+      {
+        "from_input": false,
+        "optimiser": {
+          "lr": 1e-06
+        }
+      }
+    ],
+    "fields": null
+  },
+  "probe": {
+    "moves": 3000,
+    "counts": true,
+    "every": 50000
+  },
+  "dump_weights": true,
+  "logit_centre": {
+    "tau": 120.87795739729866
+  },
+  "td_lambda_env": 0.2,
+  "lr": 1e-05,
+  "gamma_env": 0.5,
+  "max_timesteps": 60000000,
+  "_meta": {
+    "local_config": false,
+    "note": "XOR, current [M, L] network"
+  }
+}

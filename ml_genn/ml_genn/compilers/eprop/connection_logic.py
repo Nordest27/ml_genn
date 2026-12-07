@@ -303,7 +303,10 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         local_params=isinstance(target_neuron, BlackBoxALIF),
         refrac_gated=((isinstance(target_neuron, AdaptiveLeakyIntegrateFire) or dual or latch)
                       and target_neuron.tau_refrac is not None and not target_neuron.integrate_during_refrac),
-        latch=({"theta_p": target_neuron.theta_p, "s": target_neuron.s, "dt": compiler.dt} if latch else None))
+        latch=({"theta_p": target_neuron.theta_p, "s": target_neuron.s, "tau_p": target_neuron.tau_p,
+               "dt": compiler.dt} if latch else None),
+        optimiser=compiler._population_optimisers.get(conn.target(), compiler._optimiser))
+    spike_event = bool(getattr(rule, "spike_event", False)) and not latch   # applies its own optimiser at spikes
     kw["var_vals"]["g"] = connect_snippet.weight
     if dual:
         retarget_dual_synapse(kw)
@@ -318,8 +321,8 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         if frozen is not None:
             return frozen
         print(f"[frozen] {conn.name}: lr 0 but the plastic model is kept ({why})")
-    event = False
-    if rule.event_driven:
+    event = spike_event
+    if rule.event_driven and not spike_event:
         from .event_rule import make_event_driven, event_supported
         from .event_eprop import make_event_driven_eprop, eprop_supported
         lam = rule.trace_lambda if rule.trace_lambda is not None else compiler.td_lambda

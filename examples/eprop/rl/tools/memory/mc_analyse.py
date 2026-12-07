@@ -3,6 +3,7 @@ move: frac = M E neurons active (count >= 2); keep = how much of the cue's own p
 minus the mean over cues) survives to the end of the delay (correlation of the cue-specific mean patterns);
 dec = one-vs-rest decoding of that cue from M (balanced accuracy, ridge LDA, 5-fold).
 usage: mc_analyse.py RUN ..."""
+import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")); import probe_io  # noqa: E402
 import sys, glob, numpy as np
 def ovr(X, y, folds=5, lam=1.0):
     n = len(y); idx = np.random.default_rng(0).permutation(n); pred = np.zeros(n, bool)
@@ -14,7 +15,7 @@ def ovr(X, y, folds=5, lam=1.0):
     return 0.5 * ((pred[y == 1] == 1).mean() + (pred[y == 0] == 0).mean())
 for run in sys.argv[1:]:
     run = run.rstrip("/")
-    try: P = np.load(glob.glob(f"{run}/outputs/*_probe.npz")[0])
+    try: P = probe_io.load(glob.glob(f"{run}/outputs/*_probe.npz")[0])
     except IndexError: print(run.split("/")[-1], "no probe"); continue
     labels = [str(l) for l in P["labels"]]; sizes = P["sizes"]
     edges = dict(zip(labels, zip(np.r_[0, np.cumsum(sizes)][:-1], np.cumsum(sizes)))); a0, a1 = edges["L1_E"]

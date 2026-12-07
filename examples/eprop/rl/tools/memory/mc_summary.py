@@ -1,12 +1,13 @@
 """Per arm (run-name prefix), per seed: at the last probe window, keep and one-vs-rest decoding of the significant
 cues (0 good, 1 bad) minus the neutral ones (2-5), and the change of keep over training (last - first window).
 usage: mc_summary.py DIR PREFIX [PREFIX ...]"""
+import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")); import probe_io  # noqa: E402
 import sys, glob, numpy as np
 sys.argv, D, prefixes = sys.argv[:1], sys.argv[1], sys.argv[2:]
 src = open(__file__.replace("mc_summary.py", "mc_analyse.py")).read()
 ovr = None; exec(src.split("for run in sys.argv")[0])
 def measures(run, k):
-    P = np.load(glob.glob(f"{run}/outputs/*_probe.npz")[0]); labels = [str(l) for l in P["labels"]]; sizes = P["sizes"]
+    P = probe_io.load(glob.glob(f"{run}/outputs/*_probe.npz")[0]); labels = [str(l) for l in P["labels"]]; sizes = P["sizes"]
     edges = dict(zip(labels, zip(np.r_[0, np.cumsum(sizes)][:-1], np.cumsum(sizes)))); a0, a1 = edges["L1_E"]
     K = len(P["window_starts"]); k = K - 1 if k == -1 else k
     Y = P[f"w{k}_y"]; C = P[f"w{k}_counts"].astype(float)[:, a0:a1]

@@ -1,0 +1,74 @@
+[
+ {
+  "name": "latch_pathwise_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_fixed16.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_fixed16.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_frozenM_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_frozenM_fixed16.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_pathwise_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_fixed16.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_fixed16.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_frozenM_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_frozenM_fixed16.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_pathwise_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_fixed16.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_fixed16.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_frozenM_fixed16",
+  "config": "configs/latch_trace_2026-12-06/latch_frozenM_fixed16.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ }
+]

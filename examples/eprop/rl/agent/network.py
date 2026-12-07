@@ -137,6 +137,12 @@ class LayerSpec:
                                                                             # (type "none": no recurrence)
     internal_i: Optional[ConnSpec] = None                      # ... the two from the I population (None: internal)
     to_next: ConnSpec = field(default_factory=ConnSpec)        # this layer -> next layer (E and I sources)
+    to_skip: ConnSpec = field(default_factory=lambda: ConnSpec(type="none"))   # this layer -> layer k + 2's E and I
+                                                               # (skipping the next layer; "none": no skip). A dict
+                                                               # starts from to_next's settings. E.g. [M1, L1, M2]:
+                                                               # M1 -> L1 -> M2 plus M1 -> M2 (2026-12-06)
+    to_skip_i: Optional[ConnSpec] = None                       # ... from the I population (None: to_next_i, the
+                                                               # forward I projection's settings, else to_skip)
     to_next_i: Optional[ConnSpec] = None                       # ... from the I population only (None: to_next). The
                                                                # inhibitory scale is x3, so with equal rates the
                                                                # feedforward inhibition outweighs the excitation 3:1;
@@ -363,6 +369,10 @@ class NetworkSpec:
                                      # ["policy_field"]: the motor neurons) gets k credit connections from each source
                                      # population (labels) and self_k from its own population (random, no
                                      # self-connection), weights 0, into ISynCredit
+    relevance: Optional[dict] = None   # learned credit relevance gate (hidden_rule.relevance): same keys as credit
+                                     # (default sources: every hidden population, k 16, self_k 0). Each wiring is made
+                                     # twice, with the same sources: relevance connections (ISynRel) and their placebo
+                                     # twins (ISynRelP), weights 0
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
@@ -869,6 +879,26 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                                                          tgt_sheet=spec.layers[k + 1].e_shape,
                                                          centre_offsets=offsets),
                                exc_inh_sign=sign)
+        # layer k -> layer k+2 (skip: e.g. M1 -> M2 past L1), into every population of layer k+2
+        for k in range(len(layers)):
+            ls = spec.layers[k]
+            if ls.to_skip.type == "none" and (ls.to_skip_i is None or ls.to_skip_i.type == "none"):
+                continue
+            if k + 2 >= len(layers):
+                raise ValueError(f"to_skip: layer {k + 1} has no layer k + 2 (only {len(layers)} layers)")
+            # from I only as the forward projection does (feedforward_inhibition False: to_next_i "none")
+            skip_i = ls.to_skip_i if ls.to_skip_i is not None else (
+                ls.to_next_i if ls.to_next_i is not None else ls.to_skip)
+            sources = [(p, sh, f, sg, ls.to_skip) for p, sh, f, sg in src_pops(k)] + [
+                (layers[k][1], ls.i_shape, ls.fan_in_i, -1, skip_i)]
+            for src, src_shape, fan, sign, conn in sources:
+                if conn.type == "none":
+                    continue
+                for target in lpops(k + 2):
+                    Connection(src, target, connectivity(into(target, conn, k + 2, sign), src_shape, sign, fan,
+                                                         ls.sigma, tgt_shape=target.shape, src_sheet=ls.e_shape,
+                                                         tgt_sheet=spec.layers[k + 2].e_shape),
+                               exc_inh_sign=sign)
         # layer k -> layer k-1 (backward: with to_next a 3D volume with local connections in both depth directions)
         for k in range(1, len(layers)):
             ls = spec.layers[k]
@@ -1041,6 +1071,8 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
             motor_pop[0].pool_bias = True
     if spec.credit is not None:
         add_credit_connections(built, spec.credit)
+    if spec.relevance is not None:
+        add_relevance_connections(built, spec.relevance)
     return built
 
 
@@ -1112,7 +1144,8 @@ def add_local_noise(built, cfg, spec):
 def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
-    special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back")
+    special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
+               "is_relevance", "is_relevance_placebo")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1183,7 +1216,8 @@ def add_reward_links(built, cfg, spec=None):
             c.is_signal = True
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
-        special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back")
+        special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
+               "is_relevance", "is_relevance_placebo")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1387,6 +1421,54 @@ def add_credit_connections(built, cfg):
                 c.is_credit = True
 
 
+def add_relevance_connections(built, cfg):
+    """Relevance connections for the learned credit relevance gate (see NetworkSpec.relevance and
+    HiddenRuleConfig.relevance): as the credit connections (fixed in-degree, uniformly random sources, weight 0), each
+    wiring made twice - marked is_relevance (ISynRel, predicting the neuron's relevance target) and
+    is_relevance_placebo (ISynRelP, predicting its placebo); the same sources, so the placebo is a fair null."""
+    unknown = set(cfg) - {"sources", "k", "self_k", "seed", "targets"}
+    if unknown:
+        raise KeyError(f"network.relevance: unknown keys {sorted(unknown)}")
+    by_label = {lab: pop for pop, lab in built.labels.items()}
+    alif = [p for p in built.hidden if isinstance(p.neuron, AdaptiveLeakyIntegrateFire)]
+    sources = list(cfg.get("sources", [built.labels[p] for p in built.hidden]))
+    missing = [lab for lab in sources if lab not in by_label]
+    if missing:
+        raise KeyError(f"network.relevance: unknown source populations {missing} (have {sorted(by_label)})")
+    k, self_k = int(cfg.get("k", 16)), int(cfg.get("self_k", 0))
+    rng = np.random.default_rng(int(cfg.get("seed", 0)))
+    targets = alif
+    if cfg.get("targets", "all") != "all":
+        wanted = list(cfg["targets"])
+        bad = [lab for lab in wanted if lab not in by_label or by_label[lab] not in alif]
+        if bad:
+            raise KeyError(f"network.relevance.targets: {bad} are not hidden ALIF populations "
+                           f"(have {sorted(built.labels[p] for p in alif)})")
+        targets = [by_label[lab] for lab in wanted]
+    with built.network:
+        for tgt in targets:
+            n_t = int(np.prod(tgt.shape))
+            plan = [(by_label[lab], k, lab) for lab in sources if by_label[lab] is not tgt]
+            plan += [(tgt, self_k if built.labels[tgt] not in sources else max(self_k, k), "self")]
+            for src, kk, lab in plan:
+                n_s = int(np.prod(src.shape))
+                same = src is tgt
+                kk = min(kk, n_s - (1 if same else 0))
+                if kk <= 0:
+                    continue
+                order = rng.random((n_t, n_s)).argsort(1)
+                if same:   # drop each target's own index, keep the first kk of the rest
+                    order = np.stack([row[row != j][:kk] for j, row in enumerate(order)])
+                else:
+                    order = order[:, :kk]
+                pre, post = order.ravel(), np.repeat(np.arange(n_t), kk)
+                name = f"relevance_{lab}_to_{built.labels[tgt]}"
+                c = Connection(src, tgt, Explicit(pre, post, 0.0), name=name)
+                c.is_relevance = True
+                c = Connection(src, tgt, Explicit(pre, post, 0.0), name=f"{name}_placebo")
+                c.is_relevance_placebo = True
+
+
 # --------------------------------------------------------------------------------------------------------------
 def _shape(x, channels):
     if isinstance(x, int):
@@ -1406,8 +1488,11 @@ def _merge(obj, d):
             raise KeyError(f"{type(obj).__name__} has no field '{k}' (fields: {sorted(names)})")
         cur = getattr(obj, k)
         off = cur is None or getattr(cur, "type", None) == "none"
-        if off and k in ("to_next_i", "to_prev") and isinstance(v, dict):
+        if off and k in ("to_next_i", "to_prev", "to_skip") and isinstance(v, dict):
             cur = obj.to_next                   # inhibitory feedforward / backward: start from the to_next settings
+        if off and k == "to_skip_i" and isinstance(v, dict):
+            cur = kw.get("to_skip", obj.to_skip) if getattr(kw.get("to_skip", obj.to_skip), "type", "none") != "none" \
+                else obj.to_next
         if off and k == "to_prev_i" and isinstance(v, dict):
             cur = obj.to_prev if getattr(obj.to_prev, "type", "none") != "none" else obj.to_next
         if off and k == "conn_i" and isinstance(v, dict):
@@ -1578,6 +1663,7 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
                 base = (hp.get("network") or {}).get("fields", {}) or {}
                 mr = base.get("rule") or hp.get("hidden_rule") or {"preset": "proposed"}
             mr = {"preset": mr} if isinstance(mr, str) else dict(mr)
+            mr.pop("spike_event", None)
             mr["pool_noise"] = True
             spec = replace(spec, motor_rule=mr)
         if hl.get("motor_rule"):    # overrides of the motor pools' own rule (on top of the fields' / hidden rule)
@@ -1586,6 +1672,7 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
                 base = (hp.get("network") or {}).get("fields", {}) or {}
                 mr = base.get("rule") or hp.get("hidden_rule") or {"preset": "proposed"}
             mr = {"preset": mr} if isinstance(mr, str) else dict(mr)
+            mr.pop("spike_event", None)   # the strict event-only hidden mode cannot carry the pools' own terms
             mr.update(dict(hl["motor_rule"]))
             spec = replace(spec, motor_rule=mr)
         if spec.motor_rule is not None and (hl.get("pool_credit") or hl.get("motor_rule")):
@@ -1664,7 +1751,8 @@ def add_threshold_twins(built, spec, seed=12345):
     threshold integrator M (connection flag is_threshold; the compiler routes it to ISynM)."""
     from ml_genn.connectivity import Explicit
     rng = np.random.default_rng(seed)
-    skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold")
+    skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold",
+            "is_relevance", "is_relevance_placebo")
     with built.network:
         for k, ls in enumerate(spec.layers):
             if ls.dual is None:

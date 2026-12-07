@@ -1,0 +1,221 @@
+"""Does "was it worth firing" work on ALIF? Spike-gated e-prop eligibility into a long trace, credited by a delayed reward.
+
+Trial: cue (line 0 or 1, Poisson) for Tc steps while the hidden ALIF units integrate; their spike counts in that window
+x a FIXED random readout give the action logits; the reward (+1 correct / -1) arrives D steps later (nothing happens
+in between: the hidden units keep running on background input, so their later spikes are unrelated to the decision).
+Only hidden learning can raise accuracy (the readout is fixed).
+
+ALIF:  V <- alpha V + W x + noise;  thr = 1 + beta A;  z = V > thr;  V -= z thr;  A <- rho A + z
+e-prop: ZF <- alpha ZF + x;  psi = gamma max(0, 1 - |V - thr|);  e = psi (ZF - beta epsA);
+        epsA <- psi ZF + (rho - psi beta) epsA
+Tags:   spike  : Tr <- lam Tr + z e        (the user's rule: only at spikes)
+        spike_noA: the same with e = psi ZF (no adaptation term)
+        every  : Tr <- lam Tr + e          (three-factor e-prop, every step)
+        none
+Update at the reward: W += eta (R - Rbar) Tr - eta c sum_spikes z e (per-spike cost, paid as it happens). Optimiser:
+plain SGD with a per-synapse RMS normalisation (as Adam-like), so tags of different scale are comparable."""
+import argparse
+
+import numpy as np
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA"])
+ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--ro", type=float, default=0.3, help="readout scale")
+ap.add_argument("--freeze_bg", action="store_true")
+ap.add_argument("--cost_rel", action="store_true", help="cost on (z - zbar) e: only spikes above the neuron's own rate")
+ap.add_argument("--drift", type=float, default=0.0, help="weight of the noise-estimated drift term (own RMS normaliser)")
+ap.add_argument("--drift_lam", type=float, default=0.95)
+ap.add_argument("--nhomeo", type=float, default=0.0, help="ours: c_H mean|delta| min(0, psibar - target) on the drift trace")
+ap.add_argument("--nhomeo_warm", type=int, default=1000, help="trials before each neuron captures its own psibar as target")
+ap.add_argument("--npop", type=int, default=0, help="noise population size (LMAN-like; fixed weights onto the hidden units)")
+ap.add_argument("--np_rate", type=float, default=0.05, help="noise unit base firing probability per step")
+ap.add_argument("--np_w", type=float, default=0.6, help="noise -> hidden weight scale (fixed, positive, random)")
+ap.add_argument("--np_gate", default="all", choices=["all", "cue"], help="'cue': noise only during the cue window (oracle)")
+ap.add_argument("--np_learn", type=float, default=0.0, help="learned noise: context -> noise weights, (z - p) x tag, this lr")
+ap.add_argument("--np_lam", type=float, default=0.999)
+ap.add_argument("--np_type", default="bern", choices=["bern", "tele"], help="tele: stochastic latch, switches on with p_on(context), holds, off with --np_off")
+ap.add_argument("--np_off", type=float, default=1 / 30, help="telegraph switch-off probability per step")
+ap.add_argument("--np_amp", type=float, default=0.15, help="telegraph drive while on (x fixed random weights)")
+ap.add_argument("--np_rule", default="score", choices=["score", "event"], help="score: (z - p) x every step; event: z x only at events")
+ap.add_argument("--np_cost", type=float, default=0.0, help="per-event cost for the noise units")
+ap.add_argument("--cost_absd", action="store_true", help="scale the spike cost by the running mean |delta| (fades once solved)")
+ap.add_argument("--np_stop", type=int, default=0, help=">0: silence the noise units from this trial on (does the hidden pathway keep it?)")
+ap.add_argument("--np_tdecay", type=float, default=0.0, help=">0: the noise trace is carried across trials, x this per trial")
+ap.add_argument("--np_base_lr", type=float, default=0.0, help=">0: the noise units' own (slow) per-cue baseline; 0 = the critic")
+ap.add_argument("--homeo", type=float, default=0.0, help="intrinsic threshold bias step towards --target")
+ap.add_argument("--target", type=float, default=0.03, help="homeostat target rate (spikes/step)")
+ap.add_argument("--cue_only", action="store_true", help="oracle: only cue-window spikes write the trace")
+ap.add_argument("--sgd", type=float, default=0.0, help="plain SGD with this lr instead of the RMS-normalised step")
+ap.add_argument("--pre_c", action="store_true", help="centre the presynaptic trace by its running mean")
+ap.add_argument("--oracle", type=float, default=0.0, help="set the cue weights to w0 +- k along the useful direction")
+ap.add_argument("--trials", type=int, default=6000)
+ap.add_argument("--batch", type=int, default=20)
+ap.add_argument("--n", type=int, default=40)
+ap.add_argument("--nb", type=int, default=20)
+ap.add_argument("--Tc", type=int, default=30)
+ap.add_argument("--D", type=int, default=0, help="reward delay (steps after the decision window)")
+ap.add_argument("--lam", type=float, default=0.999)
+ap.add_argument("--eta", type=float, default=0.003)
+ap.add_argument("--cost", type=float, default=0.0)
+ap.add_argument("--beta", type=float, default=1.0)
+ap.add_argument("--noise", type=float, default=0.3)
+ap.add_argument("--block", type=int, default=1000)
+ap.add_argument("--align", action="store_true", help="no learning: accumulate the update and compare with the useful direction")
+a = ap.parse_args()
+
+rng = np.random.default_rng(a.seed)
+L, n, B = 2 + a.nb, a.n, a.batch
+alpha, rho, gamma = np.exp(-1 / 20), np.exp(-1 / 200), 0.3
+W = rng.normal(0.15, 0.1, (n, L))
+Rfix = rng.normal(0, 1, (n, 2)) / np.sqrt(n) * a.ro          # fixed random readout of spike counts
+v2 = np.full((n, L), 1e-6)
+if a.npop:
+    Wn = np.abs(rng.normal(a.np_w, a.np_w * 0.5, (n, a.npop))) * (rng.random((n, a.npop)) < 0.3)   # fixed noise -> hidden
+    Un = np.zeros((a.npop, L)); bn = np.full(a.npop, np.log(a.np_rate / (1 - a.np_rate)))       # context -> noise logits
+    v2n = np.full((a.npop, L), 1e-6); v2b = np.full(a.npop, 1e-6)
+if a.oracle:
+    u = np.sign(Rfix[:, 0] - Rfix[:, 1]); W[:, 0] = np.maximum(0.15 + a.oracle * u, 0); W[:, 1] = np.maximum(0.15 - a.oracle * u, 0)                                   # RMS normaliser
+rbar, out, accs, rates = np.zeros(2), [], [], []
+rbn = np.zeros(2)
+zbar = np.full(n, 0.05)
+zc = np.full(n, 0.05)
+psibar = np.zeros(n)
+psitgt = None
+absd = 0.5
+v2h = np.full((n, L), 1e-6)
+v2d = np.full((n, L), 1e-6)                                        # running rate for the relative cost
+zfbar = np.zeros(L)
+bias = np.zeros(n)                                           # homeostat: intrinsic excitability (kept across trials)                                     # each neuron's running spike rate (per step)
+Gacc = np.zeros((n, L)); Gn = 0
+
+for b0 in range(0, a.trials, B):
+    cue = rng.integers(2, size=B)
+    V = np.zeros((B, n)); A = np.zeros((B, n)); ZF = np.zeros((B, L)); epsA = np.zeros((B, n, L))
+    NT = np.zeros((B, n)); DTr = np.zeros((B, n, L)); HTr = np.zeros((B, n, L))
+    if a.npop:
+        if a.np_tdecay and b0 > 0:
+            NTr *= a.np_tdecay; NTb *= a.np_tdecay
+        else:
+            NTr = np.zeros((B, a.npop, L)); NTb = np.zeros((B, a.npop))
+        nfire = 0.0; sN = np.zeros((B, a.npop)); ncnt = np.zeros((B, a.npop, L)); ncb = np.zeros((B, a.npop)); ncue = 0.0; ndel = 0.0
+    Tr = np.zeros((B, n, L)); costg = np.zeros((B, n, L)); cnt = np.zeros((B, n)); nspk = 0.0
+    for t in range(a.Tc + a.D):
+        rate = np.full((B, L), 0.05)
+        if t < a.Tc:
+            rate[np.arange(B), cue] = 0.4
+        x = (rng.random((B, L)) < rate).astype(float)
+        ZF = alpha * ZF + x
+        zfbar = 0.9995 * zfbar + 0.0005 * ZF.mean(0)
+        ZFc = ZF - zfbar if a.pre_c else ZF
+        xi = a.noise * rng.normal(size=(B, n))
+        Iin = x @ W.T
+        if a.npop:
+            on_n = ((a.np_gate == "all") or (t < a.Tc)) and not (a.np_stop and b0 >= a.np_stop)
+            pn = 1.0 / (1.0 + np.exp(-(x @ Un.T + bn))) if on_n else np.zeros((B, a.npop))
+            if a.np_type == "tele":                            # stochastic latch: the switch-on is the action
+                free = 1.0 - sN
+                zn = free * (rng.random((B, a.npop)) < pn)
+                pn = free * pn
+                sN = np.maximum(sN * (rng.random((B, a.npop)) >= a.np_off), zn)
+                Iin = Iin + a.np_amp * sN @ Wn.T
+                held = sN
+            else:
+                zn = (rng.random((B, a.npop)) < pn).astype(float)
+                Iin = Iin + zn @ Wn.T
+                held = zn
+            nfire += held.mean()
+            if t < a.Tc: ncue += held.mean() / a.Tc
+            else: ndel += held.mean() / max(a.D, 1)
+            if a.np_learn:                                     # the noise units' own events as actions
+                sc = zn - pn if a.np_rule == "score" else zn
+                NTr = a.np_lam * NTr + sc[:, :, None] * x[:, None, :]
+                NTb = a.np_lam * NTb + sc
+                ncnt += zn[:, :, None] * x[:, None, :]; ncb += zn
+        V = alpha * V + Iin + xi
+        NT = alpha * NT + xi                                   # the noise as it sits in V
+        thr = 1.0 + a.beta * A - bias
+        psi = gamma * np.maximum(0.0, 1.0 - np.abs(V - thr))
+        if a.tag == "spike_noA":
+            e = psi[:, :, None] * ZFc[:, None, :]
+        else:
+            e = psi[:, :, None] * (ZFc[:, None, :] - a.beta * epsA)
+        epsA = psi[:, :, None] * ZFc[:, None, :] + (rho - psi * a.beta)[:, :, None] * epsA
+        if a.drift or a.nhomeo:                                # drift: (psi - psibar) pre normXi, short trace
+            DTr = a.drift_lam * DTr + ((psi - psibar)[:, :, None] * ZF[:, None, :] * (NT / a.noise ** 2)[:, :, None])
+            psibar = 0.999 * psibar + 0.001 * psi.mean(0)
+            HTr += DTr / (a.Tc + a.D)                          # the homeostat is applied every step: mean trace
+        z = (V > thr).astype(float)
+        V -= z * thr
+        zc = 0.999 * zc + 0.001 * z.mean(0)
+        if a.homeo:
+            bias += a.homeo * (a.target - z.mean(0))
+        A = rho * A + z
+        if t < a.Tc:
+            cnt += z
+        nspk += z.mean()
+        if a.tag in ("spike_c", "spike_cA"):                  # was this spike more than usual: (z - zbar) e
+            ee = e if a.tag == "spike_c" else psi[:, :, None] * ZFc[:, None, :]
+            Tr = a.lam * Tr + (z - zbar)[:, :, None] * ee
+            costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
+            zbar = 0.999 * zbar + 0.001 * z.mean(0)
+        if a.tag in ("spike", "spike_noA"):
+            Tr = a.lam * Tr + (0.0 if (a.cue_only and t >= a.Tc) else 1.0) * z[:, :, None] * e
+            costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
+        elif a.tag == "every":
+            Tr = a.lam * Tr + e
+            costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
+    logits = cnt @ Rfix
+    if b0 == 0: print("logit gap std", round(float((logits[:, 1] - logits[:, 0]).std()), 2))
+    p = np.exp(logits - logits.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
+    act = (rng.random(B) < p[:, 1]).astype(int)
+    R = np.where(act == cue, 1.0, -1.0)
+    if a.align:
+        Gacc += np.einsum("b,bnl->nl", R - rbar[cue], Tr); Gn += B
+    if (a.tag != "none" or a.drift or a.nhomeo) and not a.align:
+        g = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0)
+        v2 = 0.999 * v2 + 0.001 * g * g
+        dW = a.sgd * g if a.sgd else a.eta * g / (np.sqrt(v2) + 1e-8)
+        if a.drift:
+            gd = np.einsum("b,bnl->nl", R - rbar[cue], DTr) / B
+            v2d = 0.999 * v2d + 0.001 * gd * gd
+            dW -= a.drift * a.eta * gd / (np.sqrt(v2d) + 1e-8)       # descended, as DeltaG in ml_genn: good -> less psi (freeze), bad -> more (explore)
+        if a.nhomeo and psitgt is not None:                   # descended: below target -> raise sensitivity
+            dev = np.minimum(psibar - psitgt, 0.0)
+            gh = absd * dev[:, None] * HTr.mean(0)
+            v2h = 0.999 * v2h + 0.001 * gh * gh
+            dW -= a.nhomeo * a.eta * gh / (np.sqrt(v2h) + 1e-8)
+        if a.freeze_bg:
+            dW[:, 2:] = 0.0
+        if a.npop and a.np_learn:                             # learned noise: fast, its own normaliser
+            dn = R - (rbn[cue] if a.np_base_lr else rbar[cue])
+            gn = np.einsum("b,bkl->kl", dn, NTr) / B - a.np_cost * ncnt.mean(0); gb = (dn[:, None] * NTb).mean(0) - a.np_cost * ncb.mean(0)
+            v2n = 0.999 * v2n + 0.001 * gn * gn; v2b = 0.999 * v2b + 0.001 * gb * gb
+            Un += a.np_learn * gn / (np.sqrt(v2n) + 1e-8); bn += a.np_learn * gb / (np.sqrt(v2b) + 1e-8)
+        W += dW
+    absd = 0.99 * absd + 0.01 * np.abs(R - rbar[cue]).mean()
+    if a.nhomeo and psitgt is None and b0 + B >= a.nhomeo_warm:
+        psitgt = np.maximum(psibar.copy(), 1e-4)
+    for c in (0, 1):                                          # the noise units' slow baseline
+        if a.np_base_lr and (cue == c).any():
+            rbn[c] += a.np_base_lr * (R[cue == c].mean() - rbn[c])
+    for c in (0, 1):                                          # the critic: V(cue)
+        if (cue == c).any():
+            rbar[c] += 0.02 * (R[cue == c].mean() - rbar[c])
+    accs += list(R > 0); rates.append(nspk / (a.Tc + a.D))
+    if a.npop:
+        if b0 == 0: nq = [ncue, ndel, 0, 0]
+        nq[2], nq[3] = ncue, ndel
+    if (b0 + B) % a.block == 0:
+        out.append((b0 + B, np.mean(accs), np.mean(rates))); accs, rates = [], []
+
+print(f"drift {a.drift} tag {a.tag:9s} D {a.D:4d} lam {a.lam} seed {a.seed} cost {a.cost}: acc per block "
+      + " ".join(f"{r[1]:.2f}" for r in out) + f" | spikes/step/neuron {out[0][2]:.3f} -> {out[-1][2]:.3f}"
+      + (f" | noise on cue/delay {nq[0]:.3f}/{nq[1]:.3f} -> {nq[2]:.3f}/{nq[3]:.3f}" if a.npop else ""))
+if a.align:
+    useful = Rfix[:, 0] - Rfix[:, 1]                 # cue 0 line: raise neurons that vote for action 0
+    g0, g1 = Gacc[:, 0] / Gn, Gacc[:, 1] / Gn
+    target = np.concatenate([useful, -useful]); got = np.concatenate([g0, g1])
+    se = np.concatenate([g0, g1]).std() / np.sqrt(1)
+    print(f"ALIGN tag {a.tag} D {a.D} lam {a.lam}: sign agreement {np.mean(np.sign(got) == np.sign(target)):.2f}, "
+          f"corr {np.corrcoef(got, target)[0, 1]:.2f}, bg-line mean update {Gacc[:, 2:].mean() / Gn:+.4f} vs cue |mean| {np.abs(got).mean():.4f}")

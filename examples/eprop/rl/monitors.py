@@ -413,34 +413,48 @@ class ProbeRecorder:
             if k < self.moves:
                 self.windows[-1].append(row)
             if k == self.moves - 1 and getattr(self, "dump_path", None):
-                # a window has just been completed: rewrite the file so the run can be analysed while it trains
-                # (written to a temporary file first, then renamed, so a reader never sees a half-written file)
+                # a window has just been completed: it goes to its own file <stem>_w<k>.npz and leaves memory (keeping
+                # every window in RAM and rewriting them all grew without bound: OOM after ~2 h on the delayed cue,
+                # 2026-12-06); then the main file (first, last, window_starts) is rewritten. Read with probe_io.load.
+                # Written to a temporary file first, then renamed, so a reader never sees a half-written file.
                 import os
+                kw = len(self.windows) - 1
+                wpath = f"{self.dump_path[:-4]}_w{kw}.npz"
+                np.savez_compressed(wpath[:-4] + ".partial.npz", **self._arrays(f"w{kw}", self.windows[kw]))
+                os.replace(wpath[:-4] + ".partial.npz", wpath)
+                self.windows[kw] = None
                 tmp = self.dump_path[:-4] + ".partial.npz"
                 self.dump(tmp)
                 os.replace(tmp, self.dump_path)
         self.n_samples += 1
 
-    def dump(self, path):
+    def _arrays(self, name, rows):
         def stack(rows, i, dtype, width):
             if not rows or rows[0][i] is None:
                 return np.zeros((0, width), dtype)
             return np.stack([r[i] for r in rows])
         out = {}
+        out[f"{name}_x"] = stack(rows, 0, np.float16, 0)      # float16: half the file, ample for decoding
+        out[f"{name}_y"] = stack(rows, 1, np.float32, 7)
+        out[f"{name}_extra"] = stack(rows, 2, np.float32, len(self.EXTRA))
+        out[f"{name}_inp"] = stack(rows, 3, np.uint8, 0)
+        if self.adapt:
+            out[f"{name}_a"] = stack(rows, 4, np.float16, 0)
+        out[f"{name}_body"] = stack(rows, 5, np.int8, 0)
+        out[f"{name}_apple"] = stack(rows, 6, np.int8, 2)
+        if self.counts:
+            out[f"{name}_counts"] = stack(rows, 7, np.uint8, 0)
+        out[f"{name}_pools"] = stack(rows, 8, np.float32, self.num_actions)
+        out[f"{name}_action"] = (np.array([r[9] for r in rows], np.int8) if rows else np.zeros(0, np.int8))
+        return out
+
+    def dump(self, path):
+        """first, last and the windows still in memory (flushed windows are in <stem>_w<k>.npz next to the main
+        file; probe_io.load reads both)."""
+        out = {}
         for name, rows in [("first", self.first), ("last", list(self.last))] + [
-                (f"w{k}", w) for k, w in enumerate(self.windows)]:
-            out[f"{name}_x"] = stack(rows, 0, np.float16, 0)      # float16: half the file, ample for decoding
-            out[f"{name}_y"] = stack(rows, 1, np.float32, 7)
-            out[f"{name}_extra"] = stack(rows, 2, np.float32, len(self.EXTRA))
-            out[f"{name}_inp"] = stack(rows, 3, np.uint8, 0)
-            if self.adapt:
-                out[f"{name}_a"] = stack(rows, 4, np.float16, 0)
-            out[f"{name}_body"] = stack(rows, 5, np.int8, 0)
-            out[f"{name}_apple"] = stack(rows, 6, np.int8, 2)
-            if self.counts:
-                out[f"{name}_counts"] = stack(rows, 7, np.uint8, 0)
-            out[f"{name}_pools"] = stack(rows, 8, np.float32, self.num_actions)
-            out[f"{name}_action"] = (np.array([r[9] for r in rows], np.int8) if rows else np.zeros(0, np.int8))
+                (f"w{k}", w) for k, w in enumerate(self.windows) if w is not None]:
+            out.update(self._arrays(name, rows))
         sizes = [int(np.prod(p.shape)) for p in self.pops]
         shapes = np.array([tuple(p.shape) + (1,) * (3 - len(p.shape)) for p in self.pops], dtype=np.int64)
         if self.every is not None:

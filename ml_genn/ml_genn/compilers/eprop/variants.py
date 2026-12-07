@@ -21,7 +21,7 @@ The optimiser descends on ``DeltaG``; a rule adds ``delta * (c_P * trace(P) + c_
 
 from dataclasses import dataclass, replace
 from enum import Enum, auto
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 
 class FeedbackType(Enum):
@@ -438,7 +438,8 @@ class HiddenRuleConfig:
                                      # one hop from the motor pools to every neuron in their cone of influence;
                                      # e-prop with direct feedback of the motor neurons' own variability, no head)
     local: Optional[LocalObjectives] = None
-    fire_rate_gradient: bool = True  # e-prop-style firing-rate regulariser c_reg (F - F*) eFiltered
+    track_rate: bool = True   # keep the postsynaptic running rate FAvg (for logging) without the firing-rate regulariser
+    fire_rate_gradient: bool = False # e-prop-style firing-rate regulariser c_reg (F - F*) eFiltered
     vreg_gradient: float = 0.0       # e-prop-style voltage regulariser (gradient, not noise-credited): the derivative of
                                      # the squared hinge 1/2 [max(0, V - th)^2 + max(0, -V - th)^2], th = Vthresh +
                                      # Beta A (dV/dW = ZFilter, dA/dW = epsA): pulls saturated neurons' input
@@ -528,6 +529,45 @@ class HiddenRuleConfig:
     latch_fast_tau: float = 200.0    # "switch": decay (ms) of LatchE, the noise outside the band
     latch_hold_tau: float = 1920.0   # "switch": decay (ms) of LatchL, the noise inside the band (~10x the longest
                                      # hold that matters gives ~10% bias; 1920 = 64 moves of 30 steps)
+    latch_write: float = 0.0         # latch neurons (2026-12-06, user): the last write is the neuron's action, credited
+                                     # like any action. When the latch turns on (P crosses 0.5) each incoming synapse
+                                     # tags the input that produced it (WriteTag = ZFilter, the filtered presynaptic
+                                     # activity at that moment); the tag is held while the neuron stays latched and
+                                     # cleared when it forgets. Every step w += lr * latch_write * delta * WriteTag:
+                                     # a held write followed by better-than-expected outcomes becomes more likely in
+                                     # the same situation, a useless or harmful one less likely (so in similar states
+                                     # the neuron stops latching and older memories can survive). No dynamics model
+                                     # and no gradient estimate; needs no noise. 0: off
+    latch_write_tag: str = "zf"      # latch_write's tag: "zf" (ZFilter at the switch) or "gate" (the gate's own
+                                     # eligibility E <- rho E + (1 - rho) sigma'(u)/S ZFilter, read at the switch, no
+                                     # kappa feedback: self-limiting, small for writes driven far past threshold; toy
+                                     # 2026-12-06: raw zf ran away in 4/4 seeds, gate 0.92-0.98 in 3/4)
+    latch_write_cost: float = 0.0    # latch_write: each write pays this once, at the write (w -= lr * latch_write *
+                                     # cost * tag): writing is not free, so useless writes fade and older memories
+                                     # survive (toy 2026-12-06: without it the slot random-walks; 0.1 of a reward)
+    spike_write: float = 0.0         # "was it worth firing" (2026-12-06, user): each spike is the neuron's action.
+                                     # e-prop's eligibility e = psi (ZFilter - beta epsA) is written into a TD trace
+                                     # ONLY on the steps the neuron spikes: SpkTrace <- l SpkTrace + z e, and every
+                                     # step w += lr * spike_write * delta * SpkTrace. Deterministic and biased like
+                                     # the drift; the argument is selection (good spikes become more likely, bad
+                                     # ones less), not gradient estimation. Pair with spike_cost_det (tau None) as the
+                                     # per-spike cost. ALIF synapses only (latch synapses: latch_write). 0: off
+    spike_event: bool = False        # strict event-driven spike selection (2026-12-07): no per-step synapse code at all.
+                                     # Each postsynaptic neuron accumulates K = sum lambda^k delta since its last spike;
+                                     # at its spike every incoming synapse collects T * K, writes the tag psi * ZFilter
+                                     # (epsA dropped), pays spike_cost_det (absolute cost) and applies a lazy Adam step
+                                     # (moments decayed by beta^steps since its last update, skipped momentum steps as
+                                     # a geometric series; no bias correction; SGD when the optimiser has no betas).
+                                     # Needs spike_write and every other learning term off.
+    spike_write_lambda: Optional[float] = None   # per-step decay of SpkTrace (None: the TD lambda); credit is
+                                     # sparse (only spikes write), so it can be much longer than the TD lambda
+    latch_split: bool = False        # "wipe" only: split the latch credit by time scale (2026-12-06, user). The short
+                                     # part (normXi, the membrane-filtered noise) stays the drift / G / contrast credit
+                                     # (TD-signed: did this cause something?); the long part (kappa x LatchL, the noise
+                                     # held since the last switch) goes only into e-prop's eligibility e = z x LatchL,
+                                     # so with eprop_broadcast + eprop_mod "surprise" the memory writes are reinforced
+                                     # by surprise whether or not they caused the outcome. False: latchN = normXi +
+                                     # LatchL for every term
     drift_centre: str = "psibar"     # centre of the drift gate psi - c: "psibar" (its running mean, which carries the
                                      # neuron's recent noise, so it also centres the drift in expectation) or "shadow":
                                      # psi of the neuron's noise-free shadow (same inputs and dynamics, no injected
@@ -581,6 +621,31 @@ class HiddenRuleConfig:
                                      # receiver's credit, i.e. it becomes a learned local feedback pathway). 0: fixed
     link_decay: float = 0.0          # per-step weight decay of the trained links
     credit_lambda: Optional[float] = None   # decay of the noise trace H per step (None: the compiler's td_lambda)
+    # learned credit relevance gate: every neuron learns, from the state, whether its noise matters for the TD error
+    # now, and the gate multiplies where the chosen TD-credited terms enter their traces (the noise itself never
+    # changes). Relevance connections (network.relevance: plastic weights from other populations, two kinds, into
+    # ISynRel and ISynRelP) learn by normalised LMS to predict Y = dn * H * sqrt(1 - lambda^2) (H = lambda H + Noise1,
+    # dn the TD error centred by its running mean, scaled by its running mean absolute deviation, clipped to +-3) and
+    # the same for a PLACEBO noise trace (a normal sample drawn every step and never injected). z = F^2 / mean(Y^2),
+    # its placebo zP likewise; gate = floor + (1 - floor) z^p / (z^p + (K mean(zP))^p), 1 during the warm-up. The gate
+    # is set from the state before the noise it weighs, so it adds no bias to the gated term's own target; where
+    # the neuron's noise does not move the TD error it removes only variance (G). The drift's target delta * de/dW
+    # does not vanish there, so gating the drift changes what it computes (de/dW only where the neuron matters).
+    relevance: bool = False
+    relevance_terms: Tuple[str, ...] = ("gradient",)   # the TD-credited terms the gate multiplies: "gradient", "drift"
+    relevance_eta: float = 1e-3      # (0: no learning, so no evidence: the gate is fixed at 1, as relevance False)
+                                     # LMS step of the relevance connections per neuron: each synapse gets relevance_eta /
+                                     # (the neuron's relevance in-degree), normalised by its own trace (1 + ZFilter^2).
+                                     # The per-step targets are correlated over ~1 / (1 - lambda) steps, so the gain per
+                                     # correlation time must stay well below 2 (unnormalised 1e-3 with ~100 inputs and
+                                     # lambda 0.993 diverged in the delayed-cue network)
+    relevance_stats_rate: float = 1e-3   # running TD centre / scale and the per-neuron second moments of Y, YP
+    relevance_null_rate: float = 1e-4    # running mean of the placebo z (each update capped at 10x the current mean)
+    relevance_k: float = 4.0         # the gate is half open at z = K * mean placebo z
+    relevance_power: float = 4.0     # sharpness p of the soft gate (toy: p 4 beat binary)
+    relevance_floor: float = 0.0     # minimum gate (a leak, e.g. so that dormant neurons keep some credit)
+    relevance_warmup: int = 40000    # steps with the gate open while the relevance connections learn
+    relevance_lambda: Optional[float] = None   # decay of H and the placebo trace (None: this rule's trace lambda)
     # routed credit (computation sensitivities): every neuron learns, reward-free, how its own noise moves the input
     # of the neurons it projects to (route links, network.route_links: reversed along the forward wiring, weight S
     # regresses the target's input deviation on the sender's noise score psi * filtered noise, normalised LMS at
@@ -709,6 +774,24 @@ class HiddenRuleConfig:
                 raise NotImplementedError("latch_trace 'switch' is not implemented for the event-driven rule")
             if self.latch_band <= 0 or self.latch_fast_tau <= 0 or self.latch_hold_tau <= 0:
                 raise ValueError("latch_band, latch_fast_tau and latch_hold_tau must be > 0")
+        if self.latch_write_tag not in ("zf", "gate"):
+            raise ValueError(f"latch_write_tag must be 'zf' or 'gate', not {self.latch_write_tag!r}")
+        if self.spike_event:
+            if self.spike_write == 0:
+                raise ValueError("spike_event is the event-driven spike_write: set spike_write")
+            dense = {k: getattr(self, k) for k in ("drift", "gradient", "eprop", "hebb", "homeostat", "contrast_drift",
+                                                     "route", "credit", "revive", "backprop", "vreg_gradient",
+                                                     "latch_write") if getattr(self, k, 0)}
+            if dense:
+                raise ValueError(f"spike_event: only spike_write (+ spike_cost_det) may learn; set to 0: {sorted(dense)}")
+            if self.spike_cost_det != 0 and self.spike_cost_det_tau is not None:
+                raise ValueError("spike_event: the spike cost must be absolute (spike_cost_det_tau None)")
+            if self.fire_rate_gradient:
+                raise ValueError("spike_event: fire_rate_gradient needs per-step synapse code")
+        if self.spike_write_lambda is not None and not 0.0 <= self.spike_write_lambda <= 1.0:
+            raise ValueError("spike_write_lambda is a per-step decay in [0, 1]")
+        if self.latch_split and self.latch_trace != "wipe":
+            raise ValueError("latch_split splits the wipe trace: needs latch_trace 'wipe'")
         if self.soma_noise_gain <= 0:
             raise ValueError("soma_noise_gain must be > 0")
         if self.soma_noise_scaling not in ("constant", "input"):
@@ -730,6 +813,20 @@ class HiddenRuleConfig:
             raise ValueError("link_eta needs WEIGHT_SHARED noise (the receiver's credit) and the trace estimator")
         if self.credit < 0 or self.credit_eta < 0:
             raise ValueError("credit and credit_eta must be >= 0")
+        object.__setattr__(self, "relevance_terms", tuple(self.relevance_terms))   # JSON gives lists
+        if self.relevance:
+            bad = set(self.relevance_terms) - {"gradient", "drift"}
+            if bad or not self.relevance_terms:
+                raise ValueError(f"relevance_terms must be a non-empty subset of ('gradient', 'drift'), not "
+                                 f"{self.relevance_terms}")
+            if self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT:
+                raise ValueError("relevance needs WEIGHT_SHARED noise (the neuron's Noise1) and the trace estimator")
+            if not 0.0 <= self.relevance_floor <= 1.0 or self.relevance_k <= 0 or self.relevance_power <= 0:
+                raise ValueError("relevance_floor must be in [0, 1], relevance_k and relevance_power > 0")
+            if self.relevance_eta < 0 or not 0 < self.relevance_stats_rate < 1 or not 0 < self.relevance_null_rate < 1:
+                raise ValueError("relevance_eta must be >= 0, relevance_stats_rate and relevance_null_rate in (0, 1)")
+            if self.relevance_lambda is not None and not 0.0 <= self.relevance_lambda < 1.0:
+                raise ValueError("relevance_lambda must be in [0, 1)")
         if self.credit != 0 and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT):
             raise ValueError("credit needs WEIGHT_SHARED noise (the neuron's Noise1) and the trace estimator")
         if self.pool_noise and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT

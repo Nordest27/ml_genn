@@ -1,16 +1,18 @@
-"""MemoryEnv: a wrapper that hides the observation after a while (working memory)."""
+"""MemoryEnv: a wrapper that hides the apple once the snake's head is within `hidden_radius` of it."""
 import numpy as np
 
 class MemoryEnv:
-    """Snake with a disappearing apple: a new apple is visible to the agent for `visible_moves` moves, then it is
-    removed from the agent's observation (it stays on the board and can still be eaten). The view is centred on the
-    head, so the agent has to remember where the apple was and track how its own moves shift it. Fewer visible moves
-    = more memory needed. Composes with SwitchingEnv (wrap this one first)."""
+    """Snake with a disappearing apple: the apple is visible to the agent while it is farther than `hidden_radius`
+    from the head. Once the head gets within that radius the apple is removed from the observation (it stays on the
+    board and can still be eaten). The view is centred on the head, so the agent has to remember where the apple was
+    and track how its own moves shift it. Larger radius = more memory needed.
 
-    def __init__(self, env, visible_moves=3):
-        self.env, self.visible_moves = env, int(visible_moves)
-        self.moves_since_spawn = 0
-        self._apples = list(env.apples)
+    metric: 'manhattan' | 'chebyshev' | 'euclidean'"""
+
+    def __init__(self, env, hidden_radius=3, metric="manhattan"):
+        self.env = env
+        self.hidden_radius = hidden_radius
+        self.metric = metric
 
     def __getattr__(self, name):
         return getattr(self.env, name)
@@ -21,44 +23,48 @@ class MemoryEnv:
         else:
             object.__setattr__(self, name, value)
 
+    def _head(self):
+        # ADAPT: head may be snake[0], snake[-1], env.head, ...
+        return np.asarray(self.env.snake[0], dtype=float)
+
+    def _distance(self, apple):
+        d = np.asarray(apple, dtype=float) - self._head()
+        if self.metric == "manhattan":
+            return np.abs(d).sum()
+        if self.metric == "chebyshev":
+            return np.abs(d).max()
+        if self.metric == "euclidean":
+            return np.sqrt((d ** 2).sum())
+        raise ValueError(f"unknown metric {self.metric}")
+
+    def _visible_apples(self):
+        # visible only OUTSIDE the radius
+        return [a for a in self.env.apples if self._distance(a) > self.hidden_radius]
+
     @property
     def hidden(self):
-        return self.moves_since_spawn >= self.visible_moves
+        return len(self.env.apples) > 0 and len(self._visible_apples()) == 0
 
     def get_local_img_observation(self):
-        if not self.hidden:
-            return self.env.get_local_img_observation()
         saved = self.env.apples
-        self.env.apples = []
+        self.env.apples = self._visible_apples()
         try:
             return self.env.get_local_img_observation()
         finally:
             self.env.apples = saved
 
-    def _track(self, moved):
-        if list(self.env.apples) != self._apples:           # new apple (eaten and respawned, or reset)
-            self._apples = list(self.env.apples)
-            self.moves_since_spawn = 0
-        elif moved:
-            self.moves_since_spawn += 1
-
     def reset(self):
         self.env.reset()
-        self._apples = None
-        self._track(False)
         return self.get_local_img_observation()
 
     def step(self, action):
-        moving = self.env.wait_count == 0
         _, reward, done = self.env.step(action)
-        self._track(moving)
         return self.get_local_img_observation(), reward, done
 
     def board_img(self, scale=10):
         return self.env.img(scale=scale)
 
     def img(self, scale=10):
-        """The real board (apple drawn), what the agent sees, and whether the apple is hidden."""
         import cv2
         board = self.env.img(scale=scale)
         h = board.shape[0]
@@ -66,6 +72,6 @@ class MemoryEnv:
                           interpolation=cv2.INTER_NEAREST)
         frame = np.concatenate([board, np.full((h, 4, 3), 255, np.uint8), view], axis=1)
         header = np.zeros((20, frame.shape[1], 3), np.uint8)
-        cv2.putText(header, f"apple {'hidden' if self.hidden else 'visible'} ({self.moves_since_spawn} moves)",
+        cv2.putText(header, f"apple {'hidden' if self.hidden else 'visible'}",
                     (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
         return np.concatenate([header, frame], axis=0)

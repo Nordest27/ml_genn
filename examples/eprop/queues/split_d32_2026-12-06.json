@@ -1,0 +1,74 @@
+[
+ {
+  "name": "d32_split",
+  "config": "configs/split_d32_2026-12-06/d32_split.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_wipe",
+  "config": "configs/split_d32_2026-12-06/d32_wipe.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_pathwise",
+  "config": "configs/split_d32_2026-12-06/d32_pathwise.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_split",
+  "config": "configs/split_d32_2026-12-06/d32_split.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_wipe",
+  "config": "configs/split_d32_2026-12-06/d32_wipe.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_pathwise",
+  "config": "configs/split_d32_2026-12-06/d32_pathwise.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_split",
+  "config": "configs/split_d32_2026-12-06/d32_split.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_wipe",
+  "config": "configs/split_d32_2026-12-06/d32_wipe.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "d32_pathwise",
+  "config": "configs/split_d32_2026-12-06/d32_pathwise.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ }
+]

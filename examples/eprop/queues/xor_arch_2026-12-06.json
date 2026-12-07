@@ -1,0 +1,98 @@
+[
+ {
+  "name": "xor_M",
+  "config": "configs/xor_arch_2026-12-06/xor_M.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_L",
+  "config": "configs/xor_arch_2026-12-06/xor_L.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_ML",
+  "config": "configs/xor_arch_2026-12-06/xor_ML.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_MLM",
+  "config": "configs/xor_arch_2026-12-06/xor_MLM.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_M",
+  "config": "configs/xor_arch_2026-12-06/xor_M.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_L",
+  "config": "configs/xor_arch_2026-12-06/xor_L.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_ML",
+  "config": "configs/xor_arch_2026-12-06/xor_ML.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_MLM",
+  "config": "configs/xor_arch_2026-12-06/xor_MLM.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_M",
+  "config": "configs/xor_arch_2026-12-06/xor_M.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_L",
+  "config": "configs/xor_arch_2026-12-06/xor_L.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_ML",
+  "config": "configs/xor_arch_2026-12-06/xor_ML.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "xor_MLM",
+  "config": "configs/xor_arch_2026-12-06/xor_MLM.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ }
+]

@@ -502,6 +502,17 @@ class EPropCompiler(Compiler):
         compile_state = CompileState(self.losses, readouts)
         compile_state.relay_connections = []
         compile_state.credit_connections = []
+        compile_state.relevance_connections = []
+        compile_state.relevance_placebo_connections = []
+        # relevance connections: each target population's mean relevance in-degree per neuron (real connections; the
+        # placebo twins have the same), which normalises their LMS step (relevance_eta is the step per neuron)
+        self._relevance_fanin = {}
+        for c in network.connections:
+            if getattr(c, "is_relevance", False):
+                post = getattr(c.connectivity, "post_ind", None)
+                n_t = int(np.prod(c.target().shape))
+                n_syn = len(post) if post is not None else n_t * int(np.prod(c.source().shape))
+                self._relevance_fanin[c.target()] = self._relevance_fanin.get(c.target(), 0.0) + n_syn / n_t
         compile_state.reward_connections = []
         compile_state.signal_connections = []
         compile_state.route_connections = []
@@ -540,6 +551,7 @@ class EPropCompiler(Compiler):
         for c in list(network.connections):
             tgt = c.target()
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
+                    or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -717,6 +729,28 @@ StepRec[srI + 2] = PrevVal;
                 param_vals={"Alpha": alpha, "Eta": self.rule_for(target_pop).credit_eta},
                 var_vals={"g": connect_snippet.weight}, pre_var_vals={"ZFilter": 0.0},
                 post_neuron_var_refs={"CreditY_post": "CreditY", "CreditL_post": "CreditL"})
+        placebo = getattr(conn, "is_relevance_placebo", False)
+        if getattr(conn, "is_relevance", False) or placebo:
+            # relevance connection: u learns to predict the target's relevance target RelY (placebo: RelYP)
+            if self.gamma_lambda is None or not self.rule_for(target_pop).relevance:
+                raise ValueError(f"{conn.name}: relevance connections need the RL rule with hidden_rule.relevance "
+                                 "for their target")
+            (compile_state.relevance_placebo_connections if placebo
+             else compile_state.relevance_connections).append(conn)
+            y, f = ("RelYP", "RelFP") if placebo else ("RelY", "RelF")
+            return WeightUpdateModel(
+                model={"params": [("Alpha", "scalar"), ("Eta", "scalar")],
+                       "vars": [("g", "scalar")],
+                       "pre_vars": [("ZFilter", "scalar")],
+                       "post_neuron_var_refs": [("Y_post", "scalar"), ("F_post", "scalar")],
+                       "pre_spike_code": "ZFilter += 1.0;",
+                       "pre_dynamics_code": "ZFilter *= Alpha;",
+                       "pre_spike_syn_code": "addToPost(g);",
+                       "synapse_dynamics_code": "g += Eta * (Y_post - F_post) * ZFilter / (1.0 + ZFilter * ZFilter);"},
+                param_vals={"Alpha": alpha, "Eta": self.rule_for(target_pop).relevance_eta
+                            / max(1.0, self._relevance_fanin.get(target_pop, 1.0))},
+                var_vals={"g": connect_snippet.weight}, pre_var_vals={"ZFilter": 0.0},
+                post_neuron_var_refs={"Y_post": y, "F_post": f})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -899,6 +933,20 @@ StepRec[srI + 2] = PrevVal;
                 raise NotImplementedError("the learned learning signal (credit) supports ALIF hidden neurons only")
             neuron_logic.add_credit(model_copy, rule.credit_lambda if rule.credit_lambda is not None
                                     else self.td_lambda)
+        if self.gamma_lambda is not None and self.rule_for(pop).relevance:
+            rule = self.rule_for(pop)
+            if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+                raise NotImplementedError("the relevance gate supports ALIF hidden neurons only")
+            lam = (rule.relevance_lambda if rule.relevance_lambda is not None
+                   else rule.trace_lambda if rule.trace_lambda is not None else self.td_lambda)
+            neuron_logic.add_relevance(model_copy, lam, stats_rate=rule.relevance_stats_rate,
+                                       null_rate=rule.relevance_null_rate, k=rule.relevance_k,
+                                       power=rule.relevance_power, floor=rule.relevance_floor,
+                                       # relevance_eta 0 (nothing learned, no evidence): the gate stays at 1
+                                       # (ungated) - an endless warm-up; the connections and statistics are kept
+                                       warmup=rule.relevance_warmup if rule.relevance_eta > 0 else 1e30,
+                                       # no relevance connections: no gate state at all, RelGate fixed at 1
+                                       active=pop in getattr(self, "_relevance_fanin", {}))
         if self.gamma_lambda is not None and self.rule_for(pop).pool_noise:
             neuron_logic.add_pool_noise(model_copy)
         if self.gamma_lambda is not None and self.rule_for(pop).route != 0:
@@ -1073,6 +1121,10 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynCount"
         for c in getattr(compile_state, "credit_connections", []):
             connection_populations[c].post_target_var = "ISynCredit"
+        for c in getattr(compile_state, "relevance_connections", []):
+            connection_populations[c].post_target_var = "ISynRel"
+        for c in getattr(compile_state, "relevance_placebo_connections", []):
+            connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):
             connection_populations[c].post_target_var = "ISynReward"
         for c in getattr(compile_state, "signal_connections", []):

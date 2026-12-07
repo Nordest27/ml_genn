@@ -63,6 +63,8 @@ def _f(x):
 def event_supported(kw, rule):
     """None if the per-step model has the supported form, else the reason it does not."""
     m = kw["model"]
+    if getattr(rule, "relevance", False):
+        return "the relevance gate is not in the event-driven closed form"
     if rule.noise_site != "synapse" or not rule.const_syn_sigma:
         return "needs synapse-site weight noise and const_syn_sigma"
     if _SYN_RE.match(_norm(m.get("synapse_dynamics_code", ""))) is None:

@@ -1,0 +1,50 @@
+[
+ {
+  "name": "latch_pathwise_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_curr.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_curr.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_pathwise_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_curr.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_curr.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_pathwise_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_pathwise_curr.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "latch_wipe_curr",
+  "config": "configs/latch_trace_2026-12-06/latch_wipe_curr.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ }
+]

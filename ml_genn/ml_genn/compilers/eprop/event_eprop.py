@@ -48,6 +48,8 @@ _PRE_NOISE = ("const scalar SynSig = exp(LogSynSig); const scalar eps = SynSig *
 
 def eprop_supported(kw, rule):
     m = kw["model"]
+    if getattr(rule, "relevance", False):
+        return "the relevance gate is not in the event-driven closed form"
     if _EPROP_RE.match(_norm(m.get("synapse_dynamics_code", ""))) is None:
         return "the per-step code is not the supported e-prop form"
     pre = _norm(m.get("pre_spike_syn_code", ""))

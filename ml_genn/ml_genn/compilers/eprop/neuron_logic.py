@@ -556,6 +556,57 @@ def add_credit(model_copy, lam):
         """)
 
 
+def add_relevance(model_copy, lam, *, stats_rate, null_rate, k, power, floor, warmup, active=True):
+    """Learned credit relevance gate (rule.relevance). Prepended like add_credit (Noise1: the sample delivered in this
+    step; TdE: the previous step's TD error).
+    RelH = lambda RelH + Noise1 and RelHP = lambda RelHP + (a normal sample never injected: the placebo), both
+    standardised by sqrt(1 - lambda^2). relDn: TdE centred by its running mean RelDm, scaled by its running mean
+    absolute deviation RelDa, clipped to +-3. Targets of the relevance connections: RelY = relDn * RelH (ISynRel)
+    and RelYP = relDn * RelHP (ISynRelP); their predictions RelF / RelFP are the inputs filtered like a presynaptic
+    trace (as CreditL). RelV / RelVP: running second moments of the targets. z = RelF^2 / RelV, zP likewise;
+    RelZp: running mean of zP (each step's zP capped at 10x it). RelGate = floor + (1 - floor) z^p / (z^p + (K RelZp)^p),
+    1 for the first `warmup` steps."""
+    if not active:   # no relevance connections into this population: no evidence, so ungated (RelGate stays 1)
+        model_copy.add_var("RelGate", "scalar", 1.0)
+        return
+    model_copy.add_additional_input_var("ISynRel", "scalar", 0.0)
+    model_copy.add_additional_input_var("ISynRelP", "scalar", 0.0)
+    for v, init in (("RelH", 0.0), ("RelHP", 0.0), ("RelY", 0.0), ("RelYP", 0.0), ("RelF", 0.0), ("RelFP", 0.0),
+                    ("RelV", 1.0), ("RelVP", 1.0), ("RelDm", 0.0), ("RelDa", 1.0), ("RelZp", 1.0), ("RelGate", 1.0),
+                    ("RelAge", 0.0)):
+        model_copy.add_var(v, "scalar", init)
+    lam, a, nr = float(lam), float(stats_rate), float(null_rate)
+    c = float(np.sqrt(1.0 - lam * lam))
+    p, kk, fl = float(power), float(k), float(floor)
+    model_copy.prepend_sim_code(f"""
+        {{
+        RelH = {lam!r} * RelH + Noise1;
+        RelHP = {lam!r} * RelHP + gennrand_normal();
+        RelDm += {a!r} * (TdE - RelDm);
+        RelDa += {a!r} * (fabs(TdE - RelDm) - RelDa);
+        const scalar relDn = fmin(3.0, fmax(-3.0, (TdE - RelDm) / (RelDa + 1e-6)));
+        RelY = relDn * RelH * {c!r};
+        RelYP = relDn * RelHP * {c!r};
+        RelV += {a!r} * (RelY * RelY - RelV);
+        RelVP += {a!r} * (RelYP * RelYP - RelVP);
+        RelF = Alpha * RelF + ISynRel;
+        RelFP = Alpha * RelFP + ISynRelP;
+        const scalar relZ = RelF * RelF / fmax(RelV, 1e-12);
+        const scalar relZp = RelFP * RelFP / fmax(RelVP, 1e-12);
+        RelZp += {nr!r} * (fmin(relZp, 10.0 * RelZp) - RelZp);
+        RelAge += 1.0;
+        if (RelAge > {float(warmup)!r}) {{
+            // z^p / (z^p + t^p) as 1 / (1 + (t / z)^p): overflow gives 0 or 1, never inf / inf
+            const scalar relR = {kk!r} * RelZp / fmax(relZ, 1e-30);
+            RelGate = {fl!r} + {1.0 - fl!r} / (1.0 + pow(relR, {p!r}));
+        }}
+        else {{
+            RelGate = 1.0;
+        }}
+        }}
+        """)
+
+
 def add_route(model_copy, lam, *, prior, stats_rate, in_decay, recursive, own_scale=1.0, score_decay=0.0,
               link_signal="noise", msg_base="Noise1", gate="psi", gate_decay=0.9, trust="learned"):
     """Routed credit (rule.route): the neuron's state for its route links.

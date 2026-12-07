@@ -3,7 +3,7 @@ import numpy as np
 
 
 class DelayedCueEnv:
-    PROBE_VARIABLES = ["cue", "phase", "trial_delay", "go", "trial", "shift", "unused6"]
+    PROBE_VARIABLES = ["cue", "phase", "trial_delay", "go", "trial", "shift", "cue2"]
     """Delayed response, one cue out of `k`: each trial shows a cue for one move, then `delay` moves with nothing
     informative, then a go move; the action at the end of the go move is judged (`correct_reward` if it names the cue,
     `wrong_reward` otherwise); the actions of the cue and delay moves are ignored. Trials follow each other with no
@@ -27,11 +27,18 @@ class DelayedCueEnv:
     `cue_reward` [r_0, r_1, ...]: the reward at the judged move is r_cue whatever the action (a good cue and a bad
     cue: nothing the agent does changes the outcome; for testing which memories a module stores when they only
     correlate with outcomes). `cue_reward_shuffle` True: the reward is drawn from the same values independently of
-    the cue (the control). The logged score then counts the trials with a positive reward."""
+    the cue (the control). The logged score then counts the trials with a positive reward.
+
+    `xor` True (k = 2): a constructed feature. Two binary cues A and B are shown together at the cue move, each on its
+    own channel over the full field (A = 1 lights channel 1, B = 1 channel 2, a 0 shows nothing), through the same
+    input projection as the plain task; the answer is A xor B (with reversals: (A xor B + shift) mod 2). Neither cue
+    alone predicts it and no neuron is xor-selective by construction (unlike the plain task, whose cue channels make
+    every neuron cue-selective from the start): the conjunction has to be learned. The probe's 1st variable is A and
+    its 7th is B (-1 without xor)."""
 
     def __init__(self, wait_inc, inp_shape, k=2, delay=1, random_delay=None, correct_reward=1.0, wrong_reward=-1.0,
                  segment_trials=50, noise=0.0, reverse_every=None, go_level=1.0, distractor_at=None, grow_delay=None,
-                 cue_reward=None, cue_reward_shuffle=False, seed=None):
+                 cue_reward=None, cue_reward_shuffle=False, xor=False, seed=None):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
         h, w, c = self.inp_shape
@@ -70,6 +77,10 @@ class DelayedCueEnv:
             if not 1 <= self.distractor_at <= self.delay:
                 raise ValueError("delayed cue: 1 <= distractor_at <= delay")
         self.distractor = None
+        self.xor = bool(xor)
+        if self.xor and (self.k != 2 or self.distractor_at is not None or cue_reward is not None):
+            raise ValueError("delayed cue: xor needs k 2, no distractor and no cue_reward")
+        self.cue2 = -1
         if grow_delay is not None:
             grow_delay = dict(grow_delay)
             unknown = set(grow_delay) - {"threshold", "max", "step", "window"}
@@ -103,6 +114,8 @@ class DelayedCueEnv:
 
     def _new_trial(self):
         self.cue = int(self.rng.integers(self.k))
+        if self.xor:
+            self.cue2 = int(self.rng.integers(self.k))
         self.distractor = None if self.distractor_at is None else int(self.rng.integers(self.k))
         self.trial_delay = (self.delay if self.random_delay is None
                             else int(self.rng.integers(self.random_delay[0], self.random_delay[1] + 1)))
@@ -120,7 +133,10 @@ class DelayedCueEnv:
         shown = (self.cue if self.phase == 0 else
                  self.distractor if (self.distractor_at is not None and self.phase == self.distractor_at) else None)
         if shown is not None:               # the cue, or the distractor (drawn identically)
-            if self.k <= 2:
+            if self.xor and self.phase == 0:   # xor: A on channel 1, B on channel 2, together; a 0 shows nothing
+                frame[:, :, 1] = float(self.cue)
+                frame[:, :, 2] = float(self.cue2)
+            elif self.k <= 2:
                 frame[:, :, 1 + shown] = 1.0
             else:                           # k bands across the width, channels 1 and 2 together
                 edges = np.linspace(0, w, self.k + 1).round().astype(int)
@@ -148,13 +164,14 @@ class DelayedCueEnv:
             return self.obs, 0.0, False
         self.wait_count = self.wait_inc
         reward = 0.0
-        self.last_move = (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift)
+        self.last_move = (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift, self.cue2)
         if self.go and self.cue_reward is not None:   # the outcome is set by the cue (or at random), not the action
             j = int(self.rng.integers(self.k)) if self.cue_reward_shuffle else self.cue
             reward = self.cue_reward[j]
             ok = reward > 0
         elif self.go:                       # the judged answer
-            ok = int(action) == (self.cue + self.shift) % self.k
+            target = self.cue ^ self.cue2 if self.xor else self.cue
+            ok = int(action) == (target + self.shift) % self.k
             reward = self.correct_reward if ok else self.wrong_reward
         if self.go:
             self.corrects += ok
@@ -188,7 +205,8 @@ class DelayedCueEnv:
 
     def probe_variables(self):
         """The move that has just ended (the probe samples right after a decision): cue, phase, delay, go, trial."""
-        return getattr(self, "last_move", (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift))
+        return getattr(self, "last_move", (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift,
+                                           self.cue2))
 
     def img(self, scale=10):
         return np.kron((self.obs * 255).astype(np.uint8), np.ones((scale, scale, 1), dtype=np.uint8))

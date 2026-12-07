@@ -13,6 +13,8 @@ GeNN runs the weight update's ``post_dynamics_code`` after the neuron's integrat
 threshold/reset, and the synapse dynamics after the reset (see the paper's Appendix D.6).
 """
 
+import re
+
 import numpy as np
 from pygenn import VarAccess
 
@@ -103,7 +105,7 @@ def _normalise_traces(lines):
 def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, rho: float,
                           f_target: float, alpha_fav: float, v_thresh: float, td_lambda: float,
                           send_back: bool = False, readout_kappa: float = None, local_params: bool = False,
-                          refrac_gated: bool = False, latch: dict = None):
+                          refrac_gated: bool = False, latch: dict = None, optimiser=None):
     """Return the keyword arguments of a ``WeightUpdateModel`` (model dict and initial values).
 
     send_back: this synapse's presynaptic neuron is a hidden neuron that receives the backward signal
@@ -126,6 +128,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     # and e-prop's eligibility use the switch noise trace latchN = LatchE + LatchL (see variants.latch_trace)
     switch_band = latch is not None and cfg.latch_trace == "switch"   # band-gated, decaying long part
     wipe = latch is not None and cfg.latch_trace == "wipe"            # buffer + undecayed long trace, overwritten at switches
+    use_write = latch is not None and cfg.latch_write != 0             # the held write as the neuron's action
+    write_gate = use_write and cfg.latch_write_tag == "gate"           # the tag is the gate's eligibility at the switch
+    use_sw = latch is None and cfg.spike_write != 0                    # "was it worth firing": e at spikes, TD trace
     switch = switch_band or wipe
     if switch and cfg.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
         raise ValueError("latch_trace 'switch' needs WEIGHT_SHARED or WEIGHT_INDEPENDENT noise")
@@ -199,7 +204,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         raise ValueError("the decorrelation reward needs a GRADIENT_INSTANT or GRADIENT_TRACE local route")
     if use_cancel and not use_local_post:
         raise ValueError("the cancellation reward needs a GRADIENT_INSTANT or GRADIENT_TRACE local route")
-    use_favg = cfg.fire_rate_gradient or use_rate_local
+    use_favg = cfg.fire_rate_gradient or use_rate_local or cfg.track_rate
     use_hebb = cfg.hebb != 0
     if use_hebb and cfg.factor_norm is not None:
         raise NotImplementedError("hebb is not implemented with factor_norm")
@@ -252,6 +257,20 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         p_score = f"{d_gate} * {pre_P} * latchN"
     fn_noise = fn is not None and fn.noise and norm_xi is not None
 
+    # learned credit relevance gate (cfg.relevance): RelGate_post multiplies where the chosen TD-credited terms enter
+    # their traces; the local objectives (LocR, contrast, sensitivity, TD route) are never gated
+    rel_terms = set(cfg.relevance_terms) if cfg.relevance else set()
+    rgD = " * RelGate_post" if "drift" in rel_terms and cfg.drift != 0 else ""
+    rgG = " * RelGate_post" if "gradient" in rel_terms and cfg.gradient != 0 else ""
+    if rgD and cfg.homeostat != 0:
+        raise NotImplementedError("relevance gating of the drift with the homeostat (which shares its trace)")
+    if rgG and use_G and (route is LocalRoute.GRADIENT_TRACE or contrast_route is LocalRoute.GRADIENT_TRACE
+                          or sens_route is LocalRoute.GRADIENT_TRACE or td_route is LocalRoute.GRADIENT_TRACE):
+        raise NotImplementedError("relevance gating of the gradient when its trace also carries a local objective "
+                                  "(a GRADIENT_TRACE local route)")
+    if rel_terms and (exact or norm_xi is None):
+        raise ValueError("relevance needs the trace estimator with weight noise")
+
     # --- model pieces ----------------------------------------------------------------------------
     params = [("CReg", "scalar"), ("Alpha", "scalar"), ("Rho", "scalar"), ("FTarget", "scalar"),
               ("AlphaFAv", "scalar"), ("Vthresh_post", "scalar"), ("Lambda", "scalar")]
@@ -293,8 +312,11 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if exact:
         vars_.append(("FreshEps", "scalar")); var_vals["FreshEps"] = 0.0
     if switch:
+        # names = (("LatchFresh", "LatchE", "LatchL", "LatchBand") if switch_band else
+        #          ("LatchFresh", "LatchF", "LatchL", "LatchBand", "LatchBandPrev", "LatchSt0"))
+        # variables (wipe): no LatchF, LatchBandPrev or LatchSt0
         names = (("LatchFresh", "LatchE", "LatchL", "LatchBand") if switch_band else
-                 ("LatchFresh", "LatchF", "LatchL", "LatchBand", "LatchBandPrev", "LatchSt0"))
+                ("LatchFresh", "LatchT", "LatchL", "LatchBand", "LatchPrevOn"))
         for name in names:
             vars_.append((name, "scalar")); var_vals[name] = 0.0
         dt = float(latch.get("dt", 1.0))
@@ -304,6 +326,16 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
             plist.append(("LatchDL", float(np.exp(-dt / cfg.latch_hold_tau))))
         for name, val in plist:
             params.append((name, "scalar")); param_vals[name] = val
+    if use_write:
+        vars_ += [("WriteTag", "scalar"), ("WritePrevOn", "scalar")]
+        var_vals.update({"WriteTag": 0.0, "WritePrevOn": 0.0})
+    if write_gate:   # the gate's eligibility, decaying with the latch's P (Rho = exp(-dt / tau_p))
+        vars_.append(("WriteE", "scalar")); var_vals["WriteE"] = 0.0
+        params.append(("WriteRho", "scalar")); param_vals["WriteRho"] = float(np.exp(-latch["dt"] / latch["tau_p"]))
+    if use_sw:
+        vars_.append(("SpkTrace", "scalar")); var_vals["SpkTrace"] = 0.0
+        if cfg.spike_write_lambda is not None:
+            params.append(("SWLambda", "scalar")); param_vals["SWLambda"] = float(cfg.spike_write_lambda)
     for name, used in (("RLNoiseTrace", use_combined), ("RLNoisePtrace", use_P),
                        ("RLNoiseGtrace", use_G), ("RLTrace", use_eprop), ("RLBackTrace", use_backprop),
                        ("RLValueTrace", use_eprop and cfg.eprop_center_value),
@@ -327,8 +359,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if switch:   # this step's postsynaptic spike, for e-prop's eligibility z * latchN (Stein)
         post_vars.append(("LatchZ", "scalar")); post_var_vals["LatchZ"] = 0.0
     use_scdet = cfg.spike_cost_det != 0
-    sc_mean = cfg.spike_cost_det_tau is not None   # None: an absolute cost (every spike), no running mean
-    if use_scdet:   # deterministic spike cost: this step's spike (and its running mean)
+    sc_mean = use_scdet and cfg.spike_cost_det_tau is not None   # None: an absolute cost (every spike), no mean
+    if use_scdet or use_sw:   # this step's spike (and, for the deterministic spike cost, its running mean)
         post_vars.append(("SCZ", "scalar")); post_var_vals["SCZ"] = 0.0
         if sc_mean:
             post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
@@ -372,6 +404,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
             post_refs["RtGate_post"] = "RtGate"
     if cfg.credit != 0:
         post_refs["CreditL_post"] = "CreditL"
+    if rgD or rgG:
+        post_refs["RelGate_post"] = "RelGate"
     if local is not None and local.learned_reward != 0 and use_local_post:
         post_refs["RewIn_post"] = "RewIn"
     if node_noise:
@@ -380,6 +414,10 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs.update({"PG_post": "PG", "VE_post": "VE"})
     if switch:
         post_refs.update({"Vd_post": "Vd", "P_post": "P", "Kappa_post": "Kappa"})
+    if use_write:
+        post_refs["P_post"] = "P"
+    if write_gate:
+        post_refs["Phi_post"] = "Phi"
     if use_backprop:
         post_refs["Back_post"] = "Back"
     pre_refs = {"Noise1_pre": "Noise1"} if cfg.noise is NoisePlacement.WEIGHT_INDEPENDENT else {}
@@ -402,7 +440,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if switch:   # cleared before the spike code of the same update sets it, so the synapses see the latest spike
         post_spike.append("LatchZ = 1.0;")
         post_dyn.append("LatchZ = 0.0;")
-    if use_scdet:   # cleared before the spike code of the same update sets it (as LatchZ), mean of the last steps
+    if use_scdet or use_sw:   # cleared before the spike code of the same update sets it (as LatchZ)
         if sc_mean:
             dsc = float(np.exp(-1.0 / cfg.spike_cost_det_tau))
             post_dyn.append(f"SCZMean = {dsc!r} * SCZMean + {1.0 - dsc!r} * SCZ;")
@@ -594,12 +632,23 @@ else {
             # since, decaying only outside the band) overwrites the undecayed long trace LatchL if the state changed
             # (a write or a forget: the noise before it no longer matters) or is added to it (a near miss that kept the
             # state); then the buffer restarts
-            syn.append("{\nconst bool lc = LatchBand > 0.5, lp = LatchBandPrev > 0.5, lon = P_post > 0.5;\n"
-                       "if (lc && !lp) { LatchSt0 = lon ? 1.0 : 0.0; }\n"
-                       "if (!lc && lp) { if (lon != (LatchSt0 > 0.5)) { LatchL = LatchF; } else { LatchL += LatchF; }"
-                       " LatchF = 0.0; }\n"
-                       "LatchF = (lc ? 1.0 : LatchDE) * LatchF + latchS;\n"
-                       "LatchBandPrev = LatchBand;\n}")
+            # syn.append("{\nconst bool lc = LatchBand > 0.5, lp = LatchBandPrev > 0.5, lon = P_post > 0.5;\n"
+            #            "if (lc && !lp) { LatchSt0 = lon ? 1.0 : 0.0; }\n"
+            #            "if (!lc && lp) { if (lon != (LatchSt0 > 0.5)) { LatchL = LatchF; } else { LatchL += LatchF; }"
+            #            " LatchF = 0.0; }\n"
+            #            "LatchF = (lc ? 1.0 : LatchDE) * LatchF + latchS;\n"
+            #            "LatchBandPrev = LatchBand;\n}")
+            # wipe (FD toy latch_sym_nt.py): LatchT holds the perturbations that can still affect the latch's switching
+            # (the sigmoid's integration window, decay LatchDE, tau = latch_fast_tau). When the state (P > 0.5) switches,
+            # LatchT becomes the credit and the earlier credit is wiped: the previous state no longer matters. While the
+            # state is maintained, only in-band samples (the predicted flag) are added to LatchL, undecayed over the
+            # whole period. (Option: decay that maintenance part with its own trace, wiped at switches.)
+            syn.append("LatchT = LatchDE * LatchT + latchS;")
+            syn.append("const bool latchOn = P_post > 0.5;")
+            syn.append("if (latchOn != (LatchPrevOn > 0.5)) { LatchL = LatchT; }\n"
+                       "else if (LatchBand > 0.5) { LatchL += latchS; }")
+            syn.append("LatchPrevOn = latchOn ? 1.0 : 0.0;")
+
         syn.append("{\nconst scalar lsg = 1.0 / (1.0 + exp(-(Alpha * Vd_post + Kappa_post * P_post - LatchThetaP) / LatchS));"
                    "\nLatchBand = (4.0 * lsg * (1.0 - lsg) > LatchEps) ? 1.0 : 0.0;\n}")
         if switch_band:
@@ -612,7 +661,10 @@ else {
         syn.append("ProxyFlag2 = ProxyFlag1;\nProxyFlag1 = 0.0;" if cfg.noise_proxy_delay == 2 else "ProxyFlag1 = 0.0;")
     if norm_xi is not None:
         syn.append(f"const scalar normXi = {norm_xi};")
-        if wipe:   # credit: the short noise trace (normXi) + the long trace, in normXi's normalisation
+        if wipe and cfg.latch_split:   # the short trace for the TD-credited terms, the long one for e-prop only
+            syn.append("const scalar latchN = normXi;")
+            syn.append(f"const scalar latchLong = {kappa}LatchL;")
+        elif wipe:   # credit: the short noise trace (normXi) + the long trace, in normXi's normalisation
             syn.append(f"const scalar latchN = normXi + {kappa}LatchL;")
     if slow_noise:
         syn.append(f"const scalar normXiR = {norm_xi_r};")
@@ -621,6 +673,15 @@ else {
         syn.append(f"XiSq = {_f(fn.decay)} * XiSq + {_f(1 - fn.decay)} * normXi * normXi;")
     if exact:
         syn.append("const scalar freshEps = FreshEps;\nFreshEps = 0.0;")
+    if write_gate:   # dP/dW without the kappa feedback: E <- Rho E + (1 - Rho) sigma'(u)/S dVd/dW (Vd is reset-free)
+        syn.append("WriteE = WriteRho * WriteE + (1.0 - WriteRho) * Phi_post * ZFilter;")
+    if use_write:   # the write that produced the current latch state: its tag, held while latched
+        syn.append("{\nconst bool wOn = P_post > 0.5;\n"
+                   "if (wOn && WritePrevOn < 0.5) { WriteTag = " + ("WriteE" if write_gate else "ZFilter") + ";"
+                   + (f" DeltaG += {_f(cfg.latch_write * cfg.latch_write_cost)} * WriteTag;" if cfg.latch_write_cost != 0
+                      else "") + " }\n"
+                   "else if (!wOn) { WriteTag = 0.0; }\n"
+                   "WritePrevOn = wOn ? 1.0 : 0.0;\n}")
     dg = []
     g_terms = set()     # split_optimiser: the indices of the terms credited through the gradient score (DeltaGG)
     if use_combined:
@@ -668,6 +729,8 @@ else {
                       + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLContrRtrace")
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
         dg.append(f"- {_f(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
+    if use_write:   # ascent: DeltaG is descended, so w += lr * latch_write * delta * WriteTag
+        dg.append(f"- {_f(cfg.latch_write)} * reward * WriteTag")
     n_td = len(dg)                                  # the TD terms (factor normalisation: all four factors)
     if use_eprop and cfg.eprop_center_td:         # both parts with delta - its mean (one combined trace)
         dg.append(_scaled(cfg.eprop, "(reward - TdMean) * RLTrace"))
@@ -770,8 +833,13 @@ else {
         # the postsynaptic neuron's gradient score (the gradient part without the presynaptic factor), sent back
         # through this synapse's own weight: the presynaptic neuron receives sum_post g * score_post
         syn.append("addToPre(g * (HebbZ - HebbMean));" if back_activity else "addToPre(g * (-PsiBar * normXi));")
-    syn.append("const scalar e = LatchZ * latchN;" if switch
+    syn.append(("const scalar e = LatchZ * latchLong;" if (wipe and cfg.latch_split) else "const scalar e = LatchZ * latchN;")
+               if switch
                else "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;")
+    if use_sw:   # "was it worth firing": e-prop's eligibility enters the trace only at this neuron's spikes; ascent
+        lam_sw = "SWLambda" if cfg.spike_write_lambda is not None else "Lambda"
+        syn.append(f"DeltaG -= {_f(cfg.spike_write)} * reward * SpkTrace;")
+        syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
         # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
         syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
@@ -808,6 +876,12 @@ else {
                 terms.append(f"- {_f(cfg.drift)} * {c_drift}")
             if cfg.gradient != 0:
                 terms.append(f"- {_f(cfg.gradient)} * {c_grad}")
+        if rgD or rgG:   # gated: the drift and the gradient part separately (same value ungated)
+            terms = []
+            if cfg.drift != 0:
+                terms.append(_scaled(cfg.drift, d_gate) + rgD)
+            if cfg.gradient != 0:
+                terms.append(f"- {_f(cfg.gradient)} * {c_grad}{rgG}")
         gate = " ".join(terms)
         if pre_P == pre_G:
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({gate}) * "
@@ -816,18 +890,18 @@ else {
                 if sn_drift and sn_grad:
                     gate_r = gate
                 elif sn_drift:   # the drift part only: drift * (its gate)
-                    gate_r = _scaled(cfg.drift, d_gate)
+                    gate_r = _scaled(cfg.drift, d_gate) + rgD
                 else:
-                    gate_r = f"- {_f(cfg.gradient)} * {c_grad}"
+                    gate_r = f"- {_f(cfg.gradient)} * {c_grad}{rgG}"
                 syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({gate_r}) * {pre} * normXiR;")
         else:   # the drift and gradient parts with different presynaptic factors
-            score = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") if cfg.drift != 0 else ""),
-                                         (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}" if cfg.gradient != 0 else "")) if x)
+            score = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") + rgD if cfg.drift != 0 else ""),
+                                         (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if cfg.gradient != 0 else "")) if x)
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({score or '0.0'}) * "
                        + ("latchN;" if switch else "normXi;"))
             if sn_drift or sn_grad:
-                score_r = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") if sn_drift else ""),
-                                               (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}" if sn_grad else "")) if x)
+                score_r = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") + rgD if sn_drift else ""),
+                                               (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if sn_grad else "")) if x)
                 syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({score_r}) * normXiR;")
     if use_revive:
         syn.append("ReviveTrace = Lambda * ReviveTrace + DeadDist * ZFilter;")
@@ -837,13 +911,13 @@ else {
     if use_P:
         if cfg.center_eligibility is not None:   # minus the synapse's running mean increment (shared by all states)
             d = cfg.center_eligibility
-            syn.append(f"const scalar pInc = {p_score};")
+            syn.append(f"const scalar pInc = {p_score}{rgD};")
             syn.append("RLNoisePtrace = Lambda * RLNoisePtrace + (pInc - EligMean);")
             syn.append(f"EligMean = {_f(d)} * EligMean + {_f(1 - d)} * pInc;")
         else:
-            syn.append(f"RLNoisePtrace = Lambda * RLNoisePtrace + {p_score};")
+            syn.append(f"RLNoisePtrace = Lambda * RLNoisePtrace + {p_score}{rgD};")
         if sn_drift:
-            syn.append(f"RLNoisePRtrace = Lambda * RLNoisePRtrace + {d_gate} * {pre_P} * normXiR;")
+            syn.append(f"RLNoisePRtrace = Lambda * RLNoisePRtrace + {d_gate} * {pre_P} * normXiR{rgD};")
     if cfg.route != 0:
         rgate = "RtGate_post" if cfg.route_gate == "activity" else "Psi"
         syn.append(f"RLRouteTrace = Lambda * RLRouteTrace + {rgate} * RtRoute_post * {pre_P};")
@@ -864,9 +938,9 @@ else {
             syn.append(f"RLContrRtrace = Lambda * RLContrRtrace + ((HebbZ - HebbMean) * (HebbZ - HebbMean){centre})"
                        f" * {pre_P} * normXiR;")
     if use_G:
-        syn.append(f"RLNoiseGtrace = Lambda * RLNoiseGtrace + {g_score};")
+        syn.append(f"RLNoiseGtrace = Lambda * RLNoiseGtrace + {g_score}{rgG};")
         if sn_grad:
-            syn.append(f"RLNoiseGRtrace = Lambda * RLNoiseGRtrace - {c_grad} * {pre} * normXiR;")
+            syn.append(f"RLNoiseGRtrace = Lambda * RLNoiseGRtrace - {c_grad} * {pre} * normXiR{rgG};")
     if use_eprop:
         if cfg.eprop_broadcast:   # no feedback: every neuron's learning signal is the broadcast TD error itself
             syn.append("RLTrace = Lambda * RLTrace + eFiltered;")
@@ -939,7 +1013,75 @@ else {
             model["params"] = [p for p in params if p[0] != "Vthresh_post"]; param_vals.pop("Vthresh_post")
             post_refs.update({"Vthresh_post": "Thr", "Alpha_post": "AlphaEff", "Rho_post": "RhoJ"})
         model["post_neuron_var_refs"] = [(k, "scalar") for k in post_refs]
+    if cfg.spike_event and latch is None:
+        _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
+                          cfg, optimiser, td_lambda, dg_terms=dg, local_params=local_params, refrac_gated=refrac_gated)
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,
                 dynamic_params=["LogSynSig"] if (weight_noise and cfg.const_syn_sigma) else [],
                 pre_var_vals=pre_var_vals, post_var_vals=post_var_vals,
                 pre_neuron_var_refs=pre_refs, post_neuron_var_refs=post_refs)
+
+
+def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
+                      cfg, optimiser, td_lambda, *, dg_terms, local_params, refrac_gated):
+    """spike_event: replace the per-step synapse dynamics by work done only at postsynaptic spikes (in place).
+
+    Per postsynaptic neuron, every step: SwK += SwLam * delta; SwLam *= l (the delta since its last spike, each
+    weighted by the decay its synapses' traces have reached). At its spike: SwKp/SwLp/SwPsi snapshot them and they
+    restart. Per incoming synapse at that spike (post_spike_syn_code): credit -T * SwKp, then T <- SwLp T + e with
+    e = SwPsi * ZFilter, cost + C e, then a lazy Adam (or SGD) step on g. This equals the per-step spike_write
+    (without epsA) for the trace and its credit; the optimiser differs (Adam, applied at the neuron's spikes)."""
+    if local_params or refrac_gated:
+        raise NotImplementedError("spike_event needs the shared presynaptic trace (no per-synapse ZFilterS)")
+    if dg_terms:
+        raise ValueError(f"spike_event: other learning terms are on ({len(dg_terms)} TD terms)")
+    dense = [l.strip() for l in model.get("synapse_dynamics_code", "").split("\n")
+             if "DeltaG" in l and "SCZ * e" not in l and "SpkTrace" not in l]
+    if dense:
+        raise ValueError("spike_event: per-step learning terms remain (local objectives / regularisers): "
+                         + " | ".join(dense)[:300])
+    lam = cfg.spike_write_lambda if cfg.spike_write_lambda is not None else td_lambda
+    b1, b2 = getattr(optimiser, "beta1", None), getattr(optimiser, "beta2", None)
+    adam = b1 is not None and b2 is not None
+    lr = float(getattr(optimiser, "alpha", 1e-3)) if optimiser is not None else 1e-3
+    eps = float(getattr(optimiser, "epsilon", 1e-8)) if optimiser is not None else 1e-8
+    pre_code = model.get("pre_spike_syn_code", "")
+    keep = {"g"} | {n for n, *_ in vars_ if re.search(rf"\b{n}\b", pre_code)}
+    vars_[:] = [(v[0], v[1]) if v[0] == "g" else v for v in vars_ if v[0] in keep]   # g: written here (own optimiser)
+    for k in list(var_vals):
+        if k not in keep:
+            del var_vals[k]
+    new_vars = ["SpT", "SwTL"] + (["SwM", "SwV"] if adam else [])
+    for n in new_vars:
+        vars_.append((n, "scalar")); var_vals[n] = 0.0
+    for n in ("SwK", "SwLam", "SwKp", "SwLp", "SwPsi"):
+        post_vars.append((n, "scalar")); post_var_vals[n] = 1.0 if n == "SwLam" else 0.0
+    for n, v in (("SWLam", float(lam)), ("SWc", float(cfg.spike_write)), ("SWCost", float(cfg.spike_cost_det)),
+                 ("SWAlpha", lr), ("SWEps", eps)) + ((("SWB1", float(b1)), ("SWB2", float(b2))) if adam else ()):
+        params.append((n, "scalar")); param_vals[n] = v
+    model["post_dynamics_code"] = (model.get("post_dynamics_code", "")
+                                   + "\nSwK += SwLam * (TdE_post + PRew_post);\nSwLam *= SWLam;")
+    model["post_spike_code"] = (model.get("post_spike_code", "")
+                                + "\nSwKp = SwK;\nSwLp = SwLam;\nSwPsi = Psi;\nSwK = 0.0;\nSwLam = 1.0;")
+    step = """const scalar e = SwPsi * ZFilter;
+const scalar grad = -SWc * SpT * SwKp + SWCost * e;   // DeltaG convention: descended
+SpT = SwLp * SpT + e;
+const scalar nowS = rint(t / dt);
+const scalar dS = fmax(nowS - SwTL, 1.0);
+SwTL = nowS;
+"""
+    if adam:
+        step += """if (dS > 1.0 && SwV > 0.0) {   // the zero-gradient steps since the last update: momentum only
+    const scalar r = SWB1 / sqrt(SWB2);
+    g -= SWAlpha * (r * (1.0 - pow(r, dS - 1.0)) / (1.0 - r)) * SwM / (sqrt(SwV) + SWEps);
+}
+SwM = pow(SWB1, dS) * SwM + (1.0 - SWB1) * grad;
+SwV = pow(SWB2, dS) * SwV + (1.0 - SWB2) * grad * grad;
+g -= SWAlpha * SwM / (sqrt(SwV) + SWEps);"""
+    else:
+        step += "g -= SWAlpha * grad;"
+    model["post_spike_syn_code"] = step
+    model.pop("synapse_dynamics_code", None)
+    model["vars"] = vars_
+    model["params"] = params
+    model["post_vars"] = post_vars

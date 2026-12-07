@@ -1148,19 +1148,64 @@ def _layer_stats_update():
             thr = vt + np.asarray(gp.vars["Beta"].view, float) * np.asarray(gp.vars["A"].view, float)
         else:
             thr = vt
-        loss = float(np.mean(np.maximum(v - thr, 0.0) + np.maximum(-v - thr, 0.0)))
-        st = LAYER_STATS.setdefault(built.labels.get(pop, f"L{k + 1}_E"), {"v": float(np.mean(v)), "loss": loss,
+        nan_v = int(np.sum(~np.isfinite(v)))      # dead neurons (V NaN) are counted, not averaged
+        ok = np.isfinite(v) & np.isfinite(np.broadcast_to(thr, v.shape))
+        v_ok = v[ok] if ok.any() else np.zeros(1)
+        thr_ok = np.broadcast_to(thr, v.shape)[ok] if ok.any() else np.zeros(1)
+        loss = float(np.mean(np.maximum(v_ok - thr_ok, 0.0) + np.maximum(-v_ok - thr_ok, 0.0)))
+        st = LAYER_STATS.setdefault(built.labels.get(pop, f"L{k + 1}_E"), {"v": float(np.mean(v_ok)), "loss": loss,
                                                                           "latched": latched})
-        st["v"] = 0.999 * st["v"] + 0.001 * float(np.mean(v))
+        st["nan_v"] = nan_v
+        st["v"] = 0.999 * st["v"] + 0.001 * float(np.mean(v_ok))
         st["loss"] = 0.999 * st["loss"] + 0.001 * loss
         if latched is not None:
             st["latched"] = latched if st["latched"] is None else 0.999 * st["latched"] + 0.001 * latched
+        if "RelF" in gp.vars:   # learned credit relevance gate: mean gate and the fraction of neurons open (> 0.5)
+            gp.vars["RelGate"].pull_from_device(); g = np.asarray(gp.vars["RelGate"].view, dtype=float)
+            st["nan_gate"] = int(np.sum(~np.isfinite(g)))
+            g = g[np.isfinite(g)] if np.isfinite(g).any() else np.zeros(1)
+            gm, go = float(np.mean(g)), float(np.mean(g > 0.5))
+            st["gate"] = (gm, go) if st.get("gate") is None else (0.999 * st["gate"][0] + 0.001 * gm,
+                                                                0.999 * st["gate"][1] + 0.001 * go)
+
+
+RELEVANCE_SNAPS = {}          # per population with the relevance gate: lists of per-neuron snapshots
+
+
+def _relevance_snapshot(ep):
+    """Per-neuron state of the learned credit relevance gate, every population that has it: the gate, z = F^2 / V,
+    the placebo level K-free (RelZp), F, V of the relevance target, and whether the membrane V is finite. Saved to
+    outputs/<csv_prefix>(<repetition>)_relevance.npz (overwritten each time; arrays [snapshot, neuron])."""
+    for pop, gp in compiled_net.neuron_populations.items():
+        if "RelF" not in gp.vars:     # no relevance connections (the gate is fixed at 1) or no gate
+            continue
+        vals = {}
+        for name in ("RelGate", "RelF", "RelV", "RelZp", "V", "RelFP", "RelVP", "RelDm", "RelDa", "TdE"):
+            gp.vars[name].pull_from_device(); vals[name] = np.array(gp.vars[name].view, dtype=np.float32).ravel()
+        z = vals["RelF"] ** 2 / np.maximum(vals["RelV"], 1e-12)
+        d = RELEVANCE_SNAPS.setdefault(built.labels.get(pop, pop.name), {k: [] for k in
+                                                                      ("ep", "gate", "z", "zp", "v_finite",
+                                                                       "f", "v", "fp", "vp", "dm", "da", "tde")})
+        d["ep"].append(ep); d["gate"].append(vals["RelGate"]); d["z"].append(z); d["zp"].append(vals["RelZp"])
+        d["v_finite"].append(np.isfinite(vals["V"]))
+        for k, name in (("f", "RelF"), ("v", "RelV"), ("fp", "RelFP"), ("vp", "RelVP"), ("dm", "RelDm"),
+                        ("da", "RelDa"), ("tde", "TdE")):
+            d[k].append(vals[name])
+    if RELEVANCE_SNAPS:
+        out = {f"{lab}__{k}": np.asarray(v) for lab, d in RELEVANCE_SNAPS.items() for k, v in d.items()}
+        np.savez_compressed(f"outputs/{CSV_PREFIX}({REPETITION})_relevance.npz", **out)
 
 
 def _layer_stats_str():
     parts = []
     for name, st in LAYER_STATS.items():
         extra = f", latched {st['latched']:.2f}" if st.get("latched") is not None else ""
+        if st.get("gate") is not None:
+            extra += f", gate {st['gate'][0]:.2f} open {st['gate'][1]:.2f}"
+            if st.get("nan_gate"):
+                extra += f", NaN gates {st['nan_gate']}"
+        if st.get("nan_v"):
+            extra += f", NaN V {st['nan_v']}"
         parts.append(f"{name} V {st['v']:.2f} (vloss {st['loss']:.2f}{extra})")
     return " | ".join(parts)
 
@@ -2971,6 +3016,7 @@ def train_agent(episodes=10000,
             
             # logging
             if ep %10 == 0:
+                _relevance_snapshot(ep)
                 print(
                     f"Episode {ep+1} - "
                     f"Total reward: {' ' if total_reward >= 0 else ''}{total_reward:.2f} "
