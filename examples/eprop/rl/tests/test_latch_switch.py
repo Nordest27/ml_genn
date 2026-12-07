@@ -457,3 +457,37 @@ def test_frustration_noise_scales_the_drawn_sample_after_the_td_refs():
     assert "fmax(0.0, -(TdE + PRew))" in m.code
     assert "Noise1 *= 1.0 + 20.0 * Frust;" in m.code
     assert m.code.index("Frust =") < m.code.index("Noise1 *=")
+
+
+def test_bernoulli_score_uses_the_pre_noise_membrane():
+    from ml_genn.compilers.eprop import neuron_logic
+
+    class _M:
+        def __init__(self):
+            self.vars, self.model = {}, {"sim_code": "V = Alpha * V + Isyn + NoiseAmp * Noise1;\nA *= Rho;"}
+
+        def add_var(self, name, t, v):
+            self.vars[name] = v
+
+        def has_var(self, name):
+            return name in self.vars
+
+        def replace_sim_code(self, a, b):
+            self.model["sim_code"] = self.model["sim_code"].replace(a, b)
+
+        def append_sim_code(self, c):
+            self.model["sim_code"] += c
+
+    m = _M()
+    neuron_logic.add_bernoulli_score(m)
+    code = m.model["sim_code"]
+    assert "(BernNz = NoiseAmp * Noise1)" in code
+    assert "(V - BernNz - (Vthresh + (Beta * A))) / NoiseAmp" in code
+    assert code.index("BernNz = NoiseAmp") < code.index("const scalar bm")
+    assert "BernP = (false) ? 0.0 : bp;" in code       # no refractory period
+
+
+def test_spike_write_score_bern_needs_soma_noise():
+    from ml_genn.compilers.eprop.variants import hidden_rule_from_dict
+    with pytest.raises(ValueError):
+        hidden_rule_from_dict({"preset": "proposed", "spike_write": 1.0, "spike_write_score": "bern"})

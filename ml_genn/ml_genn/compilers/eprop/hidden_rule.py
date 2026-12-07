@@ -407,6 +407,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["Noise1"] = "Noise1"
     if cfg.noise_site == "soma":
         post_refs["NoiseAmp_post"] = "NoiseAmp"
+    if use_sw and cfg.spike_write_score == "bern":
+        post_refs.update({"BernP_post": "BernP", "BernG_post": "BernG"})
     if cfg.uses_shadow:
         post_refs.update({"ShadowV_post": "ShadowV", "ShadowA_post": "ShadowA", "ShadowRef_post": "ShadowRef"})
     if cfg.pool_noise:
@@ -857,7 +859,11 @@ else {
         lam_sw = "SWLambda" if cfg.spike_write_lambda is not None else "Lambda"
         syn.append(f"DeltaG -= {_f(cfg.spike_write)} * "
                    + ("(fabs(reward) - AbsTd)" if cfg.spike_write_mod == "surprise" else "reward") + " * SpkTrace;")
-        syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
+        if cfg.spike_write_score == "bern":   # REINFORCE on the spike: (z - p) x score weight x dV/dW
+            syn.append(f"SpkTrace = {lam_sw} * SpkTrace + (SCZ - BernP_post) * BernG_post"
+                       " * (ZFilter - Beta_post * epsA);")
+        else:
+            syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
         # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
         syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("AbsTd * " if cfg.spike_cost_abs_td else "")

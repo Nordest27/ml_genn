@@ -392,6 +392,29 @@ def add_frustration_noise(model_copy, k, tau, dt):
         """)
 
 
+def add_bernoulli_score(model_copy):
+    """spike_write_score "bern": the neuron's firing probability this step from its PRE-NOISE membrane. The soma noise
+    added this step is captured (BernNz) in the membrane update, then (appended, so before the threshold check)
+    m = (V - BernNz - (Vthresh + Beta A)) / NoiseAmp, BernP = Phi(m), BernG = phi(m) / (NoiseAmp p (1 - p)); a
+    refractory neuron cannot fire (p = 0, no score). The synapses write (z - BernP) BernG dV/dW."""
+    sim = model_copy.model.get("sim_code", "")
+    if sim.count("NoiseAmp * Noise1") != 1:
+        raise RuntimeError("bern score: the soma-noise membrane term was not found exactly once")
+    model_copy.add_var("BernNz", "scalar", 0.0)
+    model_copy.add_var("BernP", "scalar", 0.0)
+    model_copy.add_var("BernG", "scalar", 0.0)
+    model_copy.replace_sim_code("NoiseAmp * Noise1", "(BernNz = NoiseAmp * Noise1)")
+    refr = "RefracTime > 0.0" if model_copy.has_var("RefracTime") else "false"
+    model_copy.append_sim_code(f"""
+        {{
+        const scalar bm = (V - BernNz - (Vthresh + (Beta * A))) / NoiseAmp;
+        const scalar bp = fmin(fmax(0.5 * erfc(-bm * 0.70710678f), 1e-6f), 1.0f - 1e-6f);
+        BernP = ({refr}) ? 0.0 : bp;
+        BernG = ({refr}) ? 0.0 : 0.39894228f * exp(-0.5f * bm * bm) / (NoiseAmp * bp * (1.0 - bp));
+        }}
+        """)
+
+
 def add_input_noise_code(model_copy):
     """Per-timestep noise samples for an Input-neuron population (needed
     so that downstream distributed/perturbation rules have noise to draw

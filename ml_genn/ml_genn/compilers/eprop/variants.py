@@ -558,6 +558,13 @@ class HiddenRuleConfig:
                                      # (|delta| - its running mean AbsTd: store what predicts outcomes, good or bad;
                                      # Pearce-Hall associability / salience-gated storage, 2026-12-07)
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
+    spike_write_score: str = "spike" # what spike_write writes into SpkTrace each step. "spike": z e (selection of the
+                                     # spikes that happened). "bern": the spike as a Bernoulli action (REINFORCE):
+                                     # (z - p) phi(m) / (sigma p (1 - p)) (ZFilter - Beta epsA), p = Phi(m) the firing
+                                     # probability from the PRE-NOISE membrane, m = (V - noise - thr) / sigma, sigma the
+                                     # soma noise amplitude (needs noise_site "soma"). The -p part credits the spikes
+                                     # that could have happened (toy 2026-12-07: p must come from the pre-noise V; a
+                                     # surrogate on the noisy V learns the wrong way)
     spike_write: float = 0.0         # "was it worth firing" (2026-12-06, user): each spike is the neuron's action.
                                      # e-prop's eligibility e = psi (ZFilter - beta epsA) is written into a TD trace
                                      # ONLY on the steps the neuron spikes: SpkTrace <- l SpkTrace + z e, and every
@@ -751,6 +758,10 @@ class HiddenRuleConfig:
         if self.noise_proxy and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT
                                  or self.noise_proxy_delay not in (1, 2)):
             raise ValueError("noise_proxy needs WEIGHT_SHARED noise, the trace estimator and noise_proxy_delay 1 or 2")
+        if self.spike_write_score not in ("spike", "bern"):
+            raise ValueError(f"spike_write_score must be 'spike' or 'bern', not {self.spike_write_score!r}")
+        if self.spike_write_score == "bern" and self.noise_site != "soma":
+            raise ValueError("spike_write_score 'bern' needs noise_site 'soma' (the neuron must know its noise sample)")
         for k in ("latch_write_mod", "spike_write_mod"):
             if getattr(self, k) not in ("td", "surprise"):
                 raise ValueError(f"{k} must be 'td' or 'surprise', not {getattr(self, k)!r}")
