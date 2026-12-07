@@ -45,7 +45,7 @@ ap.add_argument("--frust", type=float, default=0.0, help="frustration generator 
 ap.add_argument("--frust_mode", default="global", choices=["global", "neuron", "thr", "thr_signed"], help="global/neuron: noise x (1 + k F); thr: near-miss neurons lower threshold after failures (leak 0.999/trial); thr_signed: also raise after success")
 ap.add_argument("--quiet", type=float, default=0.0, help="quiet trace Q <- lam Q + (1 - z) e: near-miss neurons")
 ap.add_argument("--quiet_mode", default="neg", choices=["neg", "signed"], help="neg: delta<0 -> w += c|delta|Q; signed: w -= c delta Q")
-ap.add_argument("--p_mode", default="probit", choices=["probit", "probit_raw", "sig", "sig_pre", "user", "prev"],
+ap.add_argument("--p_mode", default="probit", choices=["probit", "probit_raw", "sig", "sig_pre", "user", "prev", "oracle"],
                 help="bern (spikes as Bernoulli actions, Tr <- lam Tr + score x dV/dw): probit = exact p from this step's "
                      "membrane noise, Phi((V - xi - thr)/noise); sig = logistic surrogate p = sigmoid((V - thr)/T), score (z-p)/T; "
                      "user = literal (z - p_sig) x e (e = psi x presyn, psi already a surrogate dz/dV)")
@@ -53,6 +53,9 @@ ap.add_argument("--p_temp", type=float, default=0.1, help="sig/user: logistic te
 ap.add_argument("--prev_width", default="fixed", choices=["fixed", "var"], help="prev: width = --p_temp, or the running std of the input current")
 ap.add_argument("--prev_elig", default="full", choices=["past", "full"], help="prev: dV/dw from the past only, or + the expected input this step")
 ap.add_argument("--prev_centre", action="store_true", help="prev: subtract each neuron's running mean of (z - p) (calibration)")
+ap.add_argument("--ok", type=int, default=1, help="oracle: condition on the state k steps back")
+ap.add_argument("--oK", type=int, default=32, help="oracle: input rollouts per neuron-step")
+ap.add_argument("--oh", type=float, default=0.05, help="oracle: kernel width for dp/dw at threshold")
 ap.add_argument("--nm", type=float, default=0.0, help="near-miss EVENT credit: no spike but V within --nm_margin of thr")
 ap.add_argument("--nm_margin", type=float, default=0.1)
 ap.add_argument("--nm_mode", default="neg", choices=["neg", "signed"])
@@ -126,6 +129,7 @@ for b0 in range(0, a.trials, B):
         nfire = 0.0; sN = np.zeros((B, a.npop)); ncnt = np.zeros((B, a.npop, L)); ncb = np.zeros((B, a.npop)); ncue = 0.0; ndel = 0.0
     Tr = np.zeros((B, n, L)); costg = np.zeros((B, n, L)); cnt = np.zeros((B, n)); nspk = 0.0
     QTr = np.zeros((B, n, L))
+    hV, hA, hZF = [np.zeros((B, n))], [np.zeros((B, n))], [np.zeros((B, L))]   # state after each step (index 0 = trial start)
     Pq = np.zeros((B, n))
     nscale = (1.0 + a.frust * Ffr) if a.frust_mode == "global" else (1.0 + a.frust * Fi)[None, :]
     for t in range(a.Tc + a.D):
@@ -188,6 +192,8 @@ for b0 in range(0, a.trials, B):
         if a.homeo:
             bias += a.homeo * (a.target - z.mean(0))
         A = rho * A + z
+        if a.tag == "bern" and a.p_mode == "oracle":
+            hV.append(V.copy()); hA.append(A.copy()); hZF.append(ZF.copy())
         if t < a.Tc:
             cnt += z
         nspk += z.mean()
@@ -198,7 +204,27 @@ for b0 in range(0, a.trials, B):
             zbar = 0.999 * zbar + 0.001 * z.mean(0)
         if a.tag == "bern":
             dvdw = ZFc[:, None, :] - a.beta * epsA                 # dV/dw (adaptation via the e-prop epsA)
-            if a.p_mode == "prev":                                     # p from the previous step: no injected noise needed
+            if a.p_mode == "oracle":                               # exact p_t = P(z_t | F_{t-k}) by input rollouts (no injected noise)
+                r0 = max(0, t + 1 - a.ok)                             # state index to start from (after step r0-1)
+                Vr = np.broadcast_to(hV[r0], (a.oK, B, n)).copy(); Ar = np.broadcast_to(hA[r0], (a.oK, B, n)).copy()
+                ZFr = np.broadcast_to(hZF[r0], (a.oK, B, L)).copy()
+                for s_ in range(r0, t + 1):
+                    rt = np.full((B, L), 0.05)
+                    if s_ < a.Tc:
+                        rt[np.arange(B), cue] = 0.4
+                    xr = (rng.random((a.oK, B, L)) < rt[None]).astype(float)
+                    ZFr = alpha * ZFr + xr
+                    Vr = alpha * Vr + xr @ W.T
+                    thr_r = 1.0 + a.beta * Ar - bias
+                    zr = (Vr > thr_r).astype(float)
+                    if s_ < t:
+                        Vr -= zr * thr_r; Ar = rho * Ar + zr
+                pp = np.clip(zr.mean(0), 0.5 / a.oK, 1 - 0.5 / a.oK)
+                ker = np.exp(-0.5 * ((Vr - thr_r) / a.oh) ** 2) / (np.sqrt(2 * np.pi) * a.oh)
+                dpdw = np.einsum("kbn,kbl->bnl", ker, ZFr) / a.oK
+                Tr = a.lam * Tr + ((z - pp) / (pp * (1 - pp)))[:, :, None] * dpdw
+                active += (zr.mean(0) > 0).mean()
+            elif a.p_mode == "prev":                                     # p from the previous step: no injected noise needed
                 mu_i = Imean[None, :]
                 width = a.p_temp if a.prev_width == "fixed" else np.sqrt(np.maximum(Ivar, 1e-6))[None, :]
                 m = (alpha * Vprev + mu_i - thr) / width
