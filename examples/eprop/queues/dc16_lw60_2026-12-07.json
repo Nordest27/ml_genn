@@ -1,0 +1,26 @@
+[
+ {
+  "name": "dc16_lw60",
+  "config": "configs/spike_select_2026-12-07/dc16_lw60.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "dc16_lw60",
+  "config": "configs/spike_select_2026-12-07/dc16_lw60.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "dc16_lw60",
+  "config": "configs/spike_select_2026-12-07/dc16_lw60.json",
+  "seeds": [
+   2
+  ],
+  "min_episodes_out": 100
+ }
+]
