@@ -174,7 +174,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
                    or route is LocalRoute.GRADIENT_TRACE or cfg.surprise_drift != 0 or cfg.drift_td != 1.0)
     use_abs_td = (cfg.homeostat != 0 or cfg.surprise_drift != 0 or (use_contrast and local.contrast_mod == "surprise")
                   or (cfg.eprop != 0 and cfg.eprop_mod == "surprise")
-                  or (cfg.spike_cost_det != 0 and cfg.spike_cost_abs_td))
+                  or (cfg.spike_cost_det != 0 and cfg.spike_cost_abs_td)
+                  or (cfg.latch_write != 0 and cfg.latch_write_mod == "surprise")
+                  or (cfg.spike_write != 0 and cfg.spike_write_mod == "surprise"))
     use_P = needs_split and (cfg.drift != 0 or cfg.homeostat != 0)
     use_G = needs_split and (cfg.gradient != 0 or route is LocalRoute.GRADIENT_TRACE
                              or contrast_route is LocalRoute.GRADIENT_TRACE or sens_route is LocalRoute.GRADIENT_TRACE
@@ -744,7 +746,8 @@ else {
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
         dg.append(f"- {_f(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
     if use_write:   # ascent: DeltaG is descended, so w += lr * latch_write * delta * WriteTag
-        dg.append(f"- {_f(cfg.latch_write)} * reward * WriteTag")
+        dg.append(f"- {_f(cfg.latch_write)} * "
+                  + ("(fabs(reward) - AbsTd)" if cfg.latch_write_mod == "surprise" else "reward") + " * WriteTag")
     n_td = len(dg)                                  # the TD terms (factor normalisation: all four factors)
     if use_eprop and cfg.eprop_center_td:         # both parts with delta - its mean (one combined trace)
         dg.append(_scaled(cfg.eprop, "(reward - TdMean) * RLTrace"))
@@ -852,7 +855,8 @@ else {
                else "const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;")
     if use_sw:   # "was it worth firing": e-prop's eligibility enters the trace only at this neuron's spikes; ascent
         lam_sw = "SWLambda" if cfg.spike_write_lambda is not None else "Lambda"
-        syn.append(f"DeltaG -= {_f(cfg.spike_write)} * reward * SpkTrace;")
+        syn.append(f"DeltaG -= {_f(cfg.spike_write)} * "
+                   + ("(fabs(reward) - AbsTd)" if cfg.spike_write_mod == "surprise" else "reward") + " * SpkTrace;")
         syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
         # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
@@ -1075,7 +1079,9 @@ def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, pos
                  ("SWAlpha", lr), ("SWEps", eps)) + ((("SWB1", float(b1)), ("SWB2", float(b2))) if adam else ()):
         params.append((n, "scalar")); param_vals[n] = v
     model["post_dynamics_code"] = (model.get("post_dynamics_code", "")
-                                   + "\nSwK += SwLam * (TdE_post + PRew_post);\nSwLam *= SWLam;")
+                                   + ("\nSwK += SwLam * (fabs(TdE_post + PRew_post) - AbsTd);"
+                                      if cfg.spike_write_mod == "surprise" else "\nSwK += SwLam * (TdE_post + PRew_post);")
+                                   + "\nSwLam *= SWLam;")
     model["post_spike_code"] = (model.get("post_spike_code", "")
                                 + "\nSwKp = SwK;\nSwLp = SwLam;\nSwPsi = Psi;\nSwK = 0.0;\nSwLam = 1.0;")
     step = """const scalar e = SwPsi * ZFilter;

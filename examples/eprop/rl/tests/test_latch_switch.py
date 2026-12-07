@@ -395,6 +395,28 @@ def test_spike_cost_floor_only_taxes_the_rate_above_the_floor():
     assert f"SWCost * AbsTd * {gate}e" in ev["model"]["post_spike_syn_code"]
     assert "SCRate = " in ev["model"]["post_dynamics_code"]
 
+def test_write_mod_surprise_uses_centred_abs_delta():
+    """latch_write_mod / spike_write_mod "surprise": the modulator is |delta| - AbsTd (tracked), per step and in
+    spike_event; "td" keeps the signed delta."""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    kw, code = _build(_rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 2.0,
+                             "latch_write_mod": "surprise"}), LATCH)
+    assert "- 2.0 * (fabs(reward) - AbsTd) * WriteTag" in code
+    assert "AbsTd = " in kw["model"]["post_dynamics_code"]
+    base = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "spike_write": 2.0, "spike_write_lambda": 0.99,
+            "local": None}
+    kw, code = _build(_rule({**base, "spike_write_mod": "surprise"}), None)
+    assert "DeltaG -= 2.0 * (fabs(reward) - AbsTd) * SpkTrace;" in code
+    _, plain = _build(_rule(base), None)
+    assert "DeltaG -= 2.0 * reward * SpkTrace;" in plain and "AbsTd" not in plain
+    opt = SimpleNamespace(alpha=1e-4, beta1=0.9, beta2=0.999, epsilon=1e-8)
+    ev = build_td_hidden_model(_rule({**base, "spike_write_mod": "surprise", "spike_event": True}), c_reg=0.0,
+                               alpha=0.9, rho=0.97, f_target=0.01, alpha_fav=0.999, v_thresh=1.0, td_lambda=0.95,
+                               optimiser=opt)
+    dyn = ev["model"]["post_dynamics_code"]
+    assert "SwK += SwLam * (fabs(TdE_post + PRew_post) - AbsTd);" in dyn and "AbsTd = " in dyn
+
 def test_spike_event_equals_per_step_trace_credit():
     """The per-neuron accumulator reproduces the per-step rule exactly: per step, credit delta_t x the trace before
     this step's write, then T <- lam T + z e. Event form: K += Lam delta; Lam *= lam every step; at a spike the

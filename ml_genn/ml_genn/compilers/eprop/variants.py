@@ -554,6 +554,10 @@ class HiddenRuleConfig:
     latch_write_cost: float = 0.0    # latch_write: each write pays this once, at the write (w -= lr * latch_write *
                                      # cost * tag): writing is not free, so useless writes fade and older memories
                                      # survive (toy 2026-12-06: without it the slot random-walks; 0.1 of a reward)
+    latch_write_mod: str = "td"      # latch_write's modulator: "td" (signed delta: store what paid off) or "surprise"
+                                     # (|delta| - its running mean AbsTd: store what predicts outcomes, good or bad;
+                                     # Pearce-Hall associability / salience-gated storage, 2026-12-07)
+    spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
     spike_write: float = 0.0         # "was it worth firing" (2026-12-06, user): each spike is the neuron's action.
                                      # e-prop's eligibility e = psi (ZFilter - beta epsA) is written into a TD trace
                                      # ONLY on the steps the neuron spikes: SpkTrace <- l SpkTrace + z e, and every
@@ -739,6 +743,9 @@ class HiddenRuleConfig:
         if self.noise_proxy and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT
                                  or self.noise_proxy_delay not in (1, 2)):
             raise ValueError("noise_proxy needs WEIGHT_SHARED noise, the trace estimator and noise_proxy_delay 1 or 2")
+        for k in ("latch_write_mod", "spike_write_mod"):
+            if getattr(self, k) not in ("td", "surprise"):
+                raise ValueError(f"{k} must be 'td' or 'surprise', not {getattr(self, k)!r}")
         if self.eprop_mod not in ("td", "surprise"):
             raise ValueError(f"eprop_mod must be 'td' or 'surprise', not {self.eprop_mod!r}")
         if self.eprop_mod == "surprise" and not self.eprop_broadcast:
