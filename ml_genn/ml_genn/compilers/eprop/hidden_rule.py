@@ -165,7 +165,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
                    or td_route is LocalRoute.GRADIENT_TRACE
                    or route is LocalRoute.GRADIENT_TRACE or cfg.surprise_drift != 0 or cfg.drift_td != 1.0)
     use_abs_td = (cfg.homeostat != 0 or cfg.surprise_drift != 0 or (use_contrast and local.contrast_mod == "surprise")
-                  or (cfg.eprop != 0 and cfg.eprop_mod == "surprise"))
+                  or (cfg.eprop != 0 and cfg.eprop_mod == "surprise")
+                  or (cfg.spike_cost_det != 0 and cfg.spike_cost_abs_td))
     use_P = needs_split and (cfg.drift != 0 or cfg.homeostat != 0)
     use_G = needs_split and (cfg.gradient != 0 or route is LocalRoute.GRADIENT_TRACE
                              or contrast_route is LocalRoute.GRADIENT_TRACE or sens_route is LocalRoute.GRADIENT_TRACE
@@ -842,7 +843,8 @@ else {
         syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
         # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
-        syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
+        syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("AbsTd * " if cfg.spike_cost_abs_td else "")
+                   + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
     syn.append("epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;")
     if use_efiltered:
         syn.append("eFiltered = (eFiltered * Kappa) + e;")
@@ -1064,12 +1066,13 @@ def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, pos
     model["post_spike_code"] = (model.get("post_spike_code", "")
                                 + "\nSwKp = SwK;\nSwLp = SwLam;\nSwPsi = Psi;\nSwK = 0.0;\nSwLam = 1.0;")
     step = """const scalar e = SwPsi * ZFilter;
-const scalar grad = -SWc * SpT * SwKp + SWCost * e;   // DeltaG convention: descended
+const scalar grad = -SWc * SpT * SwKp + SWCost * COSTSCALEe;   // DeltaG convention: descended
 SpT = SwLp * SpT + e;
 const scalar nowS = rint(t / dt);
 const scalar dS = fmax(nowS - SwTL, 1.0);
 SwTL = nowS;
 """
+    step = step.replace("COSTSCALE", "AbsTd * " if cfg.spike_cost_abs_td else "")
     if adam:
         step += """if (dS > 1.0 && SwV > 0.0) {   // the zero-gradient steps since the last update: momentum only
     const scalar r = SWB1 / sqrt(SWB2);

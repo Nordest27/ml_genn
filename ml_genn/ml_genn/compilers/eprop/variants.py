@@ -395,6 +395,10 @@ class HiddenRuleConfig:
     spike_cost_det_tau: Optional[float] = 1000.0   # ms; None: no running mean, every spike costs the same (an
                                      # absolute cost: also taxes the average rate, so rates settle where the task
                                      # terms balance it instead of slowly adapting)
+    spike_cost_abs_td: bool = False  # scale spike_cost_det by the neuron's running mean |TD error| (AbsTd): the cost
+                                     # fades once the task is solved, so a selection rule (delta ~ 0 when solved) does
+                                     # not slowly silence what it learned (ALIF toy, D1000: with lambda 1, 3/3 seeds
+                                     # 0.81-0.84 and still firing at 40k trials; a constant cost collapses all 3)
     eprop_mod: str = "td"            # eprop_broadcast's learning signal: "td" (the TD error) or "surprise": |delta| minus
                                      # its running mean, w += lr * eprop * (|delta| - mean|delta|) * lambda-trace(e):
                                      # writes made around surprising outcomes become more likely (salience storage).

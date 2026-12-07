@@ -356,6 +356,25 @@ def test_spike_event_only_touches_synapses_at_postsynaptic_spikes():
         _rule({"preset": "proposed", "drift": 1.0, "spike_write": 1.0, "spike_event": True})
 
 
+def test_spike_cost_abs_td_scales_the_cost_by_mean_abs_delta():
+    """spike_cost_abs_td: the deterministic spike cost is multiplied by the neuron's running mean |TD error| (AbsTd),
+    per step and in spike_event; AbsTd is tracked even without the homeostat."""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    base = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "spike_write": 2.0, "spike_write_lambda": 1.0,
+            "spike_cost_det": 0.5, "spike_cost_det_tau": None, "local": None}
+    kw, code = _build(_rule({**base, "spike_cost_abs_td": True}), None)
+    assert "DeltaG += 0.5 * AbsTd * SCZ * e;" in code
+    assert "AbsTd = " in kw["model"]["post_dynamics_code"]
+    _, plain = _build(_rule(base), None)
+    assert "DeltaG += 0.5 * SCZ * e;" in plain and "AbsTd" not in plain
+    opt = SimpleNamespace(alpha=1e-4, beta1=0.9, beta2=0.999, epsilon=1e-8)
+    ev = build_td_hidden_model(_rule({**base, "spike_cost_abs_td": True, "spike_event": True}), c_reg=0.0, alpha=0.9,
+                               rho=0.97, f_target=0.01, alpha_fav=0.999, v_thresh=1.0, td_lambda=0.95, optimiser=opt)
+    assert "SWCost * AbsTd * e" in ev["model"]["post_spike_syn_code"]
+    assert "AbsTd = " in ev["model"]["post_dynamics_code"]
+
+
 def test_spike_event_equals_per_step_trace_credit():
     """The per-neuron accumulator reproduces the per-step rule exactly: per step, credit delta_t x the trace before
     this step's write, then T <- lam T + z e. Event form: K += Lam delta; Lam *= lam every step; at a spike the
