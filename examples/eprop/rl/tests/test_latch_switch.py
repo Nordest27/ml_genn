@@ -436,3 +436,24 @@ def test_spike_event_equals_per_step_trace_credit():
             K, Lam = 0.0, 1.0
     got += T * K                                 # credit still pending at the end (delivered at the next spike)
     assert np.isclose(got, ref)
+
+
+def test_frustration_noise_scales_the_drawn_sample_after_the_td_refs():
+    from ml_genn.compilers.eprop import neuron_logic
+
+    class _M:
+        def __init__(self):
+            self.vars, self.code = {}, ""
+
+        def add_var(self, name, t, v):
+            self.vars[name] = v
+
+        def append_sim_code(self, c):
+            self.code += c
+
+    m = _M()
+    neuron_logic.add_frustration_noise(m, 20.0, 1000.0, 1.0)
+    assert m.vars == {"Frust": 0.0}
+    assert "fmax(0.0, -(TdE + PRew))" in m.code
+    assert "Noise1 *= 1.0 + 20.0 * Frust;" in m.code
+    assert m.code.index("Frust =") < m.code.index("Noise1 *=")

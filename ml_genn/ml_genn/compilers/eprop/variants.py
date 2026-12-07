@@ -613,6 +613,14 @@ class HiddenRuleConfig:
     explore_noise: float = 0.0       # s.d. of extra membrane noise per step, NOT credited (its own draw, never in
                                      # Noise1 or the noise trace): exploration the rule does not see (e.g. motor
                                      # pools that need to move the action more than the credited noise does). 0: off
+    frustration_noise: float = 0.0   # k: the credited noise sample is scaled by 1 + k F, F a running mean (time
+                                     # constant frustration_tau) of max(0, -delta), delta the broadcast TD error.
+                                     # Every neuron sees the same delta, so this is one global "things are going badly
+                                     # -> explore more" gain; it fades as the task is solved. A candidate generator for
+                                     # spike selection (spike_write) from a silent start. The noise traces still divide
+                                     # by the nominal sigma, so the noise-estimated terms (drift, G) are biased while F
+                                     # > 0. 0: off
+    frustration_tau: float = 5000.0  # ms
     random_walk: float = 0.0         # control: a reward-free random walk of the weights with the structure of the
                                      # noise-credited terms, Delta w ~ random_walk * ZFilter * normXi (zero mean, no
                                      # task, no local reward); what those terms reduce to when the noise is too small
@@ -892,6 +900,8 @@ class HiddenRuleConfig:
         has_contrast = self.local is not None and self.local.contrast != 0
         if self.explore_noise < 0:
             raise ValueError("explore_noise must be >= 0")
+        if self.frustration_noise < 0 or self.frustration_tau <= 0:
+            raise ValueError("frustration_noise must be >= 0 and frustration_tau > 0")
         if self.credit_trace not in ("zfilter", "eprop"):
             raise ValueError(f"credit_trace must be 'zfilter' or 'eprop', not {self.credit_trace!r}")
         if self.hebb_gate not in ("none", "psi"):

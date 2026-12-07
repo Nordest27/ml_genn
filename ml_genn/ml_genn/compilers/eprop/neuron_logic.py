@@ -380,6 +380,18 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         model_copy.append_sim_code("Back = ISynBack;")
 
 
+def add_frustration_noise(model_copy, k, tau, dt):
+    """Global frustration gain on the credited noise: Frust <- d Frust + (1 - d) max(0, -(TdE + PRew)) and the
+    sample just drawn becomes Noise1 * (1 + k Frust). Appended after the RL input refs, so TdE/PRew are this
+    step's; Noise1 is drawn earlier in the same sim code, so every use (soma or synapses) sees the scaled sample."""
+    d = float(np.exp(-dt / tau))
+    model_copy.add_var("Frust", "scalar", 0.0)
+    model_copy.append_sim_code(f"""
+        Frust = {d!r} * Frust + {1.0 - d!r} * fmax(0.0, -(TdE + PRew));
+        Noise1 *= 1.0 + {float(k)!r} * Frust;
+        """)
+
+
 def add_input_noise_code(model_copy):
     """Per-timestep noise samples for an Input-neuron population (needed
     so that downstream distributed/perturbation rules have noise to draw
