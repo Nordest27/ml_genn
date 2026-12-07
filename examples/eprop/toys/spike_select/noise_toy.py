@@ -85,6 +85,7 @@ ap.add_argument("--cost", type=float, default=0.0)
 ap.add_argument("--beta", type=float, default=1.0)
 ap.add_argument("--noise", type=float, default=0.3)
 ap.add_argument("--block", type=int, default=1000)
+ap.add_argument("--align_after", type=int, default=0, help="align: learn normally for this many trials first, then freeze and measure")
 ap.add_argument("--align", action="store_true", help="no learning: accumulate the update and compare with the useful direction")
 a = ap.parse_args()
 
@@ -266,9 +267,10 @@ for b0 in range(0, a.trials, B):
     p = np.exp(logits - logits.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
     act = (rng.random(B) < p[:, 1]).astype(int)
     R = np.where(act == cue, 1.0, -1.0)
-    if a.align:
+    measuring = a.align and b0 >= a.align_after
+    if measuring:
         Gacc += np.einsum("b,bnl->nl", R - rbar[cue], Tr); Gn += B
-    if (a.tag != "none" or a.drift or a.nhomeo) and not a.align:
+    if (a.tag != "none" or a.drift or a.nhomeo) and not measuring:
         g = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0) * (np.clip((zc - a.cost_floor) / a.cost_floor, 0, 1)[:, None] if a.cost_floor else 1.0)
         if a.frust:
             dn = R - rbar[cue]; neg = np.maximum(-dn, 0.0)
