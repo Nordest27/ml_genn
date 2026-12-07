@@ -399,6 +399,11 @@ class HiddenRuleConfig:
                                      # fades once the task is solved, so a selection rule (delta ~ 0 when solved) does
                                      # not slowly silence what it learned (ALIF toy, D1000: with lambda 1, 3/3 seeds
                                      # 0.81-0.84 and still firing at 40k trials; a constant cost collapses all 3)
+    spike_cost_floor: Optional[float] = None   # spikes per step; spike_cost_det only taxes the rate above this floor:
+                                     # cost x clip((r - f) / f, 0, 1), r the neuron's running rate (spike_cost_floor_tau).
+                                     # Silence stops being absorbing (ALIF toy, D1000, lambda 1, 80k trials: |delta| cost
+                                     # alone 1/3 seeds stable, 2/3 slowly silenced; + floor 0.02: 3/3 0.92-0.93, rates kept)
+    spike_cost_floor_tau: float = 1000.0   # ms, the running rate's time constant
     eprop_mod: str = "td"            # eprop_broadcast's learning signal: "td" (the TD error) or "surprise": |delta| minus
                                      # its running mean, w += lr * eprop * (|delta| - mean|delta|) * lambda-trace(e):
                                      # writes made around surprising outcomes become more likely (salience storage).

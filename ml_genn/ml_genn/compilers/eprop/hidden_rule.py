@@ -21,6 +21,14 @@ from pygenn import VarAccess
 from .variants import (HiddenRuleConfig, NoisePlacement, Estimator, LocalRoute, DVMode)
 
 
+def _floor_gate(cfg):
+    """spike_cost_floor: the cost only taxes the running rate above the floor, clip((SCRate - f) / f, 0, 1)."""
+    if not cfg.spike_cost_floor:
+        return ""
+    f = _f(cfg.spike_cost_floor)
+    return f"fmin(fmax((SCRate - {f}) / {f}, 0.0), 1.0) * "
+
+
 def _prune_unused_eligibility(syn, vars_, var_vals, others):
     """Drops e-prop's eligibility lines (and variables) that nothing else in the generated code reads: eFiltered,
     then e, then epsilonA (each may be read only by the next). `vars_` / `var_vals` are edited in place."""
@@ -365,6 +373,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_vars.append(("SCZ", "scalar")); post_var_vals["SCZ"] = 0.0
         if sc_mean:
             post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
+        if use_scdet and cfg.spike_cost_floor:
+            post_vars.append(("SCRate", "scalar")); post_var_vals["SCRate"] = float(cfg.spike_cost_floor)
     if cfg.uses_shadow:
         post_vars.append(("PsiS", "scalar")); post_var_vals["PsiS"] = 0.0
     if cfg.drift_centre == "shadow_cv":
@@ -445,6 +455,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         if sc_mean:
             dsc = float(np.exp(-1.0 / cfg.spike_cost_det_tau))
             post_dyn.append(f"SCZMean = {dsc!r} * SCZMean + {1.0 - dsc!r} * SCZ;")
+        if use_scdet and cfg.spike_cost_floor:
+            dfl = float(np.exp(-1.0 / cfg.spike_cost_floor_tau))
+            post_dyn.append(f"SCRate = {dfl!r} * SCRate + {1.0 - dfl!r} * SCZ;")
         post_dyn.append("SCZ = 0.0;")
         post_spike.append("SCZ = 1.0;")
     if use_dvc:   # change from the previous post-reset voltage (relative reset by Vthresh)
@@ -844,7 +857,7 @@ else {
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,
         # along e-prop's eligibility (deterministic on ALIF; the switch/wipe Stein eligibility on latch synapses)
         syn.append(f"DeltaG += {_f(cfg.spike_cost_det)} * " + ("AbsTd * " if cfg.spike_cost_abs_td else "")
-                   + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
+                   + _floor_gate(cfg) + ("(SCZ - SCZMean)" if sc_mean else "SCZ") + " * e;")
     syn.append("epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;")
     if use_efiltered:
         syn.append("eFiltered = (eFiltered * Kappa) + e;")
@@ -1072,7 +1085,7 @@ const scalar nowS = rint(t / dt);
 const scalar dS = fmax(nowS - SwTL, 1.0);
 SwTL = nowS;
 """
-    step = step.replace("COSTSCALE", "AbsTd * " if cfg.spike_cost_abs_td else "")
+    step = step.replace("COSTSCALE", ("AbsTd * " if cfg.spike_cost_abs_td else "") + _floor_gate(cfg))
     if adam:
         step += """if (dS > 1.0 && SwV > 0.0) {   // the zero-gradient steps since the last update: momentum only
     const scalar r = SWB1 / sqrt(SWB2);
