@@ -1,0 +1,135 @@
+{
+ "hid_e": 6,
+ "hid_i": 4,
+ "fan_in": 50,
+ "backend": "single_threaded_cpu",
+ "monitor": false,
+ "monitor_every": 20000,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 1.0,
+  "gradient": 0.0,
+  "center_drift": false,
+  "log_syn_sigma": -5,
+  "noise_adapt_tau": 300,
+  "local": {
+   "route": "GRADIENT_INSTANT",
+   "dv": 0.0,
+   "vreg": 0.1,
+   "rate": 0.0,
+   "decorr": 0.0,
+   "spike_cost": 0.1,
+   "contrast": 1.0,
+   "contrast_route": "GRADIENT_TRACE"
+  }
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 1.0,
+  "input_sigma_ref": "source"
+ },
+ "min_episodes": 0,
+ "trace_log": false,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": null,
+ "probe": {
+  "moves": 3500,
+  "counts": true,
+  "every": 20000
+ },
+ "delayed_cue": {
+  "k": 4,
+  "delay": 5,
+  "segment_trials": 50,
+  "go_level": 0.0,
+  "noise": 0.1,
+  "cue_reward": [
+   null,
+   null,
+   0.0,
+   0.0
+  ],
+  "cue_reward_shuffle": false,
+  "cue_reward_random": [
+   0,
+   0,
+   1,
+   1
+  ]
+ },
+ "ei_layers": 2,
+ "network": {
+  "layers": [
+   {
+    "e": 4,
+    "internal": {
+     "mean_scale": 1.0,
+     "sigma_cells": 0.7
+    },
+    "internal_i": {
+     "mean_scale": 1.0,
+     "sigma_cells": 3.0
+    },
+    "latch": {
+     "kappa": 1.18,
+     "kappa_sd": 0.32
+    },
+    "rule": {
+     "preset": "proposed",
+     "drift": 1.0,
+     "gradient": 0.0,
+     "log_syn_sigma": -5,
+     "center_drift": false,
+     "latch_trace": "pathwise",
+     "latch_band": 1.0,
+     "local": {
+      "route": "GRADIENT_INSTANT",
+      "dv": 0.0,
+      "vreg": 0.0,
+      "rate": 0.0,
+      "decorr": 0.1,
+      "spike_cost": 0.1,
+      "contrast": 0.0,
+      "contrast_route": "GRADIENT_TRACE"
+     }
+    },
+    "i": 3,
+    "to_next": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 2.067815588166857,
+     "sd_scale": 0.4135631176333714
+    },
+    "to_next_i": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 0.25,
+     "sd_scale": 0.05
+    }
+   },
+   {
+    "from_input": true,
+    "e": 6,
+    "i": 4,
+    "to_prev": {
+     "type": "fixed",
+     "p": 0.1,
+     "mean_scale": 0.1,
+     "sd_scale": 0.05
+    }
+   }
+  ],
+  "fields": null,
+  "direct_readout_p": 1.0
+ },
+ "dump_weights": true,
+ "td_lambda_env": 0.15,
+ "max_timesteps": 10000000,
+ "seed": 0,
+ "csv_prefix": "sel",
+ "repetition": 0,
+ "_meta": {
+  "note": "connected-M noisy-TV with a learner that solves tasks (2026-12-07): rules from xor_ML (L1 drift + contrast; M drift, pathwise latch), task from sel_conn_tv (k=4: cues 0/1 judged, 2/3 noisy TV +-1, delay 5), 10M steps. no write rule (baseline)"
+ }
+}
