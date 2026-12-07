@@ -1,0 +1,66 @@
+[
+ {
+  "name": "snake_sw_only",
+  "config": "configs/bern_snake_2026-12-07/snake_sw_only.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_sw_soma",
+  "config": "configs/bern_snake_2026-12-07/snake_sw_soma.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_bern",
+  "config": "configs/bern_snake_2026-12-07/snake_bern.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_bern_k05",
+  "config": "configs/bern_snake_2026-12-07/snake_bern_k05.json",
+  "seeds": [
+   0
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_sw_only",
+  "config": "configs/bern_snake_2026-12-07/snake_sw_only.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_sw_soma",
+  "config": "configs/bern_snake_2026-12-07/snake_sw_soma.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_bern",
+  "config": "configs/bern_snake_2026-12-07/snake_bern.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ },
+ {
+  "name": "snake_bern_k05",
+  "config": "configs/bern_snake_2026-12-07/snake_bern_k05.json",
+  "seeds": [
+   1
+  ],
+  "min_episodes_out": 100
+ }
+]
