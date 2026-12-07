@@ -17,9 +17,10 @@ plain SGD with a per-synapse RMS normalisation (as Adam-like), so tags of differ
 import argparse
 
 import numpy as np
+from scipy.special import erf
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA"])
+ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA", "bern"])
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--w0", type=float, default=0.15, help="initial weight mean (0: hard start, cue spikes rare)")
 ap.add_argument("--ro", type=float, default=0.3, help="readout scale")
@@ -44,6 +45,11 @@ ap.add_argument("--frust", type=float, default=0.0, help="frustration generator 
 ap.add_argument("--frust_mode", default="global", choices=["global", "neuron", "thr", "thr_signed"], help="global/neuron: noise x (1 + k F); thr: near-miss neurons lower threshold after failures (leak 0.999/trial); thr_signed: also raise after success")
 ap.add_argument("--quiet", type=float, default=0.0, help="quiet trace Q <- lam Q + (1 - z) e: near-miss neurons")
 ap.add_argument("--quiet_mode", default="neg", choices=["neg", "signed"], help="neg: delta<0 -> w += c|delta|Q; signed: w -= c delta Q")
+ap.add_argument("--p_mode", default="probit", choices=["probit", "probit_raw", "sig", "sig_pre", "user"],
+                help="bern (spikes as Bernoulli actions, Tr <- lam Tr + score x dV/dw): probit = exact p from this step's "
+                     "membrane noise, Phi((V - xi - thr)/noise); sig = logistic surrogate p = sigmoid((V - thr)/T), score (z-p)/T; "
+                     "user = literal (z - p_sig) x e (e = psi x presyn, psi already a surrogate dz/dV)")
+ap.add_argument("--p_temp", type=float, default=0.1, help="sig/user: logistic temperature T")
 ap.add_argument("--nm", type=float, default=0.0, help="near-miss EVENT credit: no spike but V within --nm_margin of thr")
 ap.add_argument("--nm_margin", type=float, default=0.1)
 ap.add_argument("--nm_mode", default="neg", choices=["neg", "signed"])
@@ -102,6 +108,7 @@ Ffr = 0.0; Fi = np.zeros(n)
 bias = np.zeros(n)                                           # homeostat: intrinsic excitability (kept across trials)                                     # each neuron's running spike rate (per step)
 Gacc = np.zeros((n, L)); Gn = 0
 nmcount = 0.0
+active = 0.0
 
 for b0 in range(0, a.trials, B):
     cue = rng.integers(2, size=B)
@@ -184,6 +191,22 @@ for b0 in range(0, a.trials, B):
             Tr = a.lam * Tr + (z - zbar)[:, :, None] * ee
             costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
             zbar = 0.999 * zbar + 0.001 * z.mean(0)
+        if a.tag == "bern":
+            dvdw = ZFc[:, None, :] - a.beta * epsA                 # dV/dw (adaptation via the e-prop epsA)
+            if a.p_mode in ("probit", "probit_raw"):
+                m = (V + z * thr - xi - thr) / a.noise                 # V was reset already: undo it; drop this step's noise
+                pp = np.clip(0.5 * (1.0 + erf(m / np.sqrt(2.0))), 1e-6, 1 - 1e-6)
+                sc = (z - pp) * (np.exp(-0.5 * m * m) / np.sqrt(2 * np.pi) / (a.noise * pp * (1 - pp)) if a.p_mode == "probit" else 1.0)
+                active += (pp > 1e-3).mean()
+                Tr = a.lam * Tr + sc[:, :, None] * dvdw
+            else:
+                vp = V + z * thr - (xi if a.p_mode == "sig_pre" else 0.0)     # sig_pre: p from the pre-noise membrane
+                pp = 1.0 / (1.0 + np.exp(-np.clip((vp - thr) / a.p_temp, -50, 50)))
+                if a.p_mode in ("sig", "sig_pre"):
+                    Tr = a.lam * Tr + ((z - pp) / a.p_temp)[:, :, None] * dvdw
+                else:
+                    Tr = a.lam * Tr + (z - pp)[:, :, None] * e
+            costg += z[:, :, None] * e
         if a.tag in ("spike", "spike_noA"):
             Tr = a.lam * Tr + (0.0 if (a.cue_only and t >= a.Tc) else 1.0) * z[:, :, None] * e
             costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
@@ -261,6 +284,7 @@ for b0 in range(0, a.trials, B):
 print(f"drift {a.drift} tag {a.tag:9s} D {a.D:4d} lam {a.lam} seed {a.seed} cost {a.cost}: acc per block "
       + " ".join(f"{r[1]:.2f}" for r in out) + f" | spikes/step/neuron {out[0][2]:.3f} -> {out[-1][2]:.3f}"
       + (f" | noise on cue/delay {nq[0]:.3f}/{nq[1]:.3f} -> {nq[2]:.3f}/{nq[3]:.3f}" if a.npop else ""))
+if a.tag == "bern": print(f"steps with p > 1e-3 (writes that matter): {active / (a.trials / B * (a.Tc + a.D)):.4f} per neuron-step")
 if a.nm: print(f"near-miss events/step/neuron {nmcount / (a.trials / B * (a.Tc + a.D)):.4f}")
 print(f"W end: cue lines mean {W[:, :2].mean():+.3f}, bg lines mean {W[:, 2:].mean():+.3f}, frac bg<0 {(W[:, 2:] < 0).mean():.2f}")
 if a.align:
