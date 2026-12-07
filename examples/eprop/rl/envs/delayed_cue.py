@@ -28,6 +28,8 @@ class DelayedCueEnv:
     cue: nothing the agent does changes the outcome; for testing which memories a module stores when they only
     correlate with outcomes). `cue_reward_shuffle` True: the reward is drawn from the same values independently of
     the cue (the control). The logged score then counts the trials with a positive reward.
+    `cue_reward_random` [a_0, a_1, ...]: adds +-a_cue at random (p 1/2) to cue_reward: a cue with r 0 and a 1 is a
+    "noisy TV" - large |TD error| after it forever, yet it predicts nothing (signed vs surprise-modulated storage).
 
     `xor` True (k = 2): a constructed feature. Two binary cues A and B are shown together at the cue move, each on its
     own channel over the full field (A = 1 lights channel 1, B = 1 channel 2, a 0 shows nothing), through the same
@@ -38,7 +40,7 @@ class DelayedCueEnv:
 
     def __init__(self, wait_inc, inp_shape, k=2, delay=1, random_delay=None, correct_reward=1.0, wrong_reward=-1.0,
                  segment_trials=50, noise=0.0, reverse_every=None, go_level=1.0, distractor_at=None, grow_delay=None,
-                 cue_reward=None, cue_reward_shuffle=False, xor=False, seed=None):
+                 cue_reward=None, cue_reward_shuffle=False, cue_reward_random=None, xor=False, seed=None):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
         h, w, c = self.inp_shape
@@ -104,6 +106,11 @@ class DelayedCueEnv:
         elif cue_reward_shuffle:
             raise ValueError("delayed cue: cue_reward_shuffle needs cue_reward")
         self.cue_reward, self.cue_reward_shuffle = cue_reward, bool(cue_reward_shuffle)
+        if cue_reward_random is not None:
+            if cue_reward is None or len(cue_reward_random) != self.k:
+                raise ValueError("delayed cue: cue_reward_random needs cue_reward and one amplitude per cue")
+            cue_reward_random = [float(v) for v in cue_reward_random]
+        self.cue_reward_random = cue_reward_random
         self.seg_corrects = 0
         self.delay_log = []
         self.recent = []                    # grow_delay: outcomes (1/0) of the trials at the current delay
@@ -168,6 +175,8 @@ class DelayedCueEnv:
         if self.go and self.cue_reward is not None:   # the outcome is set by the cue (or at random), not the action
             j = int(self.rng.integers(self.k)) if self.cue_reward_shuffle else self.cue
             reward = self.cue_reward[j]
+            if self.cue_reward_random is not None and self.cue_reward_random[j] != 0.0:   # an unpredictable outcome
+                reward += self.cue_reward_random[j] * (1.0 if self.rng.random() < 0.5 else -1.0)
             ok = reward > 0
         elif self.go:                       # the judged answer
             target = self.cue ^ self.cue2 if self.xor else self.cue
