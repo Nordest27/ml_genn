@@ -860,8 +860,10 @@ else {
         syn.append(f"DeltaG -= {_f(cfg.spike_write)} * "
                    + ("(fabs(reward) - AbsTd)" if cfg.spike_write_mod == "surprise" else "reward") + " * SpkTrace;")
         if cfg.spike_write_score == "bern":   # REINFORCE on the spike: (z - p) x score weight x dV/dW
-            syn.append(f"SpkTrace = {lam_sw} * SpkTrace + (SCZ - BernP_post) * BernG_post"
-                       " * (ZFilter - Beta_post * epsA);")
+            dz = ("SCZ * (1.0 - BernP_post)" if cfg.spike_write_spike_credit
+                  else "(SCZ - BernP_post)" if cfg.spike_write_kappa == 1.0
+                  else f"(SCZ - {_f(cfg.spike_write_kappa)} * BernP_post)")
+            syn.append(f"SpkTrace = {lam_sw} * SpkTrace + {dz} * BernG_post * (ZFilter - Beta_post * epsA);")
         else:
             syn.append(f"SpkTrace = {lam_sw} * SpkTrace + SCZ * e;")
     if use_scdet:   # w -= lr * DeltaG: a spike above the neuron's usual rate lowers the weights that drove it,

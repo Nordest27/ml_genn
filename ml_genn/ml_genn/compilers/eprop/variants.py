@@ -558,6 +558,10 @@ class HiddenRuleConfig:
                                      # (|delta| - its running mean AbsTd: store what predicts outcomes, good or bad;
                                      # Pearce-Hall associability / salience-gated storage, 2026-12-07)
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
+    spike_write_kappa: float = 1.0   # "bern": (z - kappa p); 1 = unbiased REINFORCE, < 1 adds (1 - kappa) p G dV/dW,
+                                     # a spike-selection (correlational) bias; 0 credits every spike and no silence
+    spike_write_spike_credit: bool = False   # "bern": write only the fired half, z (1 - p) G dV/dW (spikes take all
+                                     # the credit: pure positive bias, each spike weighted by how much noise decided it)
     spike_write_score: str = "spike" # what spike_write writes into SpkTrace each step. "spike": z e (selection of the
                                      # spikes that happened). "bern": the spike as a Bernoulli action (REINFORCE):
                                      # (z - p) phi(m) / (sigma p (1 - p)) (ZFilter - Beta epsA), p = Phi(m) the firing
