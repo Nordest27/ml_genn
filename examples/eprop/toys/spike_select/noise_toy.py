@@ -45,11 +45,14 @@ ap.add_argument("--frust", type=float, default=0.0, help="frustration generator 
 ap.add_argument("--frust_mode", default="global", choices=["global", "neuron", "thr", "thr_signed"], help="global/neuron: noise x (1 + k F); thr: near-miss neurons lower threshold after failures (leak 0.999/trial); thr_signed: also raise after success")
 ap.add_argument("--quiet", type=float, default=0.0, help="quiet trace Q <- lam Q + (1 - z) e: near-miss neurons")
 ap.add_argument("--quiet_mode", default="neg", choices=["neg", "signed"], help="neg: delta<0 -> w += c|delta|Q; signed: w -= c delta Q")
-ap.add_argument("--p_mode", default="probit", choices=["probit", "probit_raw", "sig", "sig_pre", "user"],
+ap.add_argument("--p_mode", default="probit", choices=["probit", "probit_raw", "sig", "sig_pre", "user", "prev"],
                 help="bern (spikes as Bernoulli actions, Tr <- lam Tr + score x dV/dw): probit = exact p from this step's "
                      "membrane noise, Phi((V - xi - thr)/noise); sig = logistic surrogate p = sigmoid((V - thr)/T), score (z-p)/T; "
                      "user = literal (z - p_sig) x e (e = psi x presyn, psi already a surrogate dz/dV)")
 ap.add_argument("--p_temp", type=float, default=0.1, help="sig/user: logistic temperature T")
+ap.add_argument("--prev_width", default="fixed", choices=["fixed", "var"], help="prev: width = --p_temp, or the running std of the input current")
+ap.add_argument("--prev_elig", default="full", choices=["past", "full"], help="prev: dV/dw from the past only, or + the expected input this step")
+ap.add_argument("--prev_centre", action="store_true", help="prev: subtract each neuron's running mean of (z - p) (calibration)")
 ap.add_argument("--nm", type=float, default=0.0, help="near-miss EVENT credit: no spike but V within --nm_margin of thr")
 ap.add_argument("--nm_margin", type=float, default=0.1)
 ap.add_argument("--nm_mode", default="neg", choices=["neg", "signed"])
@@ -109,6 +112,7 @@ bias = np.zeros(n)                                           # homeostat: intrin
 Gacc = np.zeros((n, L)); Gn = 0
 nmcount = 0.0
 active = 0.0
+Imean = np.zeros(n); Ivar = np.full(n, 0.01); xbar = np.full(L, 0.05); zpbar = np.zeros(n)
 
 for b0 in range(0, a.trials, B):
     cue = rng.integers(2, size=B)
@@ -156,6 +160,7 @@ for b0 in range(0, a.trials, B):
                 NTr = a.np_lam * NTr + sc[:, :, None] * x[:, None, :]
                 NTb = a.np_lam * NTb + sc
                 ncnt += zn[:, :, None] * x[:, None, :]; ncb += zn
+        Vprev = V.copy()
         V = alpha * V + Iin + xi
         NT = alpha * NT + xi                                   # the noise as it sits in V
         thr = 1.0 + a.beta * A - bias
@@ -193,7 +198,24 @@ for b0 in range(0, a.trials, B):
             zbar = 0.999 * zbar + 0.001 * z.mean(0)
         if a.tag == "bern":
             dvdw = ZFc[:, None, :] - a.beta * epsA                 # dV/dw (adaptation via the e-prop epsA)
-            if a.p_mode in ("probit", "probit_raw"):
+            if a.p_mode == "prev":                                     # p from the previous step: no injected noise needed
+                mu_i = Imean[None, :]
+                width = a.p_temp if a.prev_width == "fixed" else np.sqrt(np.maximum(Ivar, 1e-6))[None, :]
+                m = (alpha * Vprev + mu_i - thr) / width
+                pp = np.clip(0.5 * (1.0 + erf(m / np.sqrt(2.0))), 1e-6, 1 - 1e-6)
+                dz = z - pp
+                if a.prev_centre:
+                    dz = dz - zpbar[None, :]
+                zpbar = 0.999 * zpbar + 0.001 * (z - pp).mean(0)
+                sc = dz * np.exp(-0.5 * m * m) / np.sqrt(2 * np.pi) / (width * pp * (1 - pp))
+                past = ZFc - x                                         # alpha ZF_{t-1}
+                el = (past + xbar[None, :]) if a.prev_elig == "full" else past
+                Tr = a.lam * Tr + sc[:, :, None] * (el[:, None, :] - a.beta * epsA)
+                Imean = 0.999 * Imean + 0.001 * Iin.mean(0)
+                Ivar = 0.999 * Ivar + 0.001 * ((Iin - Imean[None, :]) ** 2).mean(0)
+                xbar = 0.999 * xbar + 0.001 * x.mean(0)
+                active += (pp > 1e-3).mean()
+            elif a.p_mode in ("probit", "probit_raw"):
                 m = (V + z * thr - xi - thr) / a.noise                 # V was reset already: undo it; drop this step's noise
                 pp = np.clip(0.5 * (1.0 + erf(m / np.sqrt(2.0))), 1e-6, 1 - 1e-6)
                 sc = (z - pp) * (np.exp(-0.5 * m * m) / np.sqrt(2 * np.pi) / (a.noise * pp * (1 - pp)) if a.p_mode == "probit" else 1.0)
