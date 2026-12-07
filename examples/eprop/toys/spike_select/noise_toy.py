@@ -21,6 +21,7 @@ import numpy as np
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA"])
 ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--w0", type=float, default=0.15, help="initial weight mean (0: hard start, cue spikes rare)")
 ap.add_argument("--ro", type=float, default=0.3, help="readout scale")
 ap.add_argument("--freeze_bg", action="store_true")
 ap.add_argument("--cost_rel", action="store_true", help="cost on (z - zbar) e: only spikes above the neuron's own rate")
@@ -39,6 +40,11 @@ ap.add_argument("--np_off", type=float, default=1 / 30, help="telegraph switch-o
 ap.add_argument("--np_amp", type=float, default=0.15, help="telegraph drive while on (x fixed random weights)")
 ap.add_argument("--np_rule", default="score", choices=["score", "event"], help="score: (z - p) x every step; event: z x only at events")
 ap.add_argument("--np_cost", type=float, default=0.0, help="per-event cost for the noise units")
+ap.add_argument("--frust", type=float, default=0.0, help="frustration generator strength k")
+ap.add_argument("--frust_mode", default="global", choices=["global", "neuron", "thr", "thr_signed"], help="global/neuron: noise x (1 + k F); thr: near-miss neurons lower threshold after failures (leak 0.999/trial); thr_signed: also raise after success")
+ap.add_argument("--quiet", type=float, default=0.0, help="quiet trace Q <- lam Q + (1 - z) e: near-miss neurons")
+ap.add_argument("--quiet_mode", default="neg", choices=["neg", "signed"], help="neg: delta<0 -> w += c|delta|Q; signed: w -= c delta Q")
+ap.add_argument("--cost_floor", type=float, default=0.0, help="cost only on the rate above this floor: per neuron x clip((zrate - f)/f, 0, 1)")
 ap.add_argument("--cost_absd", action="store_true", help="scale the spike cost by the running mean |delta| (fades once solved)")
 ap.add_argument("--np_shuffle", action="store_true", help="control: the noise units get delta permuted across the batch")
 ap.add_argument("--np_centre", action="store_true", help="noise credit relative to the population mean (removes the common drift)")
@@ -70,7 +76,7 @@ a = ap.parse_args()
 rng = np.random.default_rng(a.seed)
 L, n, B = 2 + a.nb, a.n, a.batch
 alpha, rho, gamma = np.exp(-1 / 20), np.exp(-1 / 200), 0.3
-W = rng.normal(0.15, 0.1, (n, L))
+W = rng.normal(a.w0, 0.1, (n, L))
 Rfix = rng.normal(0, 1, (n, 2)) / np.sqrt(n) * a.ro          # fixed random readout of spike counts
 v2 = np.full((n, L), 1e-6)
 if a.npop:
@@ -89,6 +95,7 @@ absd = 0.5
 v2h = np.full((n, L), 1e-6)
 v2d = np.full((n, L), 1e-6)                                        # running rate for the relative cost
 zfbar = np.zeros(L)
+Ffr = 0.0; Fi = np.zeros(n)
 bias = np.zeros(n)                                           # homeostat: intrinsic excitability (kept across trials)                                     # each neuron's running spike rate (per step)
 Gacc = np.zeros((n, L)); Gn = 0
 
@@ -103,6 +110,9 @@ for b0 in range(0, a.trials, B):
             NTr = np.zeros((B, a.npop, L)); NTb = np.zeros((B, a.npop))
         nfire = 0.0; sN = np.zeros((B, a.npop)); ncnt = np.zeros((B, a.npop, L)); ncb = np.zeros((B, a.npop)); ncue = 0.0; ndel = 0.0
     Tr = np.zeros((B, n, L)); costg = np.zeros((B, n, L)); cnt = np.zeros((B, n)); nspk = 0.0
+    QTr = np.zeros((B, n, L))
+    Pq = np.zeros((B, n))
+    nscale = (1.0 + a.frust * Ffr) if a.frust_mode == "global" else (1.0 + a.frust * Fi)[None, :]
     for t in range(a.Tc + a.D):
         rate = np.full((B, L), 0.05)
         if t < a.Tc:
@@ -111,7 +121,7 @@ for b0 in range(0, a.trials, B):
         ZF = alpha * ZF + x
         zfbar = 0.9995 * zfbar + 0.0005 * ZF.mean(0)
         ZFc = ZF - zfbar if a.pre_c else ZF
-        xi = a.noise * rng.normal(size=(B, n))
+        xi = a.noise * rng.normal(size=(B, n)) * (nscale if a.frust and a.frust_mode in ("global", "neuron") else 1.0)
         Iin = x @ W.T
         if a.npop:
             on_n = ((a.np_gate == "all") or (t < a.Tc)) and not (a.np_stop and b0 >= a.np_stop)
@@ -149,6 +159,10 @@ for b0 in range(0, a.trials, B):
             psibar = 0.999 * psibar + 0.001 * psi.mean(0)
             HTr += DTr / (a.Tc + a.D)                          # the homeostat is applied every step: mean trace
         z = (V > thr).astype(float)
+        if a.frust:
+            Pq += (1.0 - z) * psi / (a.Tc + a.D)
+        if a.quiet:
+            QTr = a.lam * QTr + (1.0 - z)[:, :, None] * e
         V -= z * thr
         zc = 0.999 * zc + 0.001 * z.mean(0)
         if a.homeo:
@@ -176,7 +190,24 @@ for b0 in range(0, a.trials, B):
     if a.align:
         Gacc += np.einsum("b,bnl->nl", R - rbar[cue], Tr); Gn += B
     if (a.tag != "none" or a.drift or a.nhomeo) and not a.align:
-        g = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0)
+        g = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0) * (np.clip((zc - a.cost_floor) / a.cost_floor, 0, 1)[:, None] if a.cost_floor else 1.0)
+        if a.frust:
+            dn = R - rbar[cue]; neg = np.maximum(-dn, 0.0)
+            if a.frust_mode == "global":
+                Ffr = 0.99 * Ffr + 0.01 * neg.mean()
+            elif a.frust_mode == "neuron":
+                share = Pq / (Pq.mean() + 1e-9)
+                Fi = 0.99 * Fi + 0.01 * (neg[:, None] * share).mean(0)
+            elif a.frust_mode == "thr":
+                bias = 0.999 * bias + a.frust * (neg[:, None] * Pq).mean(0)
+            else:
+                bias = bias - a.frust * (dn[:, None] * Pq).mean(0)
+        if a.quiet:
+            dq = R - rbar[cue]
+            if a.quiet_mode == "neg":
+                g = g + a.quiet * np.einsum("b,bnl->nl", np.maximum(-dq, 0.0), QTr) / B
+            else:
+                g = g - a.quiet * np.einsum("b,bnl->nl", dq, QTr) / B
         v2 = 0.999 * v2 + 0.001 * g * g
         dW = a.sgd * g if a.sgd else a.eta * g / (np.sqrt(v2) + 1e-8)
         if a.drift:
