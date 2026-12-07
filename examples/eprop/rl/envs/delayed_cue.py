@@ -28,6 +28,8 @@ class DelayedCueEnv:
     cue: nothing the agent does changes the outcome; for testing which memories a module stores when they only
     correlate with outcomes). `cue_reward_shuffle` True: the reward is drawn from the same values independently of
     the cue (the control). The logged score then counts the trials with a positive reward.
+    A None entry in `cue_reward` makes that cue an ordinary judged cue (answer = the cue): mixed tasks where some
+    cues must be remembered and acted on and others only predict (or randomise) the outcome.
     `cue_reward_random` [a_0, a_1, ...]: adds +-a_cue at random (p 1/2) to cue_reward: a cue with r 0 and a 1 is a
     "noisy TV" - large |TD error| after it forever, yet it predicts nothing (signed vs surprise-modulated storage).
 
@@ -98,7 +100,9 @@ class DelayedCueEnv:
                 raise ValueError("delayed cue: grow_delay needs step >= 1, max >= delay, 0 < threshold <= 1")
         self.grow_delay = grow_delay
         if cue_reward is not None:
-            cue_reward = [float(v) for v in cue_reward]
+            cue_reward = [None if v is None else float(v) for v in cue_reward]   # None: judged by the action
+            if cue_reward_shuffle and None in cue_reward:
+                raise ValueError("delayed cue: cue_reward_shuffle needs a reward for every cue")
             if len(cue_reward) != self.k:
                 raise ValueError("delayed cue: cue_reward needs one reward per cue")
             if grow_delay is not None or reverse_every is not None:
@@ -172,7 +176,8 @@ class DelayedCueEnv:
         self.wait_count = self.wait_inc
         reward = 0.0
         self.last_move = (self.cue, self.phase, self.trial_delay, float(self.go), self.trials, self.shift, self.cue2)
-        if self.go and self.cue_reward is not None:   # the outcome is set by the cue (or at random), not the action
+        if (self.go and self.cue_reward is not None
+                and (self.cue_reward_shuffle or self.cue_reward[self.cue] is not None)):   # set by the cue, not the action
             j = int(self.rng.integers(self.k)) if self.cue_reward_shuffle else self.cue
             reward = self.cue_reward[j]
             if self.cue_reward_random is not None and self.cue_reward_random[j] != 0.0:   # an unpredictable outcome
