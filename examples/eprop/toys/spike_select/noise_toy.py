@@ -40,6 +40,9 @@ ap.add_argument("--np_amp", type=float, default=0.15, help="telegraph drive whil
 ap.add_argument("--np_rule", default="score", choices=["score", "event"], help="score: (z - p) x every step; event: z x only at events")
 ap.add_argument("--np_cost", type=float, default=0.0, help="per-event cost for the noise units")
 ap.add_argument("--cost_absd", action="store_true", help="scale the spike cost by the running mean |delta| (fades once solved)")
+ap.add_argument("--np_shuffle", action="store_true", help="control: the noise units get delta permuted across the batch")
+ap.add_argument("--np_centre", action="store_true", help="noise credit relative to the population mean (removes the common drift)")
+ap.add_argument("--clamp", action="store_true", help="excitatory inputs: W >= 0")
 ap.add_argument("--np_stop", type=int, default=0, help=">0: silence the noise units from this trial on (does the hidden pathway keep it?)")
 ap.add_argument("--np_tdecay", type=float, default=0.0, help=">0: the noise trace is carried across trials, x this per trial")
 ap.add_argument("--np_base_lr", type=float, default=0.0, help=">0: the noise units' own (slow) per-cue baseline; 0 = the critic")
@@ -189,10 +192,16 @@ for b0 in range(0, a.trials, B):
             dW[:, 2:] = 0.0
         if a.npop and a.np_learn:                             # learned noise: fast, its own normaliser
             dn = R - (rbn[cue] if a.np_base_lr else rbar[cue])
+            if a.np_shuffle:
+                dn = rng.permutation(dn)
             gn = np.einsum("b,bkl->kl", dn, NTr) / B - a.np_cost * ncnt.mean(0); gb = (dn[:, None] * NTb).mean(0) - a.np_cost * ncb.mean(0)
+            if a.np_centre:
+                gn = gn - gn.mean(0, keepdims=True); gb = gb - gb.mean()
             v2n = 0.999 * v2n + 0.001 * gn * gn; v2b = 0.999 * v2b + 0.001 * gb * gb
             Un += a.np_learn * gn / (np.sqrt(v2n) + 1e-8); bn += a.np_learn * gb / (np.sqrt(v2b) + 1e-8)
         W += dW
+        if a.clamp:
+            np.maximum(W, 0.0, out=W)
     absd = 0.99 * absd + 0.01 * np.abs(R - rbar[cue]).mean()
     if a.nhomeo and psitgt is None and b0 + B >= a.nhomeo_warm:
         psitgt = np.maximum(psibar.copy(), 1e-4)
@@ -212,6 +221,7 @@ for b0 in range(0, a.trials, B):
 print(f"drift {a.drift} tag {a.tag:9s} D {a.D:4d} lam {a.lam} seed {a.seed} cost {a.cost}: acc per block "
       + " ".join(f"{r[1]:.2f}" for r in out) + f" | spikes/step/neuron {out[0][2]:.3f} -> {out[-1][2]:.3f}"
       + (f" | noise on cue/delay {nq[0]:.3f}/{nq[1]:.3f} -> {nq[2]:.3f}/{nq[3]:.3f}" if a.npop else ""))
+print(f"W end: cue lines mean {W[:, :2].mean():+.3f}, bg lines mean {W[:, 2:].mean():+.3f}, frac bg<0 {(W[:, 2:] < 0).mean():.2f}")
 if a.align:
     useful = Rfix[:, 0] - Rfix[:, 1]                 # cue 0 line: raise neurons that vote for action 0
     g0, g1 = Gacc[:, 0] / Gn, Gacc[:, 1] / Gn
