@@ -2509,9 +2509,9 @@ def train_agent(episodes=10000,
                         current_values[-1],
                         reward_trace,
                     )
-                current_reward_traces.append(reward_trace)
+                current_reward_traces.append(reward_scale * reward_trace)   # as the value head receives it
                 if vrf_d is not None:
-                    vrf_state[:] = vrf_d * vrf_state + reward_trace
+                    vrf_state[:] = vrf_d * vrf_state + reward_scale * reward_trace
                     current_rf.append(vrf_state.copy())
 
                 boundary = env.wait_count == 0          # a decision (Snake, selection) / the per-move bookkeeping (arm)
@@ -2893,9 +2893,9 @@ def train_agent(episodes=10000,
                         current_values[-1],
                         reward_trace,
                     )
-                current_reward_traces.append(reward_trace)
+                current_reward_traces.append(reward_scale * reward_trace)   # as the value head receives it
                 if vrf_d is not None:
-                    vrf_state[:] = vrf_d * vrf_state + reward_trace
+                    vrf_state[:] = vrf_d * vrf_state + reward_scale * reward_trace
                     current_rf.append(vrf_state.copy())
 
                 reward_trace = reward_trace * reward_decay
