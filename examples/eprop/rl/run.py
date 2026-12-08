@@ -882,6 +882,16 @@ def feed_cue(env):
     compiled_net.set_input({CUE_POP: rates})
 
 
+def value_rho_bar():
+    """reward_centring: the value head's running average reward per step (RhoBar), 0 without centring. The value
+    head learns the return of the centred reward r - RhoBar, so the plotted target subtracts it too."""
+    vpop = compiled_net.neuron_populations[value]
+    if "RhoBar" not in vpop.vars:
+        return 0.0
+    vpop.vars["RhoBar"].pull_from_device()
+    return float(np.mean(vpop.vars["RhoBar"].view))
+
+
 def set_episode_mode(mode):
     """episodic_traces: the value head's EpMode (0 within an episode, 1 terminal, 2 the first step of an episode).
     With a CNN head the TD error comes from the CNN, which handles episode ends itself."""
@@ -1687,7 +1697,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
 
 
     value_line, = ax2.plot([], [], label='Value')
-    reward_trace_line, = ax2.plot([], [], label='Reward Trace')
+    reward_trace_line, = ax2.plot([], [], label='Return (r - avg)' if HP['reward_centring'] else 'Reward Trace')
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
     ax2.set_title('Value (best run)')
@@ -2310,6 +2320,7 @@ def train_agent(episodes=10000,
         # keep last best values and probs for plot process
         last_best_values = []
         last_best_reward_traces = []
+        last_best_rho = 0.0
         last_best_value_function_values = []
         last_best_probs = None
 
@@ -2913,9 +2924,11 @@ def train_agent(episodes=10000,
                 best_run = [img for img in current_run]  # frames already possibly encoded
                 last_best_values = list(current_values)
                 last_best_reward_traces = list(current_reward_traces)
-                last_best_value_function_values = list(current_reward_traces)
-                for i in range(len(last_best_value_function_values)-1, 0, -1):
-                    last_best_value_function_values[i-1] += last_best_value_function_values[i]*gamma
+                # reward_centring: the value's target is the return of r - RhoBar (RhoBar read once per best episode;
+                # it moves slowly). With gamma = 1 this is the differential return, truncated at the episode's end
+                last_best_rho = value_rho_bar()
+                last_best_value_function_values = compute_returns([r - last_best_rho for r in current_reward_traces],
+                                                                  gamma)
                 last_best_probs = list(current_probs)
 
                 # send best run into queue (non-blocking put — if queue full, replace oldest)
@@ -3003,7 +3016,7 @@ def train_agent(episodes=10000,
                 }
                 if last_best_values:
                     metrics['best_values'] = last_best_values
-                    metrics['best_reward_traces'] = compute_returns(last_best_reward_traces, gamma)
+                    metrics['best_reward_traces'] = compute_returns([r - last_best_rho for r in last_best_reward_traces], gamma)
                     metrics['best_value_function_values'] = last_best_value_function_values
                 if last_best_probs is not None:
                     metrics['best_probs'] = last_best_probs
