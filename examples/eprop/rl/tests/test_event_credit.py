@@ -235,3 +235,21 @@ def test_prop_psi_decay_smooths_the_sent_psi():
     assert dyn.index("Psi = (1.0 / Vthresh_post)") < dyn.index("PropPsi = 0.8")
     with pytest.raises(ValueError, match="prop_psi_decay"):
         _rule({"preset": "proposed", "prop_back": True, "prop_psi_decay": 1.0})
+
+
+def test_prop_inject_is_generic():
+    """prop_inject: a list of terms, shortcuts or any expression, each sent once per step on top of the relay;
+    prop_relay False sends only the own signal."""
+    cfg = _rule({"preset": "proposed", "prop_back": True, "prop_inject": ["spike", "Psi", "V_post - Vthresh_post"]})
+    kw, _ = _build(cfg, None, send_back=True)
+    dyn = kw["model"]["post_dynamics_code"]
+    assert "PropS = Psi * (PropL - pPrev);" in dyn
+    assert "PropS += (Psi);" in dyn and "PropS += (V_post - Vthresh_post);" in dyn
+    assert dyn.index("PropS = Psi * (PropL") < dyn.index("PropS += (Psi)")
+    assert "PropS += 1.0;" in kw["model"]["post_spike_code"]
+    kw2, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_relay": False, "prop_inject": "spike",
+                           "prop_psi_decay": 0.8}), None, send_back=True)
+    d2 = kw2["model"]["post_dynamics_code"]
+    assert "PropS = 0.0;" in d2 and "Psi * (PropL" not in d2 and "PropPsi" not in d2
+    with pytest.raises(ValueError, match="prop_inject"):
+        _rule({"preset": "proposed", "prop_back": True, "prop_inject": ["spike", ""]})

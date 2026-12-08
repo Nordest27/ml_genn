@@ -143,7 +143,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     spike_back = send_back and latch is None and cfg.spike_back           # route this neuron's spikes to the inputs
     prop_back = send_back and cfg.prop_back                            # pass on the learning signal it absorbs
     prop_hold = prop_back or (cfg.event_credit != 0 and cfg.event_credit_signal == "held")   # PropL: held, bounded
-    prop_switch = prop_back and cfg.prop_inject == "switch" and latch is not None   # (a layer's I neurons: none)
+    prop_terms = cfg.prop_inject_terms if prop_back else []
+    prop_switch = "switch" in prop_terms and latch is not None   # (a layer's I neurons: none)
+    prop_exprs = [t for t in prop_terms if t not in ("spike", "switch")]   # any expression, evaluated after Psi
     use_wc = cfg.event_credit != 0                                     # receive them: e-prop trace at their switches
     switch = switch_band or wipe
     if switch and cfg.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
@@ -393,7 +395,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_vars.append(("PropL", "scalar")); post_var_vals["PropL"] = 0.0
     if prop_back:
         post_vars.append(("PropS", "scalar")); post_var_vals["PropS"] = 0.0
-        if cfg.prop_psi_decay != 0:
+        if cfg.prop_psi_decay != 0 and cfg.prop_relay:
             post_vars.append(("PropPsi", "scalar")); post_var_vals["PropPsi"] = 0.0
         if prop_switch:
             post_vars.append(("PropPrevOn", "scalar")); post_var_vals["PropPrevOn"] = 0.0
@@ -459,7 +461,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
 
     # post spike / dynamics code
     post_spike = []
-    if prop_back and cfg.prop_inject == "spike":   # the neuron's own spike, sent once (at the spike)
+    if "spike" in prop_terms:   # the neuron's own spike, sent once (at the spike)
         post_spike.append("PropS += 1.0;")
     if proxy:
         post_spike.append("ProxyZ = 1.0;")
@@ -523,11 +525,15 @@ else {
         held = (f"fmax(-{_f(cfg.prop_bound)}, fmin({_f(cfg.prop_bound)}, pPrev + Back_post))"
                 if cfg.prop_bound is not None else "pPrev + Back_post")
         upd = f"{{\nconst scalar pPrev = {k} * PropL;\nPropL = {held};\n"
-        if prop_back and cfg.prop_psi_decay != 0:
+        if prop_back and cfg.prop_relay and cfg.prop_psi_decay != 0:
             pd = cfg.prop_psi_decay
             upd += f"PropPsi = {_f(pd)} * PropPsi + {_f(1.0 - pd)} * Psi;\nPropS = PropPsi * (PropL - pPrev);\n"
-        elif prop_back:
+        elif prop_back and cfg.prop_relay:
             upd += "PropS = Psi * (PropL - pPrev);\n"
+        elif prop_back:
+            upd += "PropS = 0.0;\n"
+        for x in prop_exprs:
+            upd += f"PropS += ({x});\n"
         if prop_switch:
             upd += ("const bool pOn = P_post > 0.5;\n"
                     "PropS += (pOn == (PropPrevOn > 0.5)) ? 0.0 : (pOn ? 1.0 : -1.0);\n"

@@ -21,7 +21,7 @@ The optimiser descends on ``DeltaG``; a rule adds ``delta * (c_P * trace(P) + c_
 
 from dataclasses import dataclass, replace
 from enum import Enum, auto
-from typing import Optional, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 
 class FeedbackType(Enum):
@@ -584,8 +584,13 @@ class HiddenRuleConfig:
                                      # cannot blow up. Without the clip L_j = sum_i g_ij Psi_i L_i is backprop's
                                      # recursion, one step late per layer. Upstream rules credit it with event_credit
     prop_kappa: float = 0.5          # per-step decay of the held L (also the receiver's, event_credit_signal "held")
-    prop_inject: str = "none"        # the neuron's own signal, sent once: "none", "spike" (1 at each spike) or
-                                     # "switch" (latch targets: +1 write, -1 forget; none on other targets)
+    prop_inject: Union[str, Sequence[str]] = "none"   # the neuron's own learning signal(s), sent once (the machinery is
+                                     # agnostic: any signal). One term or a list, summed: "spike" (1 at each spike),
+                                     # "switch" (latch targets: +1 write, -1 forget; none on other targets) or any C
+                                     # expression over the synapse model's post-side names, evaluated every step
+                                     # after Psi (e.g. "Psi", "V_post - Vthresh_post", "Back_post"); "none": nothing
+    prop_relay: bool = True          # also pass on what the held L absorbed this step, times Psi (the chain rule);
+                                     # False: send only the own signal (prop_inject), e.g. spike_back as a special case
     prop_bound: Optional[float] = None   # |L| <= prop_bound (None: unbounded)
     prop_psi_decay: float = 0.0      # the Psi that scales what is sent is a running mean, PsiP <- d PsiP + (1 - d) Psi:
                                      # the signal reaches the next layer a step later, so a smoothed Psi matches the
@@ -785,6 +790,12 @@ class HiddenRuleConfig:
         """Whether the hidden neurons need the noise-free shadow membrane."""
         return self.drift_centre in ("shadow", "shadow_cv") or self.gradient_gate == "shadow"
 
+    @property
+    def prop_inject_terms(self):
+        """prop_inject as a list of terms ("none" dropped)."""
+        terms = [self.prop_inject] if isinstance(self.prop_inject, str) else list(self.prop_inject)
+        return [t for t in terms if t != "none"]
+
     def __post_init__(self):
         if self.split_optimiser and self.estimator is Estimator.EXACT:
             raise ValueError("split_optimiser: the exact estimator has no drift part")
@@ -876,8 +887,8 @@ class HiddenRuleConfig:
             raise ValueError(f"event_credit_signal must be 'back' or 'held', not {self.event_credit_signal!r}")
         if not 0.0 <= self.prop_kappa < 1.0:
             raise ValueError("prop_kappa must be in [0, 1)")
-        if self.prop_inject not in ("none", "spike", "switch"):
-            raise ValueError(f"prop_inject must be 'none', 'spike' or 'switch', not {self.prop_inject!r}")
+        if not all(isinstance(t, str) and t.strip() for t in self.prop_inject_terms):
+            raise ValueError(f"prop_inject: every term must be a non-empty string, not {self.prop_inject!r}")
         if not 0.0 <= self.prop_psi_decay < 1.0:
             raise ValueError("prop_psi_decay must be in [0, 1)")
         if self.prop_bound is not None and self.prop_bound <= 0:
