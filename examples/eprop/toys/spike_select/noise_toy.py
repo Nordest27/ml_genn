@@ -20,8 +20,12 @@ import numpy as np
 from scipy.special import erf
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA", "bern"])
+ap.add_argument("--tag", default="spike", choices=["spike", "spike_noA", "every", "none", "spike_c", "spike_cA", "bern", "eprop", "eprop_spk"])
 ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--fb", default="exact", choices=["exact", "random"],
+                help="eprop / eprop_spk learning signal L_j = sum_k B_jk (onehot(a) - pi)_k: B = the readout (exact) or a fixed "
+                     "random matrix of the same scale (feedback alignment)")
+ap.add_argument("--ro_lr", type=float, default=0.0, help=">0: the readout learns too (policy gradient on the counts), this lr")
 ap.add_argument("--w0", type=float, default=0.15, help="initial weight mean (0: hard start, cue spikes rare)")
 ap.add_argument("--ro", type=float, default=0.3, help="readout scale")
 ap.add_argument("--freeze_bg", action="store_true")
@@ -98,6 +102,7 @@ L, n, B = 2 + a.nb, a.n, a.batch
 alpha, rho, gamma = np.exp(-1 / 20), np.exp(-1 / 200), 0.3
 W = rng.normal(a.w0, 0.1, (n, L))
 Rfix = rng.normal(0, 1, (n, 2)) / np.sqrt(n) * a.ro          # fixed random readout of spike counts
+Bfb = Rfix.copy() if a.fb == "exact" else np.random.default_rng(a.seed + 7919).normal(0, 1, (n, 2)) / np.sqrt(n) * a.ro
 v2 = np.full((n, L), 1e-6)
 if a.npop:
     Wn = np.abs(rng.normal(a.np_w, a.np_w * 0.5, (n, a.npop))) * (rng.random((n, a.npop)) < 0.3)   # fixed noise -> hidden
@@ -269,6 +274,9 @@ for b0 in range(0, a.trials, B):
         if a.tag in ("spike", "spike_noA"):
             Tr = a.lam * Tr + (0.0 if (a.cue_only and t >= a.Tc) else 1.0) * z[:, :, None] * e
             costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
+        elif a.tag in ("eprop", "eprop_spk"):              # reward-based e-prop: e every step, or only at spikes
+            Tr = a.lam * Tr + (e if a.tag == "eprop" else z[:, :, None] * e)
+            costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
         elif a.tag == "every":
             Tr = a.lam * Tr + e
             costg += ((z - zc) if a.cost_rel else z)[:, :, None] * e
@@ -281,7 +289,13 @@ for b0 in range(0, a.trials, B):
     if measuring:
         Gacc += np.einsum("b,bnl->nl", R - rbar[cue], Tr); Gn += B
     if (a.tag != "none" or a.drift or a.nhomeo) and not measuring:
-        g = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0) * (np.clip((zc - a.cost_floor) / a.cost_floor, 0, 1)[:, None] if a.cost_floor else 1.0)
+        if a.tag in ("eprop", "eprop_spk"):               # per-neuron learning signal through the feedback B
+            oh = np.zeros((B, 2)); oh[np.arange(B), act] = 1.0
+            Lsig = (oh - p) @ Bfb.T                            # (B, n)
+            gtd = np.einsum("b,bn,bnl->nl", R - rbar[cue], Lsig, Tr) / B
+        else:
+            gtd = np.einsum("b,bnl->nl", R - rbar[cue], Tr) / B
+        g = gtd - a.cost * (absd if a.cost_absd else 1.0) * costg.mean(0) * (np.clip((zc - a.cost_floor) / a.cost_floor, 0, 1)[:, None] if a.cost_floor else 1.0)
         if a.frust:
             dn = R - rbar[cue]; neg = np.maximum(-dn, 0.0)
             if a.frust_mode == "global":
@@ -325,6 +339,11 @@ for b0 in range(0, a.trials, B):
         W += dW
         if a.clamp:
             np.maximum(W, 0.0, out=W)
+    if a.ro_lr and not measuring:                             # readout policy gradient (the forward weights FA aligns)
+        oh_ = np.zeros((B, 2)); oh_[np.arange(B), act] = 1.0
+        Rfix += a.ro_lr * np.einsum("b,bn,bk->nk", R - rbar[cue], cnt, oh_ - p) / B
+        if a.fb == "exact":
+            Bfb = Rfix.copy()
     absd = 0.99 * absd + 0.01 * np.abs(R - rbar[cue]).mean()
     if a.nhomeo and psitgt is None and b0 + B >= a.nhomeo_warm:
         psitgt = np.maximum(psibar.copy(), 1e-4)
