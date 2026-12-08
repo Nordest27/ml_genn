@@ -383,7 +383,8 @@ def build_output_wum(conn, connect_snippet, compiler, compile_state, target_pop,
             rule = OutputRule.VALUE_SYMMETRIC if symmetric else OutputRule.VALUE_RANDOM
             wum = WeightUpdateModel(
                 model=get_output_model(rule),
-                param_vals={"RetE": 0.0, "Alpha": alpha, "GammaLambda": compiler.gamma},
+                param_vals={"RetE": 0.0, "Alpha": alpha, "GammaLambda": (compiler.gamma if getattr(compiler, "value_trace_decay", None) is None
+                                                                     else compiler.value_trace_decay)},
                 var_vals={"g": connect_snippet.weight, "DeltaG": 0.0, "RLTrace": 0.0},
                 pre_var_vals={"ZFilter": 0.0},
                 post_neuron_var_refs={"E_post": "E", "ValReg_post": "ValReg"})

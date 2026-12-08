@@ -457,8 +457,9 @@ def build_compiled_network(connectivity_type="fixed"):
     dale_l1_reg = 0
     print("L1 reg strength:", dale_l1_reg)
     if HP["hidden_rule"] is None:
-        if HP["value_afterglow"] is not None or HP["value_transform"] is not None or HP["reward_centring"] is not None:
-            raise ValueError("value_afterglow / value_transform need the modular compiler (set hidden_rule)")
+        if HP["value_afterglow"] is not None or HP["value_transform"] is not None or HP["reward_centring"] is not None \
+                or HP["value_trace_decay_env"] is not None:
+            raise ValueError("value_afterglow / value_transform / reward_centring / value_trace_decay_env need the modular compiler (set hidden_rule)")
         compiler_cls, rule_kwargs = EPropCompiler, {}
     else:
         from ml_genn.compilers.eprop import EPropCompiler as ModularEPropCompiler
@@ -503,6 +504,8 @@ def build_compiled_network(connectivity_type="fixed"):
             rule_kwargs["value_transform"] = HP["value_transform"]
         if HP["reward_centring"] is not None:
             rule_kwargs["value_centring"] = HP["reward_centring"]
+        if HP["value_trace_decay_env"] is not None:
+            rule_kwargs["value_trace_decay"] = HP["value_trace_decay_env"] ** (1/WAIT_INC)
         if HP["dale"] is None and HP["exact_speedups"]:
             # no Dale rewiring is ever run (the loop calls DalePrune / DaleRewire only with "dale"): build none, so
             # every hidden connection can fuse its optimiser (and fewer groups use the constant cache)

@@ -310,6 +310,11 @@ class EPropCompiler(Compiler):
         value_centring:              {"mode": "reward" | "td", "rate": r}: the value
                                     head's TD error uses the reward minus a running
                                     estimate of its average (reward centring; None: off).
+        value_trace_decay:           per-step decay of the value readout's eligibility
+                                    trace (None: gamma, as in the original
+                                    implementation). With gamma = 1 (average-reward
+                                    TD with value_centring) a decay < 1 is required,
+                                    or the trace never decays.
     """
     def __init__(self, example_timesteps: int, losses, optimiser="adam",
                  tau_reg: float = 500.0, c_reg: float = 0.001,
@@ -362,6 +367,7 @@ class EPropCompiler(Compiler):
                  value_afterglow: dict = None,
                  value_transform: str = None,
                  value_centring: dict = None,
+                 value_trace_decay: float = None,
                  value_reward_input: bool = False,
                  policy_pg_input: bool = False,
                  model_extension=None,
@@ -463,6 +469,9 @@ class EPropCompiler(Compiler):
         self.value_afterglow = value_afterglow
         self.value_transform = value_transform
         self.value_centring = value_centring
+        if value_trace_decay is not None and not 0.0 <= value_trace_decay <= 1.0:
+            raise ValueError(f"value_trace_decay must be in [0, 1], not {value_trace_decay}")
+        self.value_trace_decay = value_trace_decay
         self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
