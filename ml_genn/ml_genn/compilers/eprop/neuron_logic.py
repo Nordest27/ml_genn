@@ -146,7 +146,8 @@ def _h_inv_code(y, eps):
 
 def add_value_head_code(model_copy, gamma, reward_decay, value_reg=0.0, afterglow=None, transform=None,
                         centring=None, episodic=False, external_td=False, reward_feature=None):
-    """reward_feature = {"decays": [d_1, ...], "lr": eta, "init": w0}: the reward is given to the value directly.
+    """reward_feature = {"decays": [d_1, ...], "lr": eta, "init": w0} (differential TD only: gamma 1 with centring):
+    the reward is given to the value directly.
     Each R_k is a trace of the delivered reward, R_k <- d_k R_k + r (per step, the current step's reward included),
     and the head's value is VEff = output + sum_k W_k R_k, used wherever the value enters the TD error. W_k (start w0)
     is learned by semi-gradient TD, W_k += eta E R_k(previous step): at an eat the value can drop by the collected
@@ -158,6 +159,11 @@ def add_value_head_code(model_copy, gamma, reward_decay, value_reg=0.0, afterglo
         return
     if external_td or afterglow or transform is not None:
         raise ValueError("value reward_feature cannot be combined with external_td, value_afterglow or value_transform")
+    if gamma != 1.0 or not centring or episodic:
+        # differential TD only: there the reward is the increment of V's integrated reward (r - RhoBar in the TD
+        # error = the reward injected into V permanently), and the feature reshapes how that injection appears
+        raise ValueError("value reward_feature needs differential TD: gamma 1 with value centring (and no episodic "
+                         f"values), not gamma {gamma}, centring {centring}, episodic {episodic}")
     decays = [float(d) for d in reward_feature.get("decays", [])]
     if not decays or any(not 0.0 <= d < 1.0 for d in decays):
         raise ValueError(f"value reward_feature decays must be a non-empty list in [0, 1), not {decays}")

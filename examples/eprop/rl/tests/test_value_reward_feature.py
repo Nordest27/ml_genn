@@ -29,9 +29,9 @@ def _python(code):
     return "\n".join(lines)
 
 
-def _run(feature, steps=40000, period=20, gamma=0.9):
+def _run(feature, steps=40000, period=20):
     m = _Model()
-    add_value_head_code(m, gamma, 0.0, reward_feature=feature)
+    add_value_head_code(m, 1.0, 0.0, centring={"mode": "td", "rate": 1e-3}, reward_feature=feature)
     prog = compile(_python(m.code), "head", "exec")
     st = dict(m.vars, V=0.0, tdError=0.0)       # the network's output: a learned constant (it knows nothing of the eats)
     eat_e = []
@@ -60,4 +60,10 @@ def test_no_feature_is_the_original_code():
 
 def test_bad_decays_rejected():
     with pytest.raises(ValueError):
-        add_value_head_code(_Model(), 0.9, 0.5, reward_feature={"decays": [1.0]})
+        add_value_head_code(_Model(), 1.0, 0.5, centring={"mode": "td"}, reward_feature={"decays": [1.0]})
+
+
+@pytest.mark.parametrize("gamma, centring", [(0.9, {"mode": "td"}), (1.0, None)])
+def test_only_with_differential_td(gamma, centring):
+    with pytest.raises(ValueError, match="differential TD"):
+        add_value_head_code(_Model(), gamma, 0.5, centring=centring, reward_feature={"decays": [0.9]})
