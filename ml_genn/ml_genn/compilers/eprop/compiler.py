@@ -879,7 +879,8 @@ StepRec[srI + 2] = PrevVal;
             model_copy.append_reset_code("SpkCount += 1.0;")
 
         if self.gamma_lambda is not None:
-            any_backprop = any(r.backprop != 0 for r in [self.hidden_rule, *self.population_rules.values()])
+            any_backprop = any(r.backprop != 0 or r.event_credit != 0
+                               for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)
             if (pop_rule.noise is NoisePlacement.NODE
@@ -1269,7 +1270,7 @@ StepRec[srI + 2] = PrevVal;
 
     # the lambda-traces that carry credit over time (hidden rule and readout); short filters such as ZFilter,
     # epsilonA, NoiseTrace and eFiltered follow the neuron's own state and are not reset
-    TRACE_RESET_VARS = ("RLRouteTrace", "RLTrace", "RLValueTrace", "RLBackTrace", "RLNoiseTrace", "RLNoisePtrace", "RLNoiseGtrace", "RLHebbTrace", "RLContrTrace",
+    TRACE_RESET_VARS = ("RLRouteTrace", "RLTrace", "RLValueTrace", "RLBackTrace", "RLEventBackTrace", "RLNoiseTrace", "RLNoisePtrace", "RLNoiseGtrace", "RLHebbTrace", "RLContrTrace",
                         "ReviveTrace", "DiagGtrace", "DiagG1trace", "PartPtrace", "PartGtrace")
 
     def _add_trace_reset(self, genn_model, connection_populations):

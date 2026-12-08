@@ -565,6 +565,22 @@ class HiddenRuleConfig:
                                      # overwritten or released). The cost is still paid once per write
     latch_write_lambda: Optional[float] = None   # "events": per-step decay of the switch trace (None: the TD lambda);
                                      # switches are rare, so it can be very long (e.g. 0.9999)
+    latch_write_back: bool = False   # latch_write (2026-12-08, user): the latch's switches are routed one step back.
+                                     # At every write (+1) or forget (-1) each incoming synapse sends g * (+-1) to its
+                                     # presynaptic neuron (ISynBack -> Back). A fast layer feeding the latch has no
+                                     # credit of its own for the writes it caused; with event_credit on its rule it
+                                     # gets the chain-rule factor dP_i/dZ_j ~ g_ij at the switch (not symmetric
+                                     # feedback: the forward weight itself). Its presynaptic rule needs event_credit
+    spike_back: bool = False         # ordinary (ALIF) neurons, events only (2026-12-08, user): at every spike each incoming
+                                     # synapse sends g to its presynaptic neuron (ISynBack -> Back; no centring, no p:
+                                     # the realised spike, like spike_write's selection). Upstream rules with
+                                     # event_credit then credit their eligibility at the spikes they drove
+    event_credit: float = 0.0        # receiver of latch_write_back / spike_back: RLEventBackTrace <- l RLEventBackTrace + eFiltered *
+                                     # Back (this neuron's e-prop eligibility at the downstream switches, signed by
+                                     # write/forget and the weight it drove them through); w += lr * event_credit *
+                                     # delta * RLEventBackTrace. Shares ISynBack with backprop (use one or the other)
+    event_credit_lambda: Optional[float] = None  # per-step decay of RLEventBackTrace (None: the TD lambda); long, like
+                                     # latch_write_lambda, so a write's upstream cause is credited long after it
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
     spike_write_kappa: float = 1.0   # "bern": (z - kappa p); 1 = unbiased REINFORCE, < 1 adds (1 - kappa) p G dV/dW,
                                      # a spike-selection (correlational) bias; 0 credits every spike and no silence
@@ -829,6 +845,18 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_lambda must be in [0, 1]")
         if self.latch_write_lambda is not None and self.latch_write_trace != "events":
             raise ValueError("latch_write_lambda is the decay of the 'events' trace: set latch_write_trace 'events'")
+        if self.latch_write_back and self.latch_write == 0:
+            raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
+        if self.event_credit != 0 and self.backprop != 0:
+            raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.spike_back and self.backprop != 0:
+            raise ValueError("spike_back and backprop both send through ISynBack: use one")
+        if self.latch_write_back and self.backprop != 0:
+            raise ValueError("latch_write_back and backprop both send through ISynBack: use one")
+        if self.event_credit_lambda is not None and not 0.0 <= self.event_credit_lambda <= 1.0:
+            raise ValueError("event_credit_lambda must be in [0, 1]")
+        if self.event_credit_lambda is not None and self.event_credit == 0:
+            raise ValueError("event_credit_lambda is the decay of the event_credit trace: set event_credit")
         if self.spike_event:
             if self.spike_write == 0:
                 raise ValueError("spike_event is the event-driven spike_write: set spike_write")

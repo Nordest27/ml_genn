@@ -1,0 +1,142 @@
+"""latch_write_back / event_credit: the latch's switches routed one step back to the layer feeding it.
+
+1. Sender (latch rule, latch_write_back): each incoming synapse sends g * (+1 write / -1 forget / 0) to its
+   presynaptic neuron, computed before WritePrevOn is updated; nothing without send_back or on non-latch targets.
+2. Receiver (upstream rule, event_credit): RLEventBackTrace <- l RLEventBackTrace + eFiltered * Back, credited as
+   ascent with delta before this step's update (delta credits the past); own lambda optional.
+3. Guards: latch_write_back needs latch_write; neither combines with backprop (shared ISynBack).
+4. Chain rule (numpy, smooth spike, no reset): with the switch signal Back_j = sum_i g_ij ev_i, the trace equals
+   sum_events ev * d u_i(t_ev) / d W_jk by finite differences, where u_i = sum_j g_ij ZF_j is the latch's drive and
+   ZF_j decays with the receiver's Kappa (in the network ZF_j decays with the latch's leak: an approximation there)."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the rl package
+
+LATCH = {"theta_p": 0.45, "s": 0.05, "dt": 1.0, "tau_p": 30.0}
+SEND = "addToPre(g * ((P_post > 0.5) == (WritePrevOn > 0.5) ? 0.0 : ((P_post > 0.5) ? 1.0 : -1.0)));"
+
+
+def _rule(d):
+    from ml_genn.compilers.eprop.variants import hidden_rule_from_dict
+    return hidden_rule_from_dict(d)
+
+
+def _build(cfg, latch, send_back=False):
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    from ml_genn.compilers.eprop.connection_logic import retarget_latch_synapse
+    kw = build_td_hidden_model(cfg, c_reg=0.0, alpha=0.9, rho=0.97, f_target=0.01, alpha_fav=0.999, v_thresh=1.0,
+                               td_lambda=0.99, latch=latch, send_back=send_back)
+    if latch is not None:
+        retarget_latch_synapse(kw)
+    code = "\n".join(v for v in kw["model"].values() if isinstance(v, str))
+    return kw, code
+
+
+SENDER = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 1.0, "latch_write_tag": "gate",
+          "latch_write_trace": "events", "latch_write_lambda": 0.9995, "latch_write_back": True}
+
+
+def test_sender_routes_switches_through_the_forward_weight():
+    kw, code = _build(_rule(SENDER), LATCH, send_back=True)
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert SEND in syn
+    assert syn.index(SEND) < syn.index("WritePrevOn = wOn")        # this step's switch, against the previous state
+    _, quiet = _build(_rule(SENDER), LATCH, send_back=False)       # no event_credit upstream: nothing sent
+    assert "addToPre" not in quiet
+    _, held = _build(_rule({**SENDER, "latch_write_trace": "held", "latch_write_lambda": None}), LATCH, send_back=True)
+    assert SEND in held                                             # the held trace routes the same switches
+
+
+def test_receiver_trace_and_credit():
+    cfg = _rule({"preset": "proposed", "event_credit": 0.5, "event_credit_lambda": 0.9995})
+    kw, code = _build(cfg, None)
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert "RLEventBackTrace = ECLambda * RLEventBackTrace + eFiltered * Back_post;" in syn
+    assert "- 0.5 * reward * RLEventBackTrace" in syn
+    assert syn.index("- 0.5 * reward * RLEventBackTrace") < syn.index("RLEventBackTrace = ECLambda")
+    assert syn.index("eFiltered = (eFiltered * Kappa) + e;") < syn.index("RLEventBackTrace = ECLambda")
+    assert kw["param_vals"]["ECLambda"] == 0.9995
+    assert kw["post_neuron_var_refs"]["Back_post"] == "Back"
+    assert "addToPre" not in syn                                    # a receiver sends nothing
+    _, c2 = _build(_rule({"preset": "proposed", "event_credit": 0.5}), None)
+    assert "RLEventBackTrace = Lambda * RLEventBackTrace + eFiltered * Back_post;" in c2
+    _, off = _build(_rule({"preset": "proposed"}), None)
+    assert "RLEventBackTrace" not in off
+
+
+def test_guards():
+    with pytest.raises(ValueError, match="set latch_write"):
+        _rule({"preset": "proposed", "latch_write_back": True})
+    with pytest.raises(ValueError, match="ISynBack"):
+        _rule({"preset": "proposed", "event_credit": 1.0, "backprop": 1.0})
+    with pytest.raises(ValueError, match="ISynBack"):
+        _rule({"preset": "proposed", "latch_write": 1.0, "latch_write_back": True, "backprop": 1.0})
+    with pytest.raises(ValueError, match="event_credit_lambda"):
+        _rule({"preset": "proposed", "event_credit_lambda": 0.99})
+    with pytest.raises(ValueError, match="event_credit_lambda"):
+        _rule({"preset": "proposed", "event_credit": 1.0, "event_credit_lambda": 1.5})
+
+
+def _upstream(W, x, alpha, kappa):
+    """Smooth-spike upstream layer (no reset): V = alpha V + W x, z = sigmoid(V - 1), ZF = kappa ZF + z.
+    Returns ZF (T, J) and the e-prop traces eFiltered (T, J, K) as the rule computes them."""
+    T, K = x.shape
+    J = W.shape[0]
+    V = np.zeros(J); ZF = np.zeros(J); zfk = np.zeros(K); eF = np.zeros((J, K))
+    ZFs, eFs = [], []
+    for t in range(T):
+        V = alpha * V + W @ x[t]
+        zfk = alpha * zfk + x[t]                            # ZFilter_k (the presynaptic trace, the receiver's leak)
+        z = 1.0 / (1.0 + np.exp(-(V - 1.0)))
+        psi = z * (1.0 - z)
+        eF = kappa * eF + psi[:, None] * zfk[None, :]       # eFiltered = Kappa eFiltered + Psi ZFilter
+        ZF = kappa * ZF + z
+        ZFs.append(ZF.copy()); eFs.append(eF.copy())
+    return np.array(ZFs), np.array(eFs)
+
+
+def test_trace_is_the_chain_rule_of_the_latch_drive():
+    rng = np.random.default_rng(0)
+    T, K, J, I = 60, 4, 3, 2
+    alpha, kappa, lam = 0.9, 0.8, 0.97
+    W = rng.normal(0.5, 0.3, (J, K))
+    g = rng.normal(0.0, 1.0, (I, J))                       # forward weights upstream j -> latch i
+    x = (rng.random((T, K)) < 0.3).astype(float)
+    ev = np.zeros((T, I)); ev[10, 0] = 1; ev[25, 1] = 1; ev[40, 0] = -1; ev[52, 1] = -1   # writes / forgets
+    ZF, eF = _upstream(W, x, alpha, kappa)
+    # the rule: Back_j(t) = sum_i g_ij ev_i(t); trace <- lam trace + eFiltered * Back
+    tr = np.zeros((J, K))
+    for t in range(T):
+        back = g.T @ ev[t]
+        tr = lam * tr + eF[t] * back[:, None]
+    # the target: sum_t lam^(T-1-t) sum_i ev_i(t) d u_i(t)/dW_jk, u_i = sum_j g_ij ZF_j, by central differences
+    h = 1e-6
+    fd = np.zeros((J, K))
+    for j in range(J):
+        for k in range(K):
+            Wp = W.copy(); Wp[j, k] += h
+            Wm = W.copy(); Wm[j, k] -= h
+            dZF = (_upstream(Wp, x, alpha, kappa)[0] - _upstream(Wm, x, alpha, kappa)[0]) / (2 * h)
+            du = dZF @ g.T                                  # (T, I)
+            fd[j, k] = sum(lam ** (T - 1 - t) * (ev[t] * du[t]).sum() for t in range(T))
+    assert np.allclose(tr, fd, rtol=1e-5, atol=1e-8)
+
+
+def test_spike_back_sends_the_realised_spike():
+    """spike_back (ordinary ALIF targets): each synapse sends g * SCZ (this step's spike, set by the post spike code
+    after the post dynamics clear it); not on latch targets (latch_write_back there); guarded against backprop."""
+    cfg = _rule({"preset": "proposed", "spike_back": True})
+    kw, code = _build(cfg, None, send_back=True)
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert "addToPre(g * SCZ);" in syn
+    assert "SCZ = 1.0;" in kw["model"]["post_spike_code"] and "SCZ = 0.0;" in kw["model"]["post_dynamics_code"]
+    _, quiet = _build(cfg, None, send_back=False)                  # no event_credit upstream: nothing sent
+    assert "addToPre" not in quiet
+    _, latch = _build(_rule({**SENDER, "spike_back": True}), LATCH, send_back=True)
+    assert "addToPre(g * SCZ)" not in latch and SEND in latch
+    with pytest.raises(ValueError, match="ISynBack"):
+        _rule({"preset": "proposed", "spike_back": True, "backprop": 1.0})

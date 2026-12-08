@@ -263,6 +263,16 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
     rule = compiler.rule_for(conn.target()) if compiler.gamma_lambda is not None else compiler.hidden_rule
     send_back = (compiler.gamma_lambda is not None and rule.backprop != 0 and rule.backprop_source == "weights"
                  and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire))
+    if (compiler.gamma_lambda is not None and rule.latch_write_back and rule.latch_write != 0
+            and type(target_neuron).__name__ == "LatchLIF"
+            and type(conn.source().neuron).__name__ in ("AdaptiveLeakyIntegrateFire", "LatchLIF")
+            and compiler.rule_for(conn.source()).event_credit != 0):   # the latch's switches, one step back
+        send_back = True
+    if (compiler.gamma_lambda is not None and rule.spike_back
+            and isinstance(target_neuron, AdaptiveLeakyIntegrateFire)
+            and type(conn.source().neuron).__name__ in ("AdaptiveLeakyIntegrateFire", "LatchLIF")
+            and compiler.rule_for(conn.source()).event_credit != 0):   # ordinary spikes, one step back
+        send_back = True
     if send_back:
         compile_state.backprop_connections.append(conn)
     elif compiler.gamma_lambda is not None:

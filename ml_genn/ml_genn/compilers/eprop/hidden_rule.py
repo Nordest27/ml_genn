@@ -139,6 +139,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     use_write = latch is not None and cfg.latch_write != 0             # the held write as the neuron's action
     write_gate = use_write and cfg.latch_write_tag == "gate"           # the tag is the gate's eligibility at the switch
     use_sw = latch is None and cfg.spike_write != 0                    # "was it worth firing": e at spikes, TD trace
+    write_back = send_back and use_write and cfg.latch_write_back      # route this latch's switches to the inputs
+    spike_back = send_back and latch is None and cfg.spike_back           # route this neuron's spikes to the inputs
+    use_wc = cfg.event_credit != 0                                     # receive them: e-prop trace at their switches
     switch = switch_band or wipe
     if switch and cfg.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
         raise ValueError("latch_trace 'switch' needs WEIGHT_SHARED or WEIGHT_INDEPENDENT noise")
@@ -225,7 +228,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         local is not None and local.td_route is not None and local.critic_eta != 0 and local.critic_level == "neuron")
     use_backprop = cfg.backprop != 0
     send_back = send_back and use_backprop and not back_links
-    use_efiltered = (cfg.fire_rate_gradient or use_eprop or use_backprop
+    use_efiltered = (cfg.fire_rate_gradient or use_eprop or use_backprop or use_wc
                      or (cfg.credit != 0 and cfg.credit_trace == "eprop"))
     fn = cfg.factor_norm
     fn_td, fn_post, fn_pre = (fn is not None and fn.td), (fn is not None and fn.post), (fn is not None and fn.pre)
@@ -342,6 +345,10 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         var_vals.update({"WriteTag": 0.0, "WritePrevOn": 0.0})
         if cfg.latch_write_trace == "events" and cfg.latch_write_lambda is not None:
             params.append(("WLambda", "scalar")); param_vals["WLambda"] = float(cfg.latch_write_lambda)
+    if use_wc:
+        vars_.append(("RLEventBackTrace", "scalar")); var_vals["RLEventBackTrace"] = 0.0
+        if cfg.event_credit_lambda is not None:
+            params.append(("ECLambda", "scalar")); param_vals["ECLambda"] = float(cfg.event_credit_lambda)
     if write_gate:   # the gate's eligibility, decaying with the latch's P (Rho = exp(-dt / tau_p))
         vars_.append(("WriteE", "scalar")); var_vals["WriteE"] = 0.0
         params.append(("WriteRho", "scalar")); param_vals["WriteRho"] = float(np.exp(-latch["dt"] / latch["tau_p"]))
@@ -373,7 +380,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_vars.append(("LatchZ", "scalar")); post_var_vals["LatchZ"] = 0.0
     use_scdet = cfg.spike_cost_det != 0
     sc_mean = use_scdet and cfg.spike_cost_det_tau is not None   # None: an absolute cost (every spike), no mean
-    if use_scdet or use_sw:   # this step's spike (and, for the deterministic spike cost, its running mean)
+    if use_scdet or use_sw or spike_back:   # this step's spike (and, for the deterministic spike cost, its running mean)
         post_vars.append(("SCZ", "scalar")); post_var_vals["SCZ"] = 0.0
         if sc_mean:
             post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
@@ -435,7 +442,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["P_post"] = "P"
     if write_gate:
         post_refs["Phi_post"] = "Phi"
-    if use_backprop:
+    if use_backprop or use_wc:
         post_refs["Back_post"] = "Back"
     pre_refs = {"Noise1_pre": "Noise1"} if cfg.noise is NoisePlacement.WEIGHT_INDEPENDENT else {}
 
@@ -457,7 +464,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if switch:   # cleared before the spike code of the same update sets it, so the synapses see the latest spike
         post_spike.append("LatchZ = 1.0;")
         post_dyn.append("LatchZ = 0.0;")
-    if use_scdet or use_sw:   # cleared before the spike code of the same update sets it (as LatchZ)
+    if use_scdet or use_sw or spike_back:   # cleared before the spike code of the same update sets it (as LatchZ)
         if sc_mean:
             dsc = float(np.exp(-1.0 / cfg.spike_cost_det_tau))
             post_dyn.append(f"SCZMean = {dsc!r} * SCZMean + {1.0 - dsc!r} * SCZ;")
@@ -695,6 +702,10 @@ else {
         syn.append("const scalar freshEps = FreshEps;\nFreshEps = 0.0;")
     if write_gate:   # dP/dW without the kappa feedback: E <- Rho E + (1 - Rho) sigma'(u)/S dVd/dW (Vd is reset-free)
         syn.append("WriteE = WriteRho * WriteE + (1.0 - WriteRho) * Phi_post * ZFilter;")
+    if spike_back:   # this step's spike through the forward weight to the presynaptic neuron (events only)
+        syn.append("addToPre(g * SCZ);")
+    if write_back:   # this step's switch (+1 write, -1 forget) through the forward weight to the presynaptic neuron
+        syn.append("addToPre(g * ((P_post > 0.5) == (WritePrevOn > 0.5) ? 0.0 : ((P_post > 0.5) ? 1.0 : -1.0)));")
     if use_write and cfg.latch_write_trace == "events":   # every switch: + tag at writes, - tag at forgets, decaying
         w_src = "WriteE" if write_gate else "ZFilter"
         w_lam = "WLambda" if cfg.latch_write_lambda is not None else "Lambda"
@@ -758,6 +769,8 @@ else {
                       + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLContrRtrace")
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
         dg.append(f"- {_f(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
+    if use_wc:      # ascent: w += lr * event_credit * delta * RLEventBackTrace
+        dg.append(f"- {_f(cfg.event_credit)} * reward * RLEventBackTrace")
     if use_write:   # ascent: DeltaG is descended, so w += lr * latch_write * delta * WriteTag
         dg.append(f"- {_f(cfg.latch_write)} * "
                   + ("(fabs(reward) - AbsTd)" if cfg.latch_write_mod == "surprise" else "reward") + " * WriteTag")
@@ -990,6 +1003,9 @@ else {
                        f"RLTrace = Lambda * RLTrace + eFiltered * (PG_post - {_f(cfg.eprop_value)} * VE_post);")
     if use_backprop:
         syn.append("RLBackTrace = Lambda * RLBackTrace + eFiltered * Back_post;")
+    if use_wc:
+        lam_wc = "ECLambda" if cfg.event_credit_lambda is not None else "Lambda"
+        syn.append(f"RLEventBackTrace = {lam_wc} * RLEventBackTrace + eFiltered * Back_post;")
     if parts:   # the drift and gradient parts of the score, each scaled by its weight in the rule
         syn.append(f"PartPtrace = Lambda * PartPtrace + {_f(cfg.drift)} * (Psi - PsiBar) * {pre_P} * normXi;")
         # the drift part's eligibility increments without the TD error (what one state contributes to the trace)
