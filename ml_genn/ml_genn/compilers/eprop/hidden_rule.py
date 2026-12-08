@@ -184,7 +184,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
                   or (cfg.eprop != 0 and cfg.eprop_mod == "surprise")
                   or (cfg.spike_cost_det != 0 and cfg.spike_cost_abs_td)
                   or (cfg.latch_write != 0 and cfg.latch_write_mod == "surprise")
-                  or (cfg.spike_write != 0 and cfg.spike_write_mod == "surprise"))
+                  or (cfg.spike_write != 0 and cfg.spike_write_mod == "surprise")
+                  or (cfg.event_credit != 0 and cfg.event_credit_mod == "surprise"))
     use_P = needs_split and (cfg.drift != 0 or cfg.homeostat != 0)
     use_G = needs_split and (cfg.gradient != 0 or route is LocalRoute.GRADIENT_TRACE
                              or contrast_route is LocalRoute.GRADIENT_TRACE or sens_route is LocalRoute.GRADIENT_TRACE
@@ -527,9 +528,10 @@ else {
         upd = f"{{\nconst scalar pPrev = {k} * PropL;\nPropL = {held};\n"
         if prop_back and cfg.prop_relay and cfg.prop_psi_decay != 0:
             pd = cfg.prop_psi_decay
-            upd += f"PropPsi = {_f(pd)} * PropPsi + {_f(1.0 - pd)} * Psi;\nPropS = PropPsi * (PropL - pPrev);\n"
+            upd += (f"PropPsi = {_f(pd)} * PropPsi + {_f(1.0 - pd)} * Psi;\nPropS = "
+                    + (f"{_f(cfg.prop_gain)} * " if cfg.prop_gain != 1.0 else "") + "PropPsi * (PropL - pPrev);\n")
         elif prop_back and cfg.prop_relay:
-            upd += "PropS = Psi * (PropL - pPrev);\n"
+            upd += "PropS = " + (f"{_f(cfg.prop_gain)} * " if cfg.prop_gain != 1.0 else "") + "Psi * (PropL - pPrev);\n"
         elif prop_back:
             upd += "PropS = 0.0;\n"
         for x in prop_exprs:
@@ -806,7 +808,8 @@ else {
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
         dg.append(f"- {_f(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
     if use_wc:      # ascent: w += lr * event_credit * delta * RLEventBackTrace
-        dg.append(f"- {_f(cfg.event_credit)} * reward * RLEventBackTrace")
+        mod_ec = {"td": "reward * ", "surprise": "(fabs(reward) - AbsTd) * ", "none": ""}[cfg.event_credit_mod]
+        dg.append(f"- {_f(cfg.event_credit)} * {mod_ec}RLEventBackTrace")
     if use_write:   # ascent: DeltaG is descended, so w += lr * latch_write * delta * WriteTag
         dg.append(f"- {_f(cfg.latch_write)} * "
                   + ("(fabs(reward) - AbsTd)" if cfg.latch_write_mod == "surprise" else "reward") + " * WriteTag")

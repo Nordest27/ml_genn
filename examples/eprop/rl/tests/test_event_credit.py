@@ -253,3 +253,17 @@ def test_prop_inject_is_generic():
     assert "PropS = 0.0;" in d2 and "Psi * (PropL" not in d2 and "PropPsi" not in d2
     with pytest.raises(ValueError, match="prop_inject"):
         _rule({"preset": "proposed", "prop_back": True, "prop_inject": ["spike", ""]})
+
+
+def test_prop_gain_and_event_credit_mod():
+    kw, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_gain": 0.5}), None, send_back=True)
+    assert "PropS = 0.5 * Psi * (PropL - pPrev);" in kw["model"]["post_dynamics_code"]
+    kw, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_gain": 0.5, "prop_psi_decay": 0.8}), None,
+                   send_back=True)
+    assert "PropS = 0.5 * PropPsi * (PropL - pPrev);" in kw["model"]["post_dynamics_code"]
+    for mod, txt in (("td", "- 1.0 * reward * RLEventBackTrace"), ("none", "- 1.0 * RLEventBackTrace"),
+                     ("surprise", "- 1.0 * (fabs(reward) - AbsTd) * RLEventBackTrace")):
+        _, c = _build(_rule({"preset": "proposed", "event_credit": 1.0, "event_credit_mod": mod}), None)
+        assert txt in c
+    with pytest.raises(ValueError, match="event_credit_mod"):
+        _rule({"preset": "proposed", "event_credit": 1.0, "event_credit_mod": "x"})

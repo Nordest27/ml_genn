@@ -589,6 +589,8 @@ class HiddenRuleConfig:
                                      # "switch" (latch targets: +1 write, -1 forget; none on other targets) or any C
                                      # expression over the synapse model's post-side names, evaluated every step
                                      # after Psi (e.g. "Psi", "V_post - Vthresh_post", "Back_post"); "none": nothing
+    prop_gain: float = 1.0           # attenuation of the relay per hop (PropS = gain Psi absorbed): with a small
+                                     # prop_kappa a short-reach, fast-decaying partial backprop (k hops ~ gain^k)
     prop_relay: bool = True          # also pass on what the held L absorbed this step, times Psi (the chain rule);
                                      # False: send only the own signal (prop_inject), e.g. spike_back as a special case
     prop_bound: Optional[float] = None   # |L| <= prop_bound (None: unbounded)
@@ -603,6 +605,9 @@ class HiddenRuleConfig:
     event_credit_signal: str = "back"   # what event_credit multiplies: "back" (this step's arrivals) or "held" (the
                                      # neuron's held, decayed and bounded L, prop_kappa / prop_bound: a late signal
                                      # still meets the current eligibility)
+    event_credit_mod: str = "td"     # event_credit's modulator: "td" (delta: policy-gradient-like), "surprise"
+                                     # (|delta| - its mean) or "none" (the routed signal is itself the credit, e.g. a
+                                     # downstream local-reward gradient; w += lr * event_credit * trace)
     event_credit_lambda: Optional[float] = None  # per-step decay of RLEventBackTrace (None: the TD lambda); long, like
                                      # latch_write_lambda, so a write's upstream cause is credited long after it
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
@@ -885,6 +890,10 @@ class HiddenRuleConfig:
             raise ValueError("prop_back sends through ISynBack: not with backprop, spike_back or latch_write_back")
         if self.event_credit_signal not in ("back", "held"):
             raise ValueError(f"event_credit_signal must be 'back' or 'held', not {self.event_credit_signal!r}")
+        if self.event_credit_mod not in ("td", "surprise", "none"):
+            raise ValueError(f"event_credit_mod must be 'td', 'surprise' or 'none', not {self.event_credit_mod!r}")
+        if self.prop_gain < 0:
+            raise ValueError("prop_gain must be >= 0")
         if not 0.0 <= self.prop_kappa < 1.0:
             raise ValueError("prop_kappa must be in [0, 1)")
         if not all(isinstance(t, str) and t.strip() for t in self.prop_inject_terms):
