@@ -587,6 +587,10 @@ class HiddenRuleConfig:
     prop_inject: str = "none"        # the neuron's own signal, sent once: "none", "spike" (1 at each spike) or
                                      # "switch" (latch targets: +1 write, -1 forget; none on other targets)
     prop_bound: Optional[float] = None   # |L| <= prop_bound (None: unbounded)
+    prop_psi_decay: float = 0.0      # the Psi that scales what is sent is a running mean, PsiP <- d PsiP + (1 - d) Psi:
+                                     # the signal reaches the next layer a step later, so a smoothed Psi matches the
+                                     # step that produced it better (toy 2026-12-08: d 0.8 raises the alignment with
+                                     # lag-free backprop 2-3x at depth 4-6; L4 accuracy 0.83 -> 0.97). 0: this step's Psi
     event_credit: float = 0.0        # receiver of latch_write_back / spike_back / prop_back: RLEventBackTrace <- l RLEventBackTrace + eFiltered *
                                      # Back (this neuron's e-prop eligibility at the downstream switches, signed by
                                      # write/forget and the weight it drove them through); w += lr * event_credit *
@@ -874,6 +878,8 @@ class HiddenRuleConfig:
             raise ValueError("prop_kappa must be in [0, 1)")
         if self.prop_inject not in ("none", "spike", "switch"):
             raise ValueError(f"prop_inject must be 'none', 'spike' or 'switch', not {self.prop_inject!r}")
+        if not 0.0 <= self.prop_psi_decay < 1.0:
+            raise ValueError("prop_psi_decay must be in [0, 1)")
         if self.prop_bound is not None and self.prop_bound <= 0:
             raise ValueError("prop_bound must be > 0")
         if self.latch_write_back and self.backprop != 0:

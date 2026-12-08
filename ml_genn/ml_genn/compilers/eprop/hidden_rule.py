@@ -393,6 +393,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_vars.append(("PropL", "scalar")); post_var_vals["PropL"] = 0.0
     if prop_back:
         post_vars.append(("PropS", "scalar")); post_var_vals["PropS"] = 0.0
+        if cfg.prop_psi_decay != 0:
+            post_vars.append(("PropPsi", "scalar")); post_var_vals["PropPsi"] = 0.0
         if prop_switch:
             post_vars.append(("PropPrevOn", "scalar")); post_var_vals["PropPrevOn"] = 0.0
     if cfg.uses_shadow:
@@ -521,7 +523,10 @@ else {
         held = (f"fmax(-{_f(cfg.prop_bound)}, fmin({_f(cfg.prop_bound)}, pPrev + Back_post))"
                 if cfg.prop_bound is not None else "pPrev + Back_post")
         upd = f"{{\nconst scalar pPrev = {k} * PropL;\nPropL = {held};\n"
-        if prop_back:
+        if prop_back and cfg.prop_psi_decay != 0:
+            pd = cfg.prop_psi_decay
+            upd += f"PropPsi = {_f(pd)} * PropPsi + {_f(1.0 - pd)} * Psi;\nPropS = PropPsi * (PropL - pPrev);\n"
+        elif prop_back:
             upd += "PropS = Psi * (PropL - pPrev);\n"
         if prop_switch:
             upd += ("const bool pOn = P_post > 0.5;\n"

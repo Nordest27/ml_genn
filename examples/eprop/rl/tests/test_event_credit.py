@@ -225,3 +225,13 @@ def test_prop_chain_recursion_numpy():
         L1s.append(L1)
     exact = g2.T @ (psi2 * (g3.T @ top))
     assert np.allclose(L1s[0], 0) and np.allclose(L1s[1], 0) and np.allclose(L1s[2], exact)
+
+
+def test_prop_psi_decay_smooths_the_sent_psi():
+    kw, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_psi_decay": 0.8}), None, send_back=True)
+    dyn = kw["model"]["post_dynamics_code"]
+    assert "PropPsi = 0.8 * PropPsi + 0.19999999999999996 * Psi;" in dyn or "PropPsi = 0.8 * PropPsi + 0.2 * Psi;" in dyn
+    assert "PropS = PropPsi * (PropL - pPrev);" in dyn
+    assert dyn.index("Psi = (1.0 / Vthresh_post)") < dyn.index("PropPsi = 0.8")
+    with pytest.raises(ValueError, match="prop_psi_decay"):
+        _rule({"preset": "proposed", "prop_back": True, "prop_psi_decay": 1.0})
