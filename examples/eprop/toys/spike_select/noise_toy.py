@@ -28,6 +28,10 @@ ap.add_argument("--freeze_bg", action="store_true")
 ap.add_argument("--cost_rel", action="store_true", help="cost on (z - zbar) e: only spikes above the neuron's own rate")
 ap.add_argument("--drift", type=float, default=0.0, help="weight of the noise-estimated drift term (own RMS normaliser)")
 ap.add_argument("--drift_lam", type=float, default=0.95)
+ap.add_argument("--drift_gate", default="none", choices=["none", "spike", "p"],
+                help="none: dense drift (credit = the short drift trace); spike: the short drift trace is added to a long credit "
+                     "trace only at spikes, z_t DTr_t; p: the same gated by the pre-noise firing probability Phi((V - xi - thr)/noise)")
+ap.add_argument("--drift_slow_lam", type=float, default=None, help="decay of the gated drift's credit trace (default --lam)")
 ap.add_argument("--nhomeo", type=float, default=0.0, help="ours: c_H mean|delta| min(0, psibar - target) on the drift trace")
 ap.add_argument("--nhomeo_warm", type=int, default=1000, help="trials before each neuron captures its own psibar as target")
 ap.add_argument("--npop", type=int, default=0, help="noise population size (LMAN-like; fixed weights onto the hidden units)")
@@ -121,7 +125,7 @@ Imean = np.zeros(n); Ivar = np.full(n, 0.01); xbar = np.full(L, 0.05); zpbar = n
 for b0 in range(0, a.trials, B):
     cue = rng.integers(2, size=B)
     V = np.zeros((B, n)); A = np.zeros((B, n)); ZF = np.zeros((B, L)); epsA = np.zeros((B, n, L))
-    NT = np.zeros((B, n)); DTr = np.zeros((B, n, L)); HTr = np.zeros((B, n, L))
+    NT = np.zeros((B, n)); DTr = np.zeros((B, n, L)); HTr = np.zeros((B, n, L)); DSTr = np.zeros((B, n, L))
     if a.npop:
         if a.np_tdecay and b0 > 0:
             NTr *= a.np_tdecay; NTb *= a.np_tdecay
@@ -180,6 +184,12 @@ for b0 in range(0, a.trials, B):
             psibar = 0.999 * psibar + 0.001 * psi.mean(0)
             HTr += DTr / (a.Tc + a.D)                          # the homeostat is applied every step: mean trace
         z = (V > thr).astype(float)
+        if a.drift and a.drift_gate != "none":              # gated drift: the short drift trace enters the credit trace at spikes
+            if a.drift_gate == "spike":
+                dg_ = z
+            else:
+                dg_ = 0.5 * (1.0 + erf((V - xi - thr) / (a.noise * np.sqrt(2.0))))
+            DSTr = (a.lam if a.drift_slow_lam is None else a.drift_slow_lam) * DSTr + dg_[:, :, None] * DTr
         if a.frust:
             Pq += (1.0 - z) * psi / (a.Tc + a.D)
         if a.quiet:
@@ -293,7 +303,7 @@ for b0 in range(0, a.trials, B):
         v2 = 0.999 * v2 + 0.001 * g * g
         dW = a.sgd * g if a.sgd else a.eta * g / (np.sqrt(v2) + 1e-8)
         if a.drift:
-            gd = np.einsum("b,bnl->nl", R - rbar[cue], DTr) / B
+            gd = np.einsum("b,bnl->nl", R - rbar[cue], DTr if a.drift_gate == "none" else DSTr) / B
             v2d = 0.999 * v2d + 0.001 * gd * gd
             dW -= a.drift * a.eta * gd / (np.sqrt(v2d) + 1e-8)       # descended, as DeltaG in ml_genn: good -> less psi (freeze), bad -> more (explore)
         if a.nhomeo and psitgt is not None:                   # descended: below target -> raise sensitivity
