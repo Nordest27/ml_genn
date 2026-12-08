@@ -1700,7 +1700,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
     reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg)' if HP['reward_centring'] else ')'))
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
-    ax2.set_title('Value vs ideal value (best run + preceding moves; dotted: episode starts)')
+    ax2.set_title('Value vs ideal value (best run)')
     ax2.set_xlabel('Frame')
     ax2.set_ylabel('Value')
     ax2.legend()
@@ -2326,9 +2326,8 @@ def train_agent(episodes=10000,
         last_best_values = []
         last_best_reward_traces = []
         last_best_rho = 0.0
-        # value plot: a continuous window across episodes (value_plot_moves moves shown, value_plot_lag_moves more
-        # recorded after them so the ideal return of the shown part also sees the future past its right edge)
-        vp_show = int(HP["value_plot_moves"] * WAIT_INC)
+        # value plot: the best run's steps only (lined up with the policy plot), sent value_plot_lag_moves moves after
+        # it ends so its ideal return also sees the future past its end
         vp_lag = int(HP["value_plot_lag_moves"] * WAIT_INC)
         vp_vals, vp_rews, vp_starts = [], [], []      # vp_starts: index of each episode's first step in the window
         vp_new_best, vp_pending_end, vp_pending_start = False, None, 0      # a new best episode waits for vp_lag more steps, then is sent
@@ -3035,10 +3034,10 @@ def train_agent(episodes=10000,
                     vp_pending_end, vp_new_best = len(vp_vals), False      # end of the best episode
                     vp_pending_start = vp_starts[-1] if vp_starts else 0
                 if vp_pending_end is not None and len(vp_vals) - vp_pending_end >= vp_lag:
-                    # the best episode (and the moves before it, up to vp_show) vs its ideal (converged) value: the
+                    # the best episode vs its ideal (converged) value: the
                     # realised return of r - RhoBar (RhoBar = 0 without reward_centring), computed through the episode
                     # ends and over the vp_lag steps recorded after it; episodic_traces: terminal at episode ends
-                    s0 = max(min(vp_pending_end - vp_show, vp_pending_start), 0)   # the whole best episode
+                    s0 = vp_pending_start                     # the best episode's first step
                     rho = value_rho_bar()
                     centred = [r - rho for r in vp_rews[s0:]]
                     if HP["episodic_traces"]:
@@ -3054,11 +3053,10 @@ def train_agent(episodes=10000,
                     metrics['best_values'] = vp_vals[s0:vp_pending_end]
                     metrics['best_reward_traces'] = ideal[:shown]
                     metrics['best_value_function_values'] = ideal[:shown]
-                    metrics['vp_starts'] = [i - s0 for i in vp_starts if s0 <= i < vp_pending_end]
+                    metrics['vp_starts'] = []
                     vp_pending_end = None
-                cut = len(vp_vals) - (vp_show + vp_lag)
-                if vp_pending_end is not None:
-                    cut = min(cut, vp_pending_start)          # keep the pending best episode whole
+                # keep only the pending best episode and what follows it
+                cut = len(vp_vals) if vp_pending_end is None else vp_pending_start
                 if cut > 0:
                     del vp_vals[:cut], vp_rews[:cut]
                     vp_starts = [i - cut for i in vp_starts if i - cut > 0]
