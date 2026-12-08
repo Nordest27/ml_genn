@@ -557,6 +557,14 @@ class HiddenRuleConfig:
     latch_write_mod: str = "td"      # latch_write's modulator: "td" (signed delta: store what paid off) or "surprise"
                                      # (|delta| - its running mean AbsTd: store what predicts outcomes, good or bad;
                                      # Pearce-Hall associability / salience-gated storage, 2026-12-07)
+    latch_write_trace: str = "held"  # latch_write's credit trace. "held": the tag of the write that produced the
+                                     # current latch state, held while latched, cleared at the forget. "events"
+                                     # (2026-12-08, user): a long decaying trace of every switch, WriteTag <- l WriteTag
+                                     # + (write - forget) tag: writes add their tag, forgets subtract it, nothing else
+                                     # enters, and it is never wiped (credit can reach a write long after it was
+                                     # overwritten or released). The cost is still paid once per write
+    latch_write_lambda: Optional[float] = None   # "events": per-step decay of the switch trace (None: the TD lambda);
+                                     # switches are rare, so it can be very long (e.g. 0.9999)
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
     spike_write_kappa: float = 1.0   # "bern": (z - kappa p); 1 = unbiased REINFORCE, < 1 adds (1 - kappa) p G dV/dW,
                                      # a spike-selection (correlational) bias; 0 credits every spike and no silence
@@ -815,6 +823,12 @@ class HiddenRuleConfig:
                 raise ValueError("latch_band, latch_fast_tau and latch_hold_tau must be > 0")
         if self.latch_write_tag not in ("zf", "gate"):
             raise ValueError(f"latch_write_tag must be 'zf' or 'gate', not {self.latch_write_tag!r}")
+        if self.latch_write_trace not in ("held", "events"):
+            raise ValueError(f"latch_write_trace must be 'held' or 'events', not {self.latch_write_trace!r}")
+        if self.latch_write_lambda is not None and not 0.0 <= self.latch_write_lambda <= 1.0:
+            raise ValueError("latch_write_lambda must be in [0, 1]")
+        if self.latch_write_lambda is not None and self.latch_write_trace != "events":
+            raise ValueError("latch_write_lambda is the decay of the 'events' trace: set latch_write_trace 'events'")
         if self.spike_event:
             if self.spike_write == 0:
                 raise ValueError("spike_event is the event-driven spike_write: set spike_write")

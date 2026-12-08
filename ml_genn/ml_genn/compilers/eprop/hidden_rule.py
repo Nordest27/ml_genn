@@ -340,6 +340,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     if use_write:
         vars_ += [("WriteTag", "scalar"), ("WritePrevOn", "scalar")]
         var_vals.update({"WriteTag": 0.0, "WritePrevOn": 0.0})
+        if cfg.latch_write_trace == "events" and cfg.latch_write_lambda is not None:
+            params.append(("WLambda", "scalar")); param_vals["WLambda"] = float(cfg.latch_write_lambda)
     if write_gate:   # the gate's eligibility, decaying with the latch's P (Rho = exp(-dt / tau_p))
         vars_.append(("WriteE", "scalar")); var_vals["WriteE"] = 0.0
         params.append(("WriteRho", "scalar")); param_vals["WriteRho"] = float(np.exp(-latch["dt"] / latch["tau_p"]))
@@ -693,7 +695,16 @@ else {
         syn.append("const scalar freshEps = FreshEps;\nFreshEps = 0.0;")
     if write_gate:   # dP/dW without the kappa feedback: E <- Rho E + (1 - Rho) sigma'(u)/S dVd/dW (Vd is reset-free)
         syn.append("WriteE = WriteRho * WriteE + (1.0 - WriteRho) * Phi_post * ZFilter;")
-    if use_write:   # the write that produced the current latch state: its tag, held while latched
+    if use_write and cfg.latch_write_trace == "events":   # every switch: + tag at writes, - tag at forgets, decaying
+        w_src = "WriteE" if write_gate else "ZFilter"
+        w_lam = "WLambda" if cfg.latch_write_lambda is not None else "Lambda"
+        syn.append("{\nconst bool wOn = P_post > 0.5;\n"
+                   "const scalar wEv = (wOn && WritePrevOn < 0.5) ? 1.0 : ((!wOn && WritePrevOn > 0.5) ? -1.0 : 0.0);\n"
+                   f"WriteTag = {w_lam} * WriteTag + wEv * {w_src};\n"
+                   + (f"if (wEv > 0.0) {{ DeltaG += {_f(cfg.latch_write * cfg.latch_write_cost)} * {w_src}; }}\n"
+                      if cfg.latch_write_cost != 0 else "")
+                   + "WritePrevOn = wOn ? 1.0 : 0.0;\n}")
+    elif use_write:   # the write that produced the current latch state: its tag, held while latched
         syn.append("{\nconst bool wOn = P_post > 0.5;\n"
                    "if (wOn && WritePrevOn < 0.5) { WriteTag = " + ("WriteE" if write_gate else "ZFilter") + ";"
                    + (f" DeltaG += {_f(cfg.latch_write * cfg.latch_write_cost)} * WriteTag;" if cfg.latch_write_cost != 0

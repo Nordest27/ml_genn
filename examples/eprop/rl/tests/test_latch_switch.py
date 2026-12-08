@@ -332,6 +332,38 @@ def test_latch_write_cost_paid_once_at_the_write():
     assert "if (wOn && WritePrevOn < 0.5) { WriteTag = ZFilter; DeltaG += 0.2 * WriteTag; }" in code
 
 
+def test_latch_write_events_trace():
+    """latch_write_trace "events": WriteTag <- l WriteTag + (write - forget) tag, never wiped; cost at writes only."""
+    cfg = _rule({"preset": "proposed", "drift": 0.0, "gradient": 0.0, "latch_write": 2.0, "latch_write_tag": "gate",
+                 "latch_write_trace": "events", "latch_write_lambda": 0.9999, "latch_write_cost": 0.1})
+    kw, code = _build(cfg, {**LATCH, "tau_p": 30.0})
+    assert "WriteTag = WLambda * WriteTag + wEv * WriteE;" in code
+    assert "if (wEv > 0.0) { DeltaG += 0.2 * WriteE; }" in code
+    assert "WriteTag = 0.0" not in code                                  # no wipe at the forget
+    assert "- 2.0 * reward * WriteTag" in code
+    assert kw["param_vals"]["WLambda"] == 0.9999
+    syn = kw["model"]["synapse_dynamics_code"]
+    assert syn.index("WriteE = ") < syn.index("WriteTag = WLambda")      # this step's E enters the trace
+    _, c2 = _build(_rule({"preset": "proposed", "latch_write": 1.0, "latch_write_trace": "events"}), LATCH)
+    assert "WriteTag = Lambda * WriteTag + wEv * ZFilter;" in c2 and "DeltaG += " not in c2.split("wEv")[1][:200]
+    # the trace, step by step (lambda 0.5): write at t=2 (+0.7), forget at t=6 (-0.5), write at t=8 (+0.8)
+    P = [0, 0, 1, 1, 1, 1, 0, 0, 1]
+    Z = [0.1, 0.2, 0.7, 0.3, 0.9, 0.4, 0.5, 0.6, 0.8]
+    tr, prev, out = 0.0, 0.0, []
+    for p_, z in zip(P, Z):
+        on = p_ > 0.5
+        ev = 1.0 if (on and prev < 0.5) else (-1.0 if (not on and prev > 0.5) else 0.0)
+        tr = 0.5 * tr + ev * z
+        prev = 1.0 if on else 0.0
+        out.append(tr)
+    assert np.allclose(out, [0, 0, 0.7, 0.35, 0.175, 0.0875, 0.04375 - 0.5, (0.04375 - 0.5) / 2,
+                             (0.04375 - 0.5) / 4 + 0.8])
+    with pytest.raises(ValueError, match="latch_write_trace"):
+        _rule({"preset": "proposed", "latch_write": 1.0, "latch_write_trace": "x"})
+    with pytest.raises(ValueError, match="latch_write_lambda"):
+        _rule({"preset": "proposed", "latch_write": 1.0, "latch_write_lambda": 0.99})
+
+
 def test_spike_event_only_touches_synapses_at_postsynaptic_spikes():
     """spike_event: no synapse dynamics; per-neuron delta accumulator; at a post spike each synapse collects T * K,
     writes psi * ZFilter, pays the cost and applies a lazy Adam step. Other learning terms are refused."""
