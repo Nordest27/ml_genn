@@ -1697,10 +1697,10 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
 
 
     value_line, = ax2.plot([], [], label='Value')
-    reward_trace_line, = ax2.plot([], [], label='Return (r - avg)' if HP['reward_centring'] else 'Reward Trace')
+    reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg)' if HP['reward_centring'] else ')'))
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
-    ax2.set_title('Value (best run)')
+    ax2.set_title('Value vs ideal value (recent steps, across episodes; dotted: episode starts)')
     ax2.set_xlabel('Frame')
     ax2.set_ylabel('Value')
     ax2.legend()
@@ -1717,6 +1717,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
     best_values = []
     best_reward_traces = []
     best_value_function_values = []
+    vp_starts, ep_lines = [], []
     best_probs = None
     last_switch = 0                    # snake_switch: dashed line at every task switch
 
@@ -1740,6 +1741,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
                     ax1.set_title(f'Training Progress (task {last_switch})')
             if 'best_values' in metrics:
                 best_values = metrics['best_values']
+                vp_starts = metrics.get('vp_starts', [])
                 best_reward_traces = metrics['best_reward_traces']
                 best_value_function_values = metrics['best_value_function_values']
             if 'best_probs' in metrics:
@@ -1766,6 +1768,9 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
         if best_values:
             value_line.set_data(range(len(best_values)), best_values)
             reward_trace_line.set_data(range(len(best_reward_traces)), best_reward_traces)
+            for ln in ep_lines:
+                ln.remove()
+            ep_lines = [ax2.axvline(i, color='k', ls=':', lw=0.6, alpha=0.5) for i in vp_starts]
             # value_function_line.set_data(range(len(best_value_function_values)), best_value_function_values)
             ax2.relim(); ax2.autoscale_view()
 
@@ -2321,6 +2326,11 @@ def train_agent(episodes=10000,
         last_best_values = []
         last_best_reward_traces = []
         last_best_rho = 0.0
+        # value plot: a continuous window across episodes (value_plot_moves moves shown, value_plot_lag_moves more
+        # recorded after them so the ideal return of the shown part also sees the future past its right edge)
+        vp_show = int(HP["value_plot_moves"] * WAIT_INC)
+        vp_lag = int(HP["value_plot_lag_moves"] * WAIT_INC)
+        vp_vals, vp_rews, vp_starts = [], [], []      # vp_starts: index of each episode's first step in the window
         last_best_value_function_values = []
         last_best_probs = None
 
@@ -3014,10 +3024,34 @@ def train_agent(episodes=10000,
                     'snake_len': env_progress(env),
                     'switch': getattr(env, "switches", 0),
                 }
-                if last_best_values:
-                    metrics['best_values'] = last_best_values
-                    metrics['best_reward_traces'] = compute_returns([r - last_best_rho for r in last_best_reward_traces], gamma)
-                    metrics['best_value_function_values'] = last_best_value_function_values
+                n_vp = min(len(current_values), len(current_reward_traces))
+                if n_vp > 0:
+                    vp_starts.append(len(vp_vals))
+                    vp_vals.extend(current_values[:n_vp])
+                    vp_rews.extend(current_reward_traces[:n_vp])
+                    cut = len(vp_vals) - (vp_show + vp_lag)
+                    if cut > 0:
+                        del vp_vals[:cut], vp_rews[:cut]
+                        vp_starts = [i - cut for i in vp_starts if i - cut > 0]
+                    # the ideal (converged) value along the realised trajectory: the return of r - RhoBar (RhoBar = 0
+                    # without reward_centring), continuing through episode ends; episodic_traces: terminal at them
+                    rho = value_rho_bar()
+                    centred = [r - rho for r in vp_rews]
+                    if HP["episodic_traces"]:
+                        bounds = vp_starts + [len(centred)]
+                        ideal = [0.0] * len(centred)
+                        lo = 0
+                        for hi in bounds:
+                            if hi > lo:
+                                ideal[lo:hi] = compute_returns(centred[lo:hi], gamma)
+                            lo = hi
+                    else:
+                        ideal = compute_returns(centred, gamma)
+                    shown = max(len(vp_vals) - vp_lag, 1)
+                    metrics['best_values'] = vp_vals[:shown]
+                    metrics['best_reward_traces'] = ideal[:shown]
+                    metrics['best_value_function_values'] = ideal[:shown]
+                    metrics['vp_starts'] = [i for i in vp_starts if i < shown]
                 if last_best_probs is not None:
                     metrics['best_probs'] = last_best_probs
                 try:

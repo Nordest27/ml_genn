@@ -32,6 +32,9 @@ import numpy as np
 #     values are then in transformed units, h(V))
 # reward_centring: None or {"mode": "reward" | "td", "rate": r} - reward centring in the value head (modular compiler)
 #     average-reward (differential) TD: gamma_env 1.0 + reward_centring {"mode": "td"} + value_trace_decay_env < 1
+# value_plot_moves / value_plot_lag_moves: the value plot shows the last value_plot_moves moves across episodes (value
+#     vs the ideal value = realised return along that trajectory), lagged by value_plot_lag_moves so the ideal sees past
+#     the right edge (dotted lines: episode starts)
 # value_trace_decay_env: None (gamma, as before) or the value readout's eligibility-trace decay per environment step
 #     (modular compiler); needed with gamma_env = 1, where a gamma-decayed trace would never decay
 # optimiser_betas: None (each optimiser's defaults: adam 0.9/0.999, adabelief 0.99/0.99999, sgd momentum 0.99) or
@@ -195,7 +198,7 @@ import numpy as np
 #     "betas": [...]} - own optimiser for the readout weights, output biases and optimised feedback weights (modular
 #     compiler), e.g. Adam on the raw readout gradient when the hidden rule is factor-normalised and uses SGD
 EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "intrinsic_plasticity": None,
-                        "value_transform": None, "reward_centring": None, "value_trace_decay_env": None,
+                        "value_transform": None, "reward_centring": None, "value_trace_decay_env": None, "value_plot_moves": 300, "value_plot_lag_moves": 100,
                         "optimiser_betas": None, "l2_init": None,
                         "readout_optimiser": None, "monitor_score_factors": False,
                         "drift_check": None, "activity_rewiring": None,
