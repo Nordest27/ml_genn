@@ -1711,7 +1711,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
 
 
     value_line, = ax2.plot([], [], label='Value')
-    reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg)' if HP['reward_centring'] else ')'))
+    reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg' if HP['reward_centring'] else '') + (', mean-aligned)' if HP['gamma_env'] == 1.0 else ')'))
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
     ax2.set_title('Value vs ideal value (best run)')
@@ -3064,6 +3064,11 @@ def train_agent(episodes=10000,
                     else:
                         ideal = compute_returns(centred, gamma)
                     shown = vp_pending_end - s0
+                    if gamma == 1.0 and len(ideal) > 0:
+                        # differential TD: the value is defined up to a constant (and the plotted sum stops at the
+                        # lag's end), so only the shape is comparable: align the ideal's mean with the value's
+                        off = float(np.mean(vp_vals[s0:vp_pending_end])) - float(np.mean(ideal[:shown]))
+                        ideal = [x + off for x in ideal]
                     metrics['best_values'] = vp_vals[s0:vp_pending_end]
                     metrics['best_reward_traces'] = ideal[:shown]
                     metrics['best_value_function_values'] = ideal[:shown]
