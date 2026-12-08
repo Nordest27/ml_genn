@@ -141,6 +141,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     use_sw = latch is None and cfg.spike_write != 0                    # "was it worth firing": e at spikes, TD trace
     write_back = send_back and use_write and cfg.latch_write_back      # route this latch's switches to the inputs
     spike_back = send_back and latch is None and cfg.spike_back           # route this neuron's spikes to the inputs
+    prop_back = send_back and cfg.prop_back                            # pass on the learning signal it absorbs
+    prop_hold = prop_back or (cfg.event_credit != 0 and cfg.event_credit_signal == "held")   # PropL: held, bounded
+    prop_switch = prop_back and cfg.prop_inject == "switch" and latch is not None   # (a layer's I neurons: none)
     use_wc = cfg.event_credit != 0                                     # receive them: e-prop trace at their switches
     switch = switch_band or wipe
     if switch and cfg.noise not in (NoisePlacement.WEIGHT_INDEPENDENT, NoisePlacement.WEIGHT_SHARED):
@@ -386,6 +389,12 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
             post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
         if use_scdet and cfg.spike_cost_floor:
             post_vars.append(("SCRate", "scalar")); post_var_vals["SCRate"] = float(cfg.spike_cost_floor)
+    if prop_hold:
+        post_vars.append(("PropL", "scalar")); post_var_vals["PropL"] = 0.0
+    if prop_back:
+        post_vars.append(("PropS", "scalar")); post_var_vals["PropS"] = 0.0
+        if prop_switch:
+            post_vars.append(("PropPrevOn", "scalar")); post_var_vals["PropPrevOn"] = 0.0
     if cfg.uses_shadow:
         post_vars.append(("PsiS", "scalar")); post_var_vals["PsiS"] = 0.0
     if cfg.drift_centre == "shadow_cv":
@@ -438,16 +447,18 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs.update({"PG_post": "PG", "VE_post": "VE"})
     if switch:
         post_refs.update({"Vd_post": "Vd", "P_post": "P", "Kappa_post": "Kappa"})
-    if use_write:
+    if use_write or prop_switch:
         post_refs["P_post"] = "P"
     if write_gate:
         post_refs["Phi_post"] = "Phi"
-    if use_backprop or use_wc:
+    if use_backprop or use_wc or prop_hold:
         post_refs["Back_post"] = "Back"
     pre_refs = {"Noise1_pre": "Noise1"} if cfg.noise is NoisePlacement.WEIGHT_INDEPENDENT else {}
 
     # post spike / dynamics code
     post_spike = []
+    if prop_back and cfg.prop_inject == "spike":   # the neuron's own spike, sent once (at the spike)
+        post_spike.append("PropS += 1.0;")
     if proxy:
         post_spike.append("ProxyZ = 1.0;")
     if use_favg:
@@ -505,6 +516,18 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
 else {
     Psi = (1.0 / Vthresh_post) * 0.3 * fmax(0.0, 1.0 - fabs((V_post - (Vthresh_post + (Beta_post * A_post))) / Vthresh_post));
 }""")
+    if prop_hold:   # the held learning signal L <- clip(kappa L + Back); only what L absorbs this step is passed on
+        k = _f(cfg.prop_kappa)
+        held = (f"fmax(-{_f(cfg.prop_bound)}, fmin({_f(cfg.prop_bound)}, pPrev + Back_post))"
+                if cfg.prop_bound is not None else "pPrev + Back_post")
+        upd = f"{{\nconst scalar pPrev = {k} * PropL;\nPropL = {held};\n"
+        if prop_back:
+            upd += "PropS = Psi * (PropL - pPrev);\n"
+        if prop_switch:
+            upd += ("const bool pOn = P_post > 0.5;\n"
+                    "PropS += (pOn == (PropPrevOn > 0.5)) ? 0.0 : (pOn ? 1.0 : -1.0);\n"
+                    "PropPrevOn = pOn ? 1.0 : 0.0;\n")
+        post_dyn.append(upd + "}")
     if cfg.uses_shadow:   # the same for the neuron's noise-free shadow (read at the same point of the step)
         post_dyn.append("""if (ShadowRef_post > 0.0) {
     PsiS = 0.0;
@@ -702,6 +725,8 @@ else {
         syn.append("const scalar freshEps = FreshEps;\nFreshEps = 0.0;")
     if write_gate:   # dP/dW without the kappa feedback: E <- Rho E + (1 - Rho) sigma'(u)/S dVd/dW (Vd is reset-free)
         syn.append("WriteE = WriteRho * WriteE + (1.0 - WriteRho) * Phi_post * ZFilter;")
+    if prop_back:    # the decayed learning signal through the forward weight to the presynaptic neuron
+        syn.append("addToPre(g * PropS);")
     if spike_back:   # this step's spike through the forward weight to the presynaptic neuron (events only)
         syn.append("addToPre(g * SCZ);")
     if write_back:   # this step's switch (+1 write, -1 forget) through the forward weight to the presynaptic neuron
@@ -1005,7 +1030,8 @@ else {
         syn.append("RLBackTrace = Lambda * RLBackTrace + eFiltered * Back_post;")
     if use_wc:
         lam_wc = "ECLambda" if cfg.event_credit_lambda is not None else "Lambda"
-        syn.append(f"RLEventBackTrace = {lam_wc} * RLEventBackTrace + eFiltered * Back_post;")
+        sig = "PropL" if cfg.event_credit_signal == "held" else "Back_post"
+        syn.append(f"RLEventBackTrace = {lam_wc} * RLEventBackTrace + eFiltered * {sig};")
     if parts:   # the drift and gradient parts of the score, each scaled by its weight in the rule
         syn.append(f"PartPtrace = Lambda * PartPtrace + {_f(cfg.drift)} * (Psi - PsiBar) * {pre_P} * normXi;")
         # the drift part's eligibility increments without the TD error (what one state contributes to the trace)

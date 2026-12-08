@@ -273,6 +273,10 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
             and type(conn.source().neuron).__name__ in ("AdaptiveLeakyIntegrateFire", "LatchLIF")
             and compiler.rule_for(conn.source()).event_credit != 0):   # ordinary spikes, one step back
         send_back = True
+    if (compiler.gamma_lambda is not None and rule.prop_back
+            and type(conn.source().neuron).__name__ in ("AdaptiveLeakyIntegrateFire", "LatchLIF")
+            and compiler.rule_for(conn.source()).event_credit != 0):   # the decayed learning signal, one step back
+        send_back = True
     if send_back:
         compile_state.backprop_connections.append(conn)
     elif compiler.gamma_lambda is not None:

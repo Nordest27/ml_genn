@@ -879,7 +879,7 @@ StepRec[srI + 2] = PrevVal;
             model_copy.append_reset_code("SpkCount += 1.0;")
 
         if self.gamma_lambda is not None:
-            any_backprop = any(r.backprop != 0 or r.event_credit != 0
+            any_backprop = any(r.backprop != 0 or r.event_credit != 0 or r.prop_back
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)

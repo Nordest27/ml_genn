@@ -140,3 +140,88 @@ def test_spike_back_sends_the_realised_spike():
     assert "addToPre(g * SCZ)" not in latch and SEND in latch
     with pytest.raises(ValueError, match="ISynBack"):
         _rule({"preset": "proposed", "spike_back": True, "backprop": 1.0})
+
+
+def test_prop_back_holds_bounded_incoming_and_sends_once():
+    """prop_back: L <- clip(kappa L + Back) (after Psi is computed); PropS = Psi (L - kappa L_prev) + the own event,
+    sent once by every incoming synapse as g * PropS; the receiver credits Back or the held L."""
+    cfg = _rule({"preset": "proposed", "prop_back": True, "prop_kappa": 0.8, "prop_bound": 3.0})
+    kw, code = _build(cfg, None, send_back=True)
+    m = kw["model"]
+    assert "addToPre(g * PropS);" in m["synapse_dynamics_code"]
+    dyn = m["post_dynamics_code"]
+    assert "const scalar pPrev = 0.8 * PropL;" in dyn
+    assert "PropL = fmax(-3.0, fmin(3.0, pPrev + Back_post));" in dyn
+    assert "PropS = Psi * (PropL - pPrev);" in dyn
+    assert dyn.index("Psi = (1.0 / Vthresh_post)") < dyn.index("PropS = Psi")     # this step's Psi
+    assert "PropS" not in m.get("post_spike_code", "")                            # no injection by default
+    assert kw["post_neuron_var_refs"]["Back_post"] == "Back"
+    _, quiet = _build(cfg, None, send_back=False)
+    assert "PropS" not in quiet and "PropL" not in quiet
+    kw2, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_inject": "spike"}), None, send_back=True)
+    assert "PropS += 1.0;" in kw2["model"]["post_spike_code"]
+    assert "PropL = pPrev + Back_post;" in kw2["model"]["post_dynamics_code"]
+    kw3, _ = _build(_rule({**SENDER, "latch_write_back": False, "prop_back": True, "prop_inject": "switch"}), LATCH,
+                    send_back=True)
+    d3 = kw3["model"]["post_dynamics_code"]
+    assert "PropS += (pOn == (PropPrevOn > 0.5)) ? 0.0 : (pOn ? 1.0 : -1.0);" in d3
+    assert d3.index("PropS = Psi") < d3.index("PropS += (pOn")
+    assert "A_post" not in d3                                                     # latch form of Psi
+    kw4, _ = _build(_rule({"preset": "proposed", "prop_back": True, "prop_inject": "switch"}), None, send_back=True)
+    assert "PropPrevOn" not in kw4["model"]["post_dynamics_code"]               # non-latch target: no switch
+    # receiver: the held signal (needs no sending)
+    kw5, c5 = _build(_rule({"preset": "proposed", "event_credit": 1.0, "event_credit_signal": "held",
+                            "prop_kappa": 0.9}), None, send_back=False)
+    assert "RLEventBackTrace = Lambda * RLEventBackTrace + eFiltered * PropL;" in c5
+    assert "const scalar pPrev = 0.9 * PropL;" in c5 and "PropS" not in c5
+    with pytest.raises(ValueError, match="prop_back"):
+        _rule({"preset": "proposed", "prop_back": True, "spike_back": True})
+    with pytest.raises(ValueError, match="prop_kappa"):
+        _rule({"preset": "proposed", "prop_back": True, "prop_kappa": 1.0})
+    with pytest.raises(ValueError, match="event_credit_signal"):
+        _rule({"preset": "proposed", "event_credit": 1.0, "event_credit_signal": "x"})
+
+
+def _prop_step(L, back, psi, kappa, bound):
+    prev = kappa * L
+    L = np.clip(prev + back, -bound, bound) if bound is not None else prev + back
+    return L, psi * (L - prev)
+
+
+def test_prop_sends_each_signal_once_and_bounds_a_recurrent_loop():
+    """numpy copy of the generated update. (1) A one-step pulse reaches the layer below exactly once, scaled by Psi;
+    (2) two neurons in a loop with gain g psi = 2 > 1: unbounded L grows geometrically, the bound stops it and the
+    loop then passes at most psi (1 + kappa) bound per step (the room the decay frees)."""
+    L, s = 0.0, []
+    for back in [1.0, 0, 0, 0]:
+        L, out = _prop_step(L, back, 0.5, 0.8, None)
+        s.append(out)
+    assert np.allclose(s, [0.5, 0, 0, 0])                          # sent once, though L keeps decaying
+    for bound, grows in [(None, True), (2.0, False)]:
+        La = Lb = 0.0; sa = 1.0; sb = 0.0; hist = []
+        for t in range(40):
+            La, out_a = _prop_step(La, 4.0 * sb, 0.5, 0.5, bound)   # g = 4, psi = 0.5
+            Lb, out_b = _prop_step(Lb, 4.0 * sa, 0.5, 0.5, bound)
+            sa, sb = out_a, out_b
+            hist.append(max(abs(La), abs(Lb)))
+        assert (hist[-1] > 1e6) == grows
+        if not grows:
+            assert hist[-1] <= 2.0 and max(abs(sa), abs(sb)) <= 0.5 * (1 + 0.5) * 2.0   # psi (1 + kappa) bound
+
+
+def test_prop_chain_recursion_numpy():
+    """The generated per-step code, chained over three layers in numpy: with kappa 0 and no lag it is backprop's
+    recursion L_j = sum_i g_ij Psi_i L_i; with the per-layer lag the bottom receives it two steps late."""
+    rng = np.random.default_rng(0)
+    g2, g3 = rng.normal(size=(4, 5)), rng.normal(size=(3, 4))      # layer 1 (5) -> 2 (4) -> 3 (3)
+    psi2, psi3 = rng.random(4), rng.random(3)
+    top = rng.normal(size=3)                                        # injected at layer 3, constant
+    m3 = np.zeros(3); m2 = np.zeros(4); L1s = []
+    for t in range(5):
+        L2 = g3.T @ m3                                              # Back = sum over the synapses of g * PropM
+        L1 = g2.T @ m2
+        m3 = 0.0 * m3 + top                                         # kappa 0: this step's signal
+        m2 = 0.0 * m2 + psi2 * L2
+        L1s.append(L1)
+    exact = g2.T @ (psi2 * (g3.T @ top))
+    assert np.allclose(L1s[0], 0) and np.allclose(L1s[1], 0) and np.allclose(L1s[2], exact)

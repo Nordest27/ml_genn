@@ -575,10 +575,25 @@ class HiddenRuleConfig:
                                      # synapse sends g to its presynaptic neuron (ISynBack -> Back; no centring, no p:
                                      # the realised spike, like spike_write's selection). Upstream rules with
                                      # event_credit then credit their eligibility at the spikes they drove
-    event_credit: float = 0.0        # receiver of latch_write_back / spike_back: RLEventBackTrace <- l RLEventBackTrace + eFiltered *
+    prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
+                                     # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
+                                     # (Back: what arrived this step) and passes on, once, only what L absorbed this
+                                     # step times its Psi (+ its own event, prop_inject): every incoming synapse sends
+                                     # g * Psi * (L - prop_kappa L_prev) to its presynaptic neuron (ISynBack -> Back).
+                                     # Nothing is re-sent, and a saturated L passes nothing on, so recurrent loops
+                                     # cannot blow up. Without the clip L_j = sum_i g_ij Psi_i L_i is backprop's
+                                     # recursion, one step late per layer. Upstream rules credit it with event_credit
+    prop_kappa: float = 0.5          # per-step decay of the held L (also the receiver's, event_credit_signal "held")
+    prop_inject: str = "none"        # the neuron's own signal, sent once: "none", "spike" (1 at each spike) or
+                                     # "switch" (latch targets: +1 write, -1 forget; none on other targets)
+    prop_bound: Optional[float] = None   # |L| <= prop_bound (None: unbounded)
+    event_credit: float = 0.0        # receiver of latch_write_back / spike_back / prop_back: RLEventBackTrace <- l RLEventBackTrace + eFiltered *
                                      # Back (this neuron's e-prop eligibility at the downstream switches, signed by
                                      # write/forget and the weight it drove them through); w += lr * event_credit *
                                      # delta * RLEventBackTrace. Shares ISynBack with backprop (use one or the other)
+    event_credit_signal: str = "back"   # what event_credit multiplies: "back" (this step's arrivals) or "held" (the
+                                     # neuron's held, decayed and bounded L, prop_kappa / prop_bound: a late signal
+                                     # still meets the current eligibility)
     event_credit_lambda: Optional[float] = None  # per-step decay of RLEventBackTrace (None: the TD lambda); long, like
                                      # latch_write_lambda, so a write's upstream cause is credited long after it
     spike_write_mod: str = "td"      # the same choice for spike_write (and spike_event)
@@ -851,6 +866,16 @@ class HiddenRuleConfig:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
         if self.spike_back and self.backprop != 0:
             raise ValueError("spike_back and backprop both send through ISynBack: use one")
+        if self.prop_back and (self.backprop != 0 or self.spike_back or self.latch_write_back):
+            raise ValueError("prop_back sends through ISynBack: not with backprop, spike_back or latch_write_back")
+        if self.event_credit_signal not in ("back", "held"):
+            raise ValueError(f"event_credit_signal must be 'back' or 'held', not {self.event_credit_signal!r}")
+        if not 0.0 <= self.prop_kappa < 1.0:
+            raise ValueError("prop_kappa must be in [0, 1)")
+        if self.prop_inject not in ("none", "spike", "switch"):
+            raise ValueError(f"prop_inject must be 'none', 'spike' or 'switch', not {self.prop_inject!r}")
+        if self.prop_bound is not None and self.prop_bound <= 0:
+            raise ValueError("prop_bound must be > 0")
         if self.latch_write_back and self.backprop != 0:
             raise ValueError("latch_write_back and backprop both send through ISynBack: use one")
         if self.event_credit_lambda is not None and not 0.0 <= self.event_credit_lambda <= 1.0:
