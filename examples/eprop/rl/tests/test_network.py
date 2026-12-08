@@ -329,3 +329,11 @@ def test_from_input_connects_the_input_to_a_later_layer():
         into2 = [c for c in b.network.connections if c.source() is b.input and c.target() in (e2, i2)]
         assert len(into2) == (2 if flag else 0)
         assert all(c in b.input_connections for c in into2)
+
+
+def test_value_field_latch_and_own_rule():
+    from ml_genn.neurons import LatchLIF
+    b = build(network={"fields": {"shape": 3, "value_latch": {"kappa": 0.8, "kappa_sd": 0.1},
+                                  "value_rule": {"latch_write": 1.0}}})
+    assert isinstance(b.fields[1].neuron, LatchLIF) and not isinstance(b.fields[0].neuron, LatchLIF)
+    assert b.population_rules[b.fields[1]] == {"latch_write": 1.0} and b.fields[0] not in b.population_rules

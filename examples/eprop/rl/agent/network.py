@@ -217,6 +217,10 @@ class FieldSpec:
     internal_i: Optional[ConnSpec] = None  # ... the connections from the field's I population (None: internal)
     i_shape: Optional[Shape] = None        # ... the field I population's shape (None: the field's)
     fan_in: Optional[float] = None         # ... their fan-in (toroidal connectivity without p_max; None: the last layer's)
+    value_latch: Optional[dict] = None     # the value field as LatchLIF (same keys as a layer's "latch": kappa, kappa_sd,
+                                           # kappa_range, theta_p, s, tau_p, learn): a held reward expectation. The
+                                           # policy field stays standard. Put the latch_* rule keys in value_rule
+    value_rule: Optional[Union[str, dict]] = None   # the value field's own rule (None: the fields' rule)
     skip_from: Optional[list] = None       # skip connections: earlier layers (1-based, not the last) that also project
                                            # to the fields, E (and slow) and I populations, as the last layer does. With
                                            # [1] the fields read L1 exactly as in the 1-layer network (same conn), so a
@@ -752,11 +756,14 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
             fs = spec.fields
             fields = (Population(_alif(fs.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac, spec.resonator,
                          spec.plateau), fs.shape),
-                      Population(_alif(fs.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac, spec.resonator,
-                         spec.plateau), fs.shape))
+                      Population(_alif(fs.neuron, spec.node_sigma, None if fs.value_latch else spec.black_box,
+                                       spec.integrate_during_refrac, None if fs.value_latch else spec.resonator,
+                                       None if fs.value_latch else spec.plateau, latch=fs.value_latch), fs.shape))
             labels[fields[0]], labels[fields[1]] = "policy_field", "value_field"
             if fs.rule is not None:
                 rules[fields[0]] = rules[fields[1]] = fs.rule
+            if fs.value_rule is not None:
+                rules[fields[1]] = fs.value_rule
             if spec.motor_rule is not None:
                 rules[fields[0]] = spec.motor_rule
             if fs.optimiser is not None:
