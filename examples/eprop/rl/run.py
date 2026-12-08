@@ -1700,7 +1700,7 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
     reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg)' if HP['reward_centring'] else ')'))
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
-    ax2.set_title('Value vs ideal value (recent steps, across episodes; dotted: episode starts)')
+    ax2.set_title('Value vs ideal value (best run + preceding moves; dotted: episode starts)')
     ax2.set_xlabel('Frame')
     ax2.set_ylabel('Value')
     ax2.legend()
@@ -2331,6 +2331,7 @@ def train_agent(episodes=10000,
         vp_show = int(HP["value_plot_moves"] * WAIT_INC)
         vp_lag = int(HP["value_plot_lag_moves"] * WAIT_INC)
         vp_vals, vp_rews, vp_starts = [], [], []      # vp_starts: index of each episode's first step in the window
+        vp_new_best, vp_pending_end, vp_pending_start = False, None, 0      # a new best episode waits for vp_lag more steps, then is sent
         last_best_value_function_values = []
         last_best_probs = None
 
@@ -2931,6 +2932,7 @@ def train_agent(episodes=10000,
             # Update if new best run (send best run to viz process)
             if total_reward >= best_reward and len(current_probs) > 0:
                 best_reward = total_reward
+                vp_new_best = True
                 best_run = [img for img in current_run]  # frames already possibly encoded
                 last_best_values = list(current_values)
                 last_best_reward_traces = list(current_reward_traces)
@@ -3029,29 +3031,40 @@ def train_agent(episodes=10000,
                     vp_starts.append(len(vp_vals))
                     vp_vals.extend(current_values[:n_vp])
                     vp_rews.extend(current_reward_traces[:n_vp])
-                    cut = len(vp_vals) - (vp_show + vp_lag)
-                    if cut > 0:
-                        del vp_vals[:cut], vp_rews[:cut]
-                        vp_starts = [i - cut for i in vp_starts if i - cut > 0]
-                    # the ideal (converged) value along the realised trajectory: the return of r - RhoBar (RhoBar = 0
-                    # without reward_centring), continuing through episode ends; episodic_traces: terminal at them
+                if vp_new_best:
+                    vp_pending_end, vp_new_best = len(vp_vals), False      # end of the best episode
+                    vp_pending_start = vp_starts[-1] if vp_starts else 0
+                if vp_pending_end is not None and len(vp_vals) - vp_pending_end >= vp_lag:
+                    # the best episode (and the moves before it, up to vp_show) vs its ideal (converged) value: the
+                    # realised return of r - RhoBar (RhoBar = 0 without reward_centring), computed through the episode
+                    # ends and over the vp_lag steps recorded after it; episodic_traces: terminal at episode ends
+                    s0 = max(min(vp_pending_end - vp_show, vp_pending_start), 0)   # the whole best episode
                     rho = value_rho_bar()
-                    centred = [r - rho for r in vp_rews]
+                    centred = [r - rho for r in vp_rews[s0:]]
                     if HP["episodic_traces"]:
-                        bounds = vp_starts + [len(centred)]
-                        ideal = [0.0] * len(centred)
-                        lo = 0
+                        bounds = [i - s0 for i in vp_starts if i > s0] + [len(centred)]
+                        ideal, lo = [0.0] * len(centred), 0
                         for hi in bounds:
                             if hi > lo:
                                 ideal[lo:hi] = compute_returns(centred[lo:hi], gamma)
                             lo = hi
                     else:
                         ideal = compute_returns(centred, gamma)
-                    shown = max(len(vp_vals) - vp_lag, 1)
-                    metrics['best_values'] = vp_vals[:shown]
+                    shown = vp_pending_end - s0
+                    metrics['best_values'] = vp_vals[s0:vp_pending_end]
                     metrics['best_reward_traces'] = ideal[:shown]
                     metrics['best_value_function_values'] = ideal[:shown]
-                    metrics['vp_starts'] = [i for i in vp_starts if i < shown]
+                    metrics['vp_starts'] = [i - s0 for i in vp_starts if s0 <= i < vp_pending_end]
+                    vp_pending_end = None
+                cut = len(vp_vals) - (vp_show + vp_lag)
+                if vp_pending_end is not None:
+                    cut = min(cut, vp_pending_start)          # keep the pending best episode whole
+                if cut > 0:
+                    del vp_vals[:cut], vp_rews[:cut]
+                    vp_starts = [i - cut for i in vp_starts if i - cut > 0]
+                    if vp_pending_end is not None:
+                        vp_pending_end -= cut
+                        vp_pending_start -= cut
                 if last_best_probs is not None:
                     metrics['best_probs'] = last_best_probs
                 try:
