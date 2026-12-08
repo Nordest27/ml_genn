@@ -1710,8 +1710,8 @@ def viz_plots_loop(metrics_q: Queue, stop_event: mp.Event):
     ax1b.legend()
 
 
-    value_line, = ax2.plot([], [], label='Value')
-    reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg' if HP['reward_centring'] else '') + (', mean-aligned)' if HP['gamma_env'] == 1.0 else ')'))
+    value_line, = ax2.plot([], [], label='Value' + (' (network part: V - W.R)' if HP['value_reward_feature'] else ''))
+    reward_trace_line, = ax2.plot([], [], label='Ideal value (realised return' + (' of r - avg' if HP['reward_centring'] else '') + (' - W.R' if HP['value_reward_feature'] else '') + (', mean-aligned)' if HP['gamma_env'] == 1.0 else ')'))
     # value_function_line, = ax2.plot([], [], label='Value Function')
 
     ax2.set_title('Value vs ideal value (best run)')
@@ -2344,6 +2344,12 @@ def train_agent(episodes=10000,
         # it ends so its ideal return also sees the future past its end
         vp_lag = int(HP["value_plot_lag_moves"] * WAIT_INC)
         vp_vals, vp_rews, vp_starts = [], [], []      # vp_starts: index of each episode's first step in the window
+        # value_reward_feature: the reward traces R_k tracked on the host too (same recursion as the value head), so
+        # the plot can take the feature W.R out of both curves and show the part the network itself has to predict
+        vrf_d = (np.array([float(d) ** (1/WAIT_INC) for d in HP["value_reward_feature"]["decays_env"]])
+                 if HP["value_reward_feature"] else None)
+        vrf_state = np.zeros(len(vrf_d)) if vrf_d is not None else None
+        vp_rf = []
         vp_new_best, vp_pending_end, vp_pending_start = False, None, 0      # a new best episode waits for vp_lag more steps, then is sent
         last_best_value_function_values = []
         last_best_probs = None
@@ -2464,6 +2470,7 @@ def train_agent(episodes=10000,
             current_run = []
             current_values = []
             current_reward_traces = []
+            current_rf = []
             current_value_function_values = []
             current_probs = []
             # total_td = 0
@@ -2503,6 +2510,9 @@ def train_agent(episodes=10000,
                         reward_trace,
                     )
                 current_reward_traces.append(reward_trace)
+                if vrf_d is not None:
+                    vrf_state[:] = vrf_d * vrf_state + reward_trace
+                    current_rf.append(vrf_state.copy())
 
                 boundary = env.wait_count == 0          # a decision (Snake, selection) / the per-move bookkeeping (arm)
                 if _dev is not None and (boundary or ARM_STEP):
@@ -2883,7 +2893,10 @@ def train_agent(episodes=10000,
                         current_values[-1],
                         reward_trace,
                     )
-                current_reward_traces.append(reward_trace)      
+                current_reward_traces.append(reward_trace)
+                if vrf_d is not None:
+                    vrf_state[:] = vrf_d * vrf_state + reward_trace
+                    current_rf.append(vrf_state.copy())
 
                 reward_trace = reward_trace * reward_decay
                 relay_reward_context()
@@ -3044,6 +3057,8 @@ def train_agent(episodes=10000,
                     vp_starts.append(len(vp_vals))
                     vp_vals.extend(current_values[:n_vp])
                     vp_rews.extend(current_reward_traces[:n_vp])
+                    if vrf_d is not None:
+                        vp_rf.extend(current_rf[:n_vp])
                 if vp_new_best:
                     vp_pending_end, vp_new_best = len(vp_vals), False      # end of the best episode
                     vp_pending_start = vp_starts[-1] if vp_starts else 0
@@ -3064,12 +3079,23 @@ def train_agent(episodes=10000,
                     else:
                         ideal = compute_returns(centred, gamma)
                     shown = vp_pending_end - s0
+                    vals_shown = list(vp_vals[s0:vp_pending_end])
+                    if vrf_d is not None and len(vp_rf) >= vp_pending_end:
+                        # the network's own part: both curves minus the reward feature W.R (W read now)
+                        vpop = compiled_net.neuron_populations[value]
+                        w = []
+                        for k in range(len(vrf_d)):
+                            vpop.vars[f"Wf{k}"].pull_from_device()
+                            w.append(float(np.mean(vpop.vars[f"Wf{k}"].view)))
+                        feat = np.asarray(vp_rf[s0:vp_pending_end]) @ np.asarray(w)
+                        vals_shown = [v - f for v, f in zip(vals_shown, feat)]
+                        ideal = [x - f for x, f in zip(ideal[:shown], feat)]
                     if gamma == 1.0 and len(ideal) > 0:
                         # differential TD: the value is defined up to a constant (and the plotted sum stops at the
                         # lag's end), so only the shape is comparable: align the ideal's mean with the value's
-                        off = float(np.mean(vp_vals[s0:vp_pending_end])) - float(np.mean(ideal[:shown]))
+                        off = float(np.mean(vals_shown)) - float(np.mean(ideal[:shown]))
                         ideal = [x + off for x in ideal]
-                    metrics['best_values'] = vp_vals[s0:vp_pending_end]
+                    metrics['best_values'] = vals_shown
                     metrics['best_reward_traces'] = ideal[:shown]
                     metrics['best_value_function_values'] = ideal[:shown]
                     metrics['vp_starts'] = []
@@ -3078,6 +3104,8 @@ def train_agent(episodes=10000,
                 cut = len(vp_vals) if vp_pending_end is None else vp_pending_start
                 if cut > 0:
                     del vp_vals[:cut], vp_rews[:cut]
+                    if vrf_d is not None:
+                        del vp_rf[:cut]
                     vp_starts = [i - cut for i in vp_starts if i - cut > 0]
                     if vp_pending_end is not None:
                         vp_pending_end -= cut
