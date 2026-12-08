@@ -315,6 +315,11 @@ class EPropCompiler(Compiler):
                                     implementation). With gamma = 1 (average-reward
                                     TD with value_centring) a decay < 1 is required,
                                     or the trace never decays.
+        value_reward_feature:        {"decays": [d, ...], "lr": eta, "init": w0}: reward
+                                    traces with learned weights added to the value
+                                    (VEff = output + sum W_k R_k), so the value can
+                                    drop by a collected reward without the network
+                                    detecting it (None: off).
     """
     def __init__(self, example_timesteps: int, losses, optimiser="adam",
                  tau_reg: float = 500.0, c_reg: float = 0.001,
@@ -368,6 +373,7 @@ class EPropCompiler(Compiler):
                  value_transform: str = None,
                  value_centring: dict = None,
                  value_trace_decay: float = None,
+                 value_reward_feature: dict = None,
                  value_reward_input: bool = False,
                  policy_pg_input: bool = False,
                  model_extension=None,
@@ -472,6 +478,7 @@ class EPropCompiler(Compiler):
         if value_trace_decay is not None and not 0.0 <= value_trace_decay <= 1.0:
             raise ValueError(f"value_trace_decay must be in [0, 1], not {value_trace_decay}")
         self.value_trace_decay = value_trace_decay
+        self.value_reward_feature = value_reward_feature
         self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
@@ -603,7 +610,7 @@ class EPropCompiler(Compiler):
 {{
 const int srI = ((int)((unsigned int)rint(t / dt) % {int(K)}u) * {n} + id) * 3;
 StepRec[srI] = E;
-StepRec[srI + 1] = V;
+StepRec[srI + 1] = {"VEff" if self.value_reward_feature else "V"};
 StepRec[srI + 2] = PrevVal;
 }}""")
         elif isinstance(pop.neuron, BooleanUnit):

@@ -458,8 +458,9 @@ def build_compiled_network(connectivity_type="fixed"):
     print("L1 reg strength:", dale_l1_reg)
     if HP["hidden_rule"] is None:
         if HP["value_afterglow"] is not None or HP["value_transform"] is not None or HP["reward_centring"] is not None \
-                or HP["value_trace_decay_env"] is not None:
-            raise ValueError("value_afterglow / value_transform / reward_centring / value_trace_decay_env need the modular compiler (set hidden_rule)")
+                or HP["value_trace_decay_env"] is not None or HP["value_reward_feature"] is not None:
+            raise ValueError("value_afterglow / value_transform / reward_centring / value_trace_decay_env / "
+                             "value_reward_feature need the modular compiler (set hidden_rule)")
         compiler_cls, rule_kwargs = EPropCompiler, {}
     else:
         from ml_genn.compilers.eprop import EPropCompiler as ModularEPropCompiler
@@ -504,6 +505,10 @@ def build_compiled_network(connectivity_type="fixed"):
             rule_kwargs["value_transform"] = HP["value_transform"]
         if HP["reward_centring"] is not None:
             rule_kwargs["value_centring"] = HP["reward_centring"]
+        if HP["value_reward_feature"] is not None:
+            vrf = dict(HP["value_reward_feature"])
+            vrf["decays"] = [float(d) ** (1/WAIT_INC) for d in vrf.pop("decays_env")]
+            rule_kwargs["value_reward_feature"] = vrf
         if HP["value_trace_decay_env"] is not None:
             rule_kwargs["value_trace_decay"] = HP["value_trace_decay_env"] ** (1/WAIT_INC)
         if HP["dale"] is None and HP["exact_speedups"]:
@@ -880,6 +885,15 @@ def feed_cue(env):
     rates = np.zeros(2 * n, dtype=np.float32)
     rates[n * env.cue:n * (env.cue + 1)] = INPUT_RATE_SCALE
     compiled_net.set_input({CUE_POP: rates})
+
+
+def value_now():
+    """The value head's value: VEff (output + the reward feature) with value_reward_feature, else the readout."""
+    vpop = compiled_net.neuron_populations[value]
+    if "VEff" in vpop.vars:
+        vpop.vars["VEff"].pull_from_device()
+        return float(np.mean(vpop.vars["VEff"].view))
+    return float(compiled_net.get_readout(value)[0].mean())
 
 
 def value_rho_bar():
@@ -2354,7 +2368,7 @@ def train_agent(episodes=10000,
         _dev, _dev_q, _dev_v0 = None, [], None
         if HP["device_stats"] and "StepRec" in compiled_net.neuron_populations[value].extra_global_params:
             _dev = compiled_net.neuron_populations[value].extra_global_params["StepRec"]
-            _dev_v0 = (compiled_net.genn_model.timestep, compiled_net.get_readout(value)[0].mean())
+            _dev_v0 = (compiled_net.genn_model.timestep, value_now())
 
         def dev_flush():
             nonlocal td_error_sum_abs, td_error_sum, abs_td_sum, abs_td_weight
@@ -2482,7 +2496,7 @@ def train_agent(episodes=10000,
                 if _dev is not None:
                     _dev_q.append(("top", compiled_net.genn_model.timestep, reward_trace))
                 else:
-                    current_values.append(compiled_net.get_readout(value)[0].mean())
+                    current_values.append(value_now())
                     trace_logger.log(
                         compiled_net.genn_model.timestep,
                         current_values[-1],
@@ -2863,7 +2877,7 @@ def train_agent(episodes=10000,
                 if _dev is not None:
                     _dev_q.append(("top", compiled_net.genn_model.timestep, reward_trace))
                 else:
-                    current_values.append(compiled_net.get_readout(value)[0].mean())
+                    current_values.append(value_now())
                     trace_logger.log(
                         compiled_net.genn_model.timestep,
                         current_values[-1],

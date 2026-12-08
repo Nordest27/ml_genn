@@ -145,7 +145,41 @@ def _h_inv_code(y, eps):
 
 
 def add_value_head_code(model_copy, gamma, reward_decay, value_reg=0.0, afterglow=None, transform=None,
-                        centring=None, episodic=False, external_td=False):
+                        centring=None, episodic=False, external_td=False, reward_feature=None):
+    """reward_feature = {"decays": [d_1, ...], "lr": eta, "init": w0}: the reward is given to the value directly.
+    Each R_k is a trace of the delivered reward, R_k <- d_k R_k + r (per step, the current step's reward included),
+    and the head's value is VEff = output + sum_k W_k R_k, used wherever the value enters the TD error. W_k (start w0)
+    is learned by semi-gradient TD, W_k += eta E R_k(previous step): at an eat the value can drop by the collected
+    reward at once (W ~ -1), deterministic, without the network having to detect the eat; the network's output only
+    has to predict the rest."""
+    if reward_feature is None:
+        _add_value_head_code(model_copy, gamma, reward_decay, value_reg, afterglow, transform, centring, episodic,
+                             external_td)
+        return
+    if external_td or afterglow or transform is not None:
+        raise ValueError("value reward_feature cannot be combined with external_td, value_afterglow or value_transform")
+    decays = [float(d) for d in reward_feature.get("decays", [])]
+    if not decays or any(not 0.0 <= d < 1.0 for d in decays):
+        raise ValueError(f"value reward_feature decays must be a non-empty list in [0, 1), not {decays}")
+    lr, w0 = float(reward_feature.get("lr", 1e-4)), float(reward_feature.get("init", 0.0))
+    out = model_copy.output_var_name
+    model_copy.add_var("VEff", "scalar", 0.0)
+    pre, post = "", ""
+    for k, d in enumerate(decays):
+        model_copy.add_var(f"Rf{k}", "scalar", 0.0)
+        model_copy.add_var(f"PrevRf{k}", "scalar", 0.0)
+        model_copy.add_var(f"Wf{k}", "scalar", w0)
+        pre += f"PrevRf{k} = Rf{k};\nRf{k} = {d!r} * Rf{k} + reward;\n"
+        post += f"Wf{k} += {lr!r} * E * PrevRf{k};\n"
+    feat = " + ".join(f"Wf{k} * Rf{k}" for k in range(len(decays)))
+    model_copy.append_sim_code(f"{pre}VEff = {out} + {feat};\n")
+    _add_value_head_code(model_copy, gamma, reward_decay, value_reg, None, None, centring, episodic, False,
+                         out_name="VEff")
+    model_copy.append_sim_code(post)
+
+
+def _add_value_head_code(model_copy, gamma, reward_decay, value_reg=0.0, afterglow=None, transform=None,
+                         centring=None, episodic=False, external_td=False, out_name=None):
     """TD error of the value (critic) head: E = gamma V_t + r_t - V_{t-1}, with the reward decaying by
     reward_decay per step. value_reg > 0 adds a smoothness regulariser value_reg * (V_t - V_{t-1})
     (ValReg, used by the value readout's update); 0 reproduces the original implementation.
@@ -157,7 +191,7 @@ def add_value_head_code(model_copy, gamma, reward_decay, value_reg=0.0, afterglo
     instantaneous reward (eta sets how fast credit goes from coarse to fine)."""
     model_copy.add_var("ValReg", "scalar", 0.0)
     model_copy.add_var("PrevVal", "scalar", 0.0)
-    out = model_copy.output_var_name
+    out = out_name or model_copy.output_var_name
     if external_td:
         # the TD error is computed outside the network (e.g. by a host-side head) and written to ExtTd by the
         # training loop; the value head only passes it on (to the TD-error transport and the feedback)
@@ -296,7 +330,7 @@ def add_rl_output_head_code(model_copy, pop, compiler):
         add_value_head_code(model_copy, compiler.gamma, compiler.reward_decay, compiler.value_reg,
                             getattr(compiler, "value_afterglow", None), getattr(compiler, "value_transform", None),
                             getattr(compiler, "value_centring", None), getattr(compiler, "episodic", False),
-                            getattr(compiler, "external_td", False))
+                            getattr(compiler, "external_td", False), getattr(compiler, "value_reward_feature", None))
         if getattr(compiler, "value_reward_input", False):
             # the reward from a device-side environment (e.g. the GPU arm): a synaptic input added to the decaying
             # reward at the start of the step, as the training loop's host-side update would before the step
