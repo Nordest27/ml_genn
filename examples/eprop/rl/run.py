@@ -2220,6 +2220,8 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
                                               max_frac=float(ar.get("max_frac", 0.005)),
                                               log_path=f"outputs/{CSV_PREFIX}({REPETITION})_rewiring.csv")
                 rewirer()
+            if HP["relevance_rewire_every"] and ep % int(HP["relevance_rewire_every"]) == 0:
+                compiled_net.genn_model.custom_update("RelRewire")   # rule.relevance_rewire (device-only)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")
@@ -2974,6 +2976,8 @@ def train_agent(episodes=10000,
                                               max_frac=float(ar.get("max_frac", 0.005)),
                                               log_path=f"outputs/{CSV_PREFIX}({REPETITION})_rewiring.csv")
                 rewirer()
+            if HP["relevance_rewire_every"] and ep % int(HP["relevance_rewire_every"]) == 0:
+                compiled_net.genn_model.custom_update("RelRewire")   # rule.relevance_rewire (device-only)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")

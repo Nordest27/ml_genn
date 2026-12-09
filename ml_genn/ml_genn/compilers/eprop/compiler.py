@@ -1132,6 +1132,8 @@ StepRec[srI + 2] = PrevVal;
 
         self._add_bias_optimisers(genn_model, neuron_populations, compile_state,
                                   optimiser_custom_updates, readout_custom_updates)
+        if self.gamma_lambda is not None:
+            self._add_relevance_rewiring(genn_model, neuron_populations, connection_populations)
 
         for p, o, s in compile_state.softmax_populations:
             genn_pop = neuron_populations[p]
@@ -1280,6 +1282,73 @@ StepRec[srI + 2] = PrevVal;
             genn_pop = connection_populations[c]
             dale_rewiring_required |= self._add_dale(c, genn_pop, genn_model, create_wu_var_ref(genn_pop, "g"))
         return dale_rewiring_required
+
+    _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
+                      "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold")
+
+    def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
+        """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection
+        from a population with relevance_rewire into a relevance_pivot population. Per presynaptic row (the sender's
+        own outgoing synapses), with probability P: remove the synapse onto the target with the lowest RpR and add one
+        onto a random target the row does not reach yet (up to 8 draws), weight Sign x Init x the row's mean |g|."""
+        from pygenn import SynapseMatrixConnectivity, create_var_ref, create_wu_var_ref
+        from ...utils.model import CustomConnectivityUpdateModel
+        for c, genn_pop in connection_populations.items():
+            if self.rule_for(c.source()) is None or not self.rule_for(c.source()).relevance_rewire:
+                continue
+            if c.is_feedback or any(getattr(c, a, False) for a in self._SPECIAL_CONNS):
+                continue
+            tgt = c.target()
+            if not self.rule_for(tgt).relevance_pivot or "RpR" not in neuron_populations[tgt].vars:
+                continue
+            if not genn_pop.matrix_type & SynapseMatrixConnectivity.SPARSE:
+                print(f"[relevance_rewire] {c.name}: not sparse, skipped")
+                continue
+            self._refuse_rewiring_into_dual(c, "relevance rewiring")
+            rule = self.rule_for(c.source())
+            model = CustomConnectivityUpdateModel(
+                {"params": [("P", "scalar"), ("Init", "scalar"), ("Sign", "scalar")],
+                 "var_refs": [("g", "scalar")],
+                 "post_var_refs": [("Rp", "scalar")],
+                 "row_update_code": """
+    if (gennrand_uniform() < P) {
+        scalar minR = 1000.0;
+        scalar sumG = 0.0;
+        unsigned int nSyn = 0;
+        unsigned int tgt = 0;
+        bool found = false;
+        for_each_synapse {
+            sumG += fabs(g);
+            nSyn++;
+            if (Rp < minR) { minR = Rp; tgt = id_post; found = true; }
+        }
+        if (found) {
+            unsigned int nt = 0;
+            bool ok = false;
+            for (int k = 0; k < 8 && !ok; k++) {
+                nt = (unsigned int)(gennrand_uniform() * (scalar)num_post) % num_post;
+                ok = true;
+                for_each_synapse {
+                    if (id_post == nt) { ok = false; }
+                }
+            }
+            if (ok) {
+                bool done = false;
+                for_each_synapse {
+                    if (!done && id_post == tgt) { remove_synapse(); done = true; }
+                }
+                const scalar s = (Sign != 0.0) ? Sign : ((sumG > 0.0) ? 1.0 : 1.0);
+                add_synapse(nt, s * Init * sumG / (scalar)nSyn);
+            }
+        }
+    }
+    """},
+                param_vals={"P": float(rule.relevance_rewire_p), "Init": float(rule.relevance_rewire_init),
+                            "Sign": float(c.exc_inh_sign or 0)},
+                var_refs={"g": create_wu_var_ref(genn_pop, "g")},
+                post_var_refs={"Rp": create_var_ref(neuron_populations[tgt], "RpR")})
+            self.add_custom_connectivity_update(genn_model, model, genn_pop, "RelRewire", "RelRewire_" + genn_pop.name)
+            print(f"[relevance_rewire] {c.name}")
 
     @staticmethod
     def _refuse_rewiring_into_dual(c, what):

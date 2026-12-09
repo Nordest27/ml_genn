@@ -1,0 +1,202 @@
+{
+ "probe": null,
+ "monitor": false,
+ "monitor_every": 10000,
+ "gamma_env": 0.7611433714960666,
+ "td_lambda_env": 0.8319357838147277,
+ "episodic_traces": false,
+ "entropy_bonus": 0.0,
+ "headless": {
+  "seed": 0,
+  "decoder": "joints",
+  "gain": 2.3974788652796786,
+  "joints_decay": 0.9140579091912209,
+  "joints_balance": 7.654344922942618e-05,
+  "pool_credit": true,
+  "motor_rule": {
+   "hebb": 1.0,
+   "hebb_decay": 0.999,
+   "trace_lambda": 0.85,
+   "log_syn_sigma": -5.134998281213169,
+   "drift": 0.04243582472120422,
+   "gradient": 0.0,
+   "eprop": 0.0,
+   "local": null,
+   "center_drift": true,
+   "center_gradient": false,
+   "eprop_center_td": false,
+   "pool_noise_inject": true,
+   "hebb_gate": "psi",
+   "explore_noise": 0.03138305199160917,
+   "relevance_pivot_source": true
+  },
+  "motor_optimiser": {
+   "lr": 0.0,
+   "epsilon": 0.0001594187031026429,
+   "type": "adam",
+   "betas": [
+    0.95,
+    0.9999
+   ]
+  }
+ },
+ "selection": null,
+ "move_log": {
+  "probe_every": 1000000000000,
+  "probe_moves": 16
+ },
+ "toroidal": "local",
+ "local": {
+  "sigma_cells": 0.75,
+  "p_max": 0.791,
+  "input_sigma_cells": 1.0,
+  "inhibition_scale": 7.963,
+  "feedforward_inhibition": true,
+  "p_global": 0.0,
+  "inhibition_sigma_ratio": 1.891,
+  "input_sigma_ref": "source"
+ },
+ "network": {
+  "fields": {
+   "conn": {
+    "sigma_cells": 0.6,
+    "mean_scale": 1.3,
+    "sd_scale": 0.26,
+    "p_global": 0.0
+   },
+   "shape": 15,
+   "conn_i": {
+    "sigma_cells": 0.6,
+    "mean_scale": 0.25,
+    "sd_scale": 0.05,
+    "p_global": 0.0
+   }
+  },
+  "input": {
+   "mean_scale": 0.4725751766572225,
+   "sd_scale": 0.23628758832861124
+  },
+  "layers": [
+   {
+    "to_next": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 2.067815588166857,
+     "sd_scale": 0.4135631176333714
+    },
+    "to_next_i": {
+     "sigma_cells": 0.6,
+     "p_global": 0.0,
+     "mean_scale": 0.25,
+     "sd_scale": 0.05
+    },
+    "rule": {
+     "drift": 0.0,
+     "gradient": 0.0,
+     "local": null,
+     "spike_write": 1.0,
+     "spike_write_lambda": 0.999,
+     "spike_event": true,
+     "spike_cost_det": 0.03,
+     "spike_cost_det_tau": null,
+     "spike_cost_floor": 0.02,
+     "log_syn_sigma": -3.1441108518872927,
+     "relevance_pivot": true,
+     "relevance_rewire": true,
+     "relevance_rewire_p": 0.1
+    }
+   },
+   {
+    "rule": {
+     "drift": 0.0,
+     "gradient": 0.0,
+     "local": null,
+     "spike_write": 1.0,
+     "spike_write_lambda": 0.999,
+     "spike_event": true,
+     "spike_cost_det": 0.03,
+     "spike_cost_det_tau": null,
+     "spike_cost_floor": 0.02,
+     "log_syn_sigma": -3.1441108518872927,
+     "relevance_pivot": true,
+     "relevance_rewire": true,
+     "relevance_rewire_p": 0.1
+    }
+   }
+  ]
+ },
+ "ei_layers": 2,
+ "hid_e": 20,
+ "hid_i": 15,
+ "fan_in": 300,
+ "arm": {
+  "joint_speed": 0.02,
+  "continuous": true,
+  "episode_per_target": false,
+  "curriculum": {
+   "knee": 0.75,
+   "radius1": 0.01,
+   "slack1": 1.0,
+   "min_steps1": 0
+  },
+  "target_steps": 300,
+  "reward_mode": "reach",
+  "kinematics": "arm",
+  "view": "hand",
+  "target_time": {
+   "slack": 6.0,
+   "slack_hard": 4.0,
+   "min_steps": 40
+  },
+  "seed": 0,
+  "record_every": 0,
+  "record_dir": "outputs/arm_episodes_local2L",
+  "device": true
+ },
+ "lr": 1.4784321994140889e-05,
+ "c_reg": 0.0072506744546169555,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 0.522295254284179,
+  "gradient": 1.315512185710892,
+  "center_drift": true,
+  "center_gradient": false,
+  "local": {
+   "route": "GRADIENT_INSTANT",
+   "dv": 0.0,
+   "vreg": 0.0365916404452799,
+   "rate": 0.05742821164402446,
+   "decorr": 0.0010823618071527479,
+   "contrast": 2.30002203544354,
+   "contrast_route": "GRADIENT_TRACE"
+  },
+  "log_syn_sigma": -3.1441108518872927,
+  "hebb": 0.29782511920098526,
+  "hebb_gate": "none",
+  "trace_lambda": 0.9647197946949139
+ },
+ "seed": 0,
+ "max_timesteps": 10000000.0,
+ "min_episodes": 0,
+ "csv_prefix": "hidden_only_s0",
+ "repetition": 0,
+ "trace_log": false,
+ "visualize": false,
+ "optimiser": "adabelief",
+ "intrinsic_plasticity": {
+  "eta": 4.335624705199582e-06,
+  "psi_target": 0.022005289030459934,
+  "decay": 0.999,
+  "max_bias": 1.0
+ },
+ "f_target": 23.812425108479264,
+ "optimiser_betas": [
+  0.9,
+  0.999
+ ],
+ "_meta": {
+  "local_config": false,
+  "note": "2L local arm, motor pools frozen: sel + pivot relevance + relevance rewiring (servants: every 10 episodes, p 0.1 per neuron, drop the lowest-R target, add a random one)"
+ },
+ "relevance_rewire_every": 10
+}

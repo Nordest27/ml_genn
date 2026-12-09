@@ -3024,3 +3024,57 @@ def test_spike_cost_is_a_constant_per_spike_penalty_in_the_local_reward():
     with pytest.raises(ValueError):
         build_td_hidden_model(replace(PRESETS["drift_only"], local=LocalObjectives(
             route=LocalRoute.WHOLE_TRACE, dv=0.0, vreg=0.0, rate=0.0, spike_cost=0.5)), **kw)
+
+
+def test_relevance_rewire_moves_one_outgoing_synapse_per_row(request):
+    """rule.relevance_rewire with P 1: every presynaptic row of the hidden recurrent (sparse) connection drops one
+    target and gains one it did not reach: row lengths are unchanged, no duplicates, the new weights are finite."""
+    net = Network(default_params)
+    with net:
+        inp = Population(PoissonInput(), N_IN)
+        hid = Population(AdaptiveLeakyIntegrateFire(v_thresh=0.61, tau_mem=10.0, tau_refrac=3.0,
+                                                    tau_adapt=300.0), N_HID)
+        pol = Population(LeakyIntegrate(tau_mem=10.0, bias=0.0, readout="var"), 4)
+        val = Population(LeakyIntegrate(tau_mem=10.0, bias=0.0, readout="var"), 1)
+        Connection(inp, hid, FixedProbability(0.5, Normal(mean=0.15, sd=0.05)))
+        Connection(hid, hid, FixedProbability(0.3, Normal(mean=0.0, sd=0.05)))
+        Connection(hid, pol, Dense(Normal(mean=0.0, sd=0.5)))
+        Connection(hid, val, Dense(Normal(mean=0.0, sd=0.5)))
+        Connection(hid, pol, Dense(Normal(mean=0.0, sd=0.5)), feedback_name="policy_feedback")
+        Connection(hid, val, Dense(Normal(mean=0.0, sd=0.5)), feedback_name="value_feedback")
+        Connection(pol, val, Dense(weight=1.0), feedback_name="tde_transport")
+        Connection(hid, val, Dense(weight=1.0), feedback_name="tde_transport")
+    gamma, lam = 0.5 ** (1 / K), 0.8 ** (1 / K)
+    compiler = EPropCompiler(
+        example_timesteps=1, losses={pol: "mean_square_error", val: "mean_square_error"},
+        optimiser=AdaBelief(1e-3, beta1=0.99, beta2=0.99999), c_reg=1e-4, batch_size=1,
+        feedback_type="random", reward_decay=0.1 ** (1 / K), gamma=gamma, td_lambda=lam,
+        train_output_bias=False, reset_time_between_batches=False,
+        entropy_coeff=0.0, entropy_coeff_decay=1.0, entropy_coeff_min=0.0,
+        policy_heads={pol: PolicyType.GENERIC}, value_head=val, rng_seed=1234, backend=BACKEND,
+        hidden_rule={"preset": "proposed", "relevance_pivot": True, "relevance_rewire": True,
+                     "relevance_rewire_p": 1.0})
+    compiled = compiler.compile(net, request.node.name)
+    cb = CallbackList([*set(compiled.base_train_callbacks)], compiled_network=compiled, num_batches=1, num_epochs=1)
+    with compiled:
+        cb.on_epoch_begin(0); cb.on_batch_begin(0)
+        compiled.set_input({inp: np.linspace(0.2, 0.8, N_IN).astype(np.float32)})
+        for t in range(30):
+            compiled.step_time(cb)
+        sg = [s for c, s in compiled.connection_populations.items()
+              if c.source() is hid and c.target() is hid and not c.is_feedback][0]
+
+        def pairs():
+            sg.pull_connectivity_from_device()
+            return list(zip(np.asarray(sg.get_sparse_pre_inds()).tolist(), np.asarray(sg.get_sparse_post_inds()).tolist()))
+        before = pairs()
+        compiled.genn_model.custom_update("RelRewire")
+        after = pairs()
+        assert len(after) == len(before) and len(set(after)) == len(after)
+        row = lambda ps: np.bincount([i for i, _ in ps], minlength=N_HID)
+        assert np.array_equal(row(after), row(before))
+        new, gone = set(after) - set(before), set(before) - set(after)
+        rows_full = sum(1 for n in row(before) if 0 < n < N_HID - 1)
+        assert len(new) == len(gone) >= rows_full // 2
+        sg.vars["g"].pull_from_device()
+        assert np.isfinite(np.asarray(sg.vars["g"].values)).all()

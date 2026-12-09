@@ -602,6 +602,14 @@ class HiddenRuleConfig:
                                      # if the spike could flip the target (not refractory, threshold within |g| above its
                                      # noisy V); RpR = 1 - exp(-slow trace / rate) in [0, 1] = P(my spike reaches the
                                      # output), noisy-OR over paths, bounded with loops. No surrogate, no partners.
+    relevance_rewire: bool = False   # "servants" (2026-12-09): on each "RelRewire" pass (the runner triggers it every
+                                     # relevance_rewire_every episodes) each neuron of this population, with probability
+                                     # relevance_rewire_p, drops its outgoing synapse to the target with the lowest RpR
+                                     # and adds one to a random target it does not reach yet (sparse connections into
+                                     # relevance_pivot populations; new weight: sign x init x the row's mean |g|).
+                                     # Toy: relevance_servant_toy.py (+0.04 paired; random rewiring -0.10)
+    relevance_rewire_p: float = 0.1
+    relevance_rewire_init: float = 0.3
     relevance_pivot_source: bool = False   # where relevance starts (the motor pools): RpR = 1
     relevance_pivot_decay: float = 0.999   # per step: trace and rate
     relevance_pivot_learn: bool = False    # spike_event step size x 2 R / (R + half)
@@ -934,6 +942,10 @@ class HiddenRuleConfig:
                 raise ValueError("relevance_pivot: back_centre would centre the relevance trace")
             if not 0.0 < self.relevance_pivot_decay < 1.0:
                 raise ValueError("relevance_pivot_decay in (0, 1)")
+        if self.relevance_rewire and not self.relevance_pivot:
+            raise ValueError("relevance_rewire reads the targets' RpR: needs relevance_pivot")
+        if self.relevance_rewire and not (0.0 < self.relevance_rewire_p <= 1.0 and self.relevance_rewire_init >= 0.0):
+            raise ValueError("relevance_rewire_p in (0, 1], relevance_rewire_init >= 0")
         if self.relevance_pivot and self.relevance_pivot_source:
             raise ValueError("relevance_pivot_source is the fixed R 1 end: not also relevance_pivot")
         if self.relevance_pivot_learn and not (self.relevance_pivot and self.spike_event and self.relevance_pivot_half > 0):
