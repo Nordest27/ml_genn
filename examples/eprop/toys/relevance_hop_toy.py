@@ -42,7 +42,8 @@ class Adam:
 
 
 def run(args):
-    mode, seed, batches, c, dead = args
+    mode, seed, batches, c, dead = args[:5]
+    signal = args[5] if len(args) > 5 else "score"   # "score": (z - p)/noise; "spike": z - running rate (device hop)
     rng = np.random.default_rng(seed)
     L = 2
     W = [rng.normal(0, 1.5 / np.sqrt(NIN), (H, NIN)), np.zeros((H, H))]
@@ -62,6 +63,7 @@ def run(args):
     Tr = [np.zeros(H) for _ in range(L)]
     rate = [np.full(H, 0.05) for _ in range(L)]
     base, acc, Rhist = 0.5, [], []
+    hmean = np.zeros(H)
     for bi in range(batches):
         pid = rng.integers(0, NPAT, B)
         rin = pats[pid]
@@ -95,8 +97,17 @@ def run(args):
                 effs.append(eff); us.append(u); prs.append(pr)
                 inp = z[l]
             if mode != "none":   # the hop: L2's noise scores back through the (gated) weights to L1
-                s2 = (z[1] - prs[1]) / NOISE
+                if signal == "score":
+                    s2 = (z[1] - prs[1]) / NOISE
+                elif signal == "spike":
+                    s2 = z[1] - rate[1][None, :]
+                else:   # "event": only at the sender's spikes, z (1 - p)/noise; the receiver subtracts its running mean
+                    s2 = z[1] * (1 - prs[1]) / NOISE
                 Hj = (s2 @ Wg) * g_recv[None, :]                       # [B, j]
+                if signal == "event":
+                    Hraw = Hj
+                    Hj = Hraw - hmean[None, :]
+                    hmean = 0.999 * hmean + 0.001 * Hraw.mean(0)
                 psi1 = prs[0] * (1 - prs[0]) / NOISE
                 elh += (Hj * psi1)[:, :, None] * zin[0][:, None, :]
             vo = ALPHA * vo + inp @ Wo.T - zo * THR
@@ -136,12 +147,13 @@ if __name__ == "__main__":
     batches, NS = int(sys.argv[1]), int(sys.argv[2])
     cs = [float(x) for x in sys.argv[3].split(",")]
     dead = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
+    signal = sys.argv[5] if len(sys.argv) > 5 else "score"
     for c in cs:
-        jobs = [(m, s, batches, c, dead) for m in MODES for s in range(NS)]
+        jobs = [(m, s, batches, c, dead, signal) for m in MODES for s in range(NS)]
         with Pool(22) as pool:
             res = pool.map(run, jobs)
         ref = np.array(res[:NS]); ref_all = np.array(res[NS:2 * NS])
-        print(f"hop c {c}  dead {dead}  batches {batches}  seeds {NS}")
+        print(f"hop c {c}  dead {dead}  signal {signal}  batches {batches}  seeds {NS}")
         for i, m in enumerate(MODES):
             ch = np.array(res[i * NS:(i + 1) * NS])
             mu, se = ch.mean(0), ch.std(0, ddof=1) / np.sqrt(NS)

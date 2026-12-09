@@ -1,0 +1,13 @@
+hop c 3.0  dead 0.5  signal event  batches 1500  seeds 16
+none      last fifth 0.598 +- 0.021  paired vs none +0.000 +- 0.000   mean acc 0.553   L1 mean R 0.030  L1 frac R > max/2 0.12
+all       last fifth 0.617 +- 0.022  paired vs none +0.019 +- 0.011   mean acc 0.563   L1 mean R 0.031  L1 frac R > max/2 0.13
+rel       last fifth 0.613 +- 0.020  paired vs none +0.015 +- 0.010   mean acc 0.564   L1 mean R 0.029  L1 frac R > max/2 0.11
+          paired vs all -0.003 +- 0.013
+servant   last fifth 0.608 +- 0.021  paired vs none +0.010 +- 0.014   mean acc 0.560   L1 mean R 0.028  L1 frac R > max/2 0.12
+          paired vs all -0.009 +- 0.016
+recv      last fifth 0.616 +- 0.021  paired vs none +0.018 +- 0.012   mean acc 0.565   L1 mean R 0.030  L1 frac R > max/2 0.12
+          paired vs all -0.001 +- 0.005
+shuffled  last fifth 0.577 +- 0.019  paired vs none -0.022 +- 0.014   mean acc 0.547   L1 mean R 0.028  L1 frac R > max/2 0.13
+          paired vs all -0.040 +- 0.009
+oracle    last fifth 0.623 +- 0.023  paired vs none +0.025 +- 0.011   mean acc 0.569   L1 mean R 0.030  L1 frac R > max/2 0.11
+          paired vs all +0.006 +- 0.011
