@@ -969,7 +969,8 @@ StepRec[srI + 2] = PrevVal;
                                        # (ungated) - an endless warm-up; the connections and statistics are kept
                                        warmup=rule.relevance_warmup if rule.relevance_eta > 0 else 1e30,
                                        # no relevance connections: no gate state at all, RelGate fixed at 1
-                                       active=pop in getattr(self, "_relevance_fanin", {}))
+                                       active=pop in getattr(self, "_relevance_fanin", {}),
+                                       signal=rule.relevance_signal)
         if self.gamma_lambda is not None and self.rule_for(pop).pool_noise:
             neuron_logic.add_pool_noise(model_copy)
         if self.gamma_lambda is not None and self.rule_for(pop).route != 0:

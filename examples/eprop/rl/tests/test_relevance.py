@@ -121,3 +121,10 @@ def test_network_builds_twin_placebo_connections():
     everyone = _build(network={"relevance": {}})     # default: every hidden population into every hidden ALIF one
     targets = {c.target() for c in everyone.network.connections if getattr(c, "is_relevance", False)}
     assert len(targets) > 1
+
+
+def test_relevance_signal_option():
+    assert _rule({"preset": "proposed", "drift": 0.5, "gradient": 0.1, "relevance": True,
+                  "relevance_signal": "spike"}).relevance_signal == "spike"
+    with pytest.raises(ValueError):
+        _rule({"preset": "proposed", "drift": 0.5, "gradient": 0.1, "relevance": True, "relevance_signal": "rate"})

@@ -729,6 +729,9 @@ class HiddenRuleConfig:
                                      # lambda 0.993 diverged in the delayed-cue network)
     relevance_stats_rate: float = 1e-3   # running TD centre / scale and the per-neuron second moments of Y, YP
     relevance_null_rate: float = 1e-4    # running mean of the placebo z (each update capped at 10x the current mean)
+    relevance_signal: str = "noise"  # what the relevance target correlates with the TD error: "noise" (the neuron's own
+                                     # noise, Noise1) or "spike" (its spikes centred by its running rate: "do my spikes make
+                                     # a difference?"; larger signal, biased by shared drive; placebo: a Bernoulli train)
     relevance_k: float = 4.0         # the gate is half open at z = K * mean placebo z
     relevance_power: float = 4.0     # sharpness p of the soft gate (toy: p 4 beat binary)
     relevance_floor: float = 0.0     # minimum gate (a leak, e.g. so that dormant neurons keep some credit)
@@ -961,6 +964,8 @@ class HiddenRuleConfig:
                 raise ValueError("relevance needs WEIGHT_SHARED noise (the neuron's Noise1) and the trace estimator")
             if "send" in self.relevance_terms and not self.spike_back:
                 raise ValueError("relevance_terms 'send' gates the spike_back send: needs spike_back")
+            if self.relevance_signal not in ("noise", "spike"):
+                raise ValueError("relevance_signal must be 'noise' or 'spike'")
             if not 0.0 <= self.relevance_floor <= 1.0 or self.relevance_k <= 0 or self.relevance_power <= 0:
                 raise ValueError("relevance_floor must be in [0, 1], relevance_k and relevance_power > 0")
             if self.relevance_eta < 0 or not 0 < self.relevance_stats_rate < 1 or not 0 < self.relevance_null_rate < 1:

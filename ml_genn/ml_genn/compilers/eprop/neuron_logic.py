@@ -631,7 +631,7 @@ def add_credit(model_copy, lam):
         """)
 
 
-def add_relevance(model_copy, lam, *, stats_rate, null_rate, k, power, floor, warmup, active=True):
+def add_relevance(model_copy, lam, *, stats_rate, null_rate, k, power, floor, warmup, active=True, signal="noise"):
     """Learned credit relevance gate (rule.relevance). Prepended like add_credit (Noise1: the sample delivered in this
     step; TdE: the previous step's TD error).
     RelH = lambda RelH + Noise1 and RelHP = lambda RelHP + (a normal sample never injected: the placebo), both
@@ -653,11 +653,23 @@ def add_relevance(model_copy, lam, *, stats_rate, null_rate, k, power, floor, wa
     lam, a, nr = float(lam), float(stats_rate), float(null_rate)
     c = float(np.sqrt(1.0 - lam * lam))
     p, kk, fl = float(power), float(k), float(floor)
+    if signal == "spike":   # "do my spikes make a difference?": the previous step's spike centred by the neuron's
+        # running rate RelZm (biased: shared drive makes bystanders look relevant); placebo: a never-used Bernoulli
+        # train at the same rate (same variance, no relation to the task)
+        for v in ("RelZ", "RelZm"):
+            model_copy.add_var(v, "scalar", 0.0)
+        model_copy.append_reset_code("RelZ = 1.0;")
+        h_in = f"(RelZ - RelZm)"
+        hp_in = "((gennrand_uniform() < RelZm ? 1.0 : 0.0) - RelZm)"
+        pre = f"RelZm += {a!r} * (RelZ - RelZm);\n        "
+        post = "RelZ = 0.0;\n        "
+    else:
+        h_in, hp_in, pre, post = "Noise1", "gennrand_normal()", "", ""
     model_copy.prepend_sim_code(f"""
         {{
-        RelH = {lam!r} * RelH + Noise1;
-        RelHP = {lam!r} * RelHP + gennrand_normal();
-        RelDm += {a!r} * (TdE - RelDm);
+        RelH = {lam!r} * RelH + {h_in};
+        RelHP = {lam!r} * RelHP + {hp_in};
+        {pre}{post}        RelDm += {a!r} * (TdE - RelDm);
         RelDa += {a!r} * (fabs(TdE - RelDm) - RelDa);
         const scalar relDn = fmin(3.0, fmax(-3.0, (TdE - RelDm) / (RelDa + 1e-6)));
         RelY = relDn * RelH * {c!r};
