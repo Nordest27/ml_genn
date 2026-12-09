@@ -1,0 +1,204 @@
+"""Propagated relevance with recurrent loops: which online relevance stays bounded and tracks ablation?
+
+L ALIF layers with escape noise; each hidden layer has signed recurrent weights (one-step delay, gain `rec`), a
+fraction `dead` of units have no outgoing feedforward weights; 2 fixed output neurons. Hidden weights are fixed (no
+learning): the question is only how well each online relevance ranks units against the ablation truth (silence a
+unit for the whole episode, common random numbers, mean |change of the output spike counts|).
+
+All variants see the same spikes; no edge is labelled recurrent or feedforward - every incoming synapse is treated
+alike. Sends are event-sampled at the target's spikes: k sends |w_kj| (psibar_k / rate_k) R_k(t-1) to every input j
+(E = |w| psibar R per step). R_j(t) = gamma_j * arrivals_j(t) (one hop per step); reported: slow mean of R x own rate.
+
+  an_g{1, .9, .5}  fixed gamma
+  an_glob          one shared gamma; an_loc: a gamma per neuron. Learned so the lag-1 autocorrelation of R's
+                   fluctuations (~ gamma x loop gain: 0 without loops, -> 1 at the edge of stability) sits at
+                   `target`: log gamma += eta (target - c1), gamma <= 1
+  cons             conserved split: k passes R_k over ALL its inputs (feedforward, recurrent, external) by
+                   |w_kj| zbar_j / sum_i |w_ki| zbar_i; a spike carries R_k / rate_k; R = slow mean of arrivals
+Usage: python relprop_rec_toy.py
+"""
+import numpy as np
+from multiprocessing import Pool
+
+H, NIN, T, B = 24, 12, 20, 32
+ALPHA, RHO, BETA_A, THR, NOISE = 0.8, 0.95, 0.5, 1.0, 0.3
+RMAX = 1e6
+
+
+def sig(x):
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30, 30)))
+
+
+def spearman(x, y):
+    rx, ry = np.argsort(np.argsort(x)), np.argsort(np.argsort(y))
+    if rx.std() == 0 or ry.std() == 0:
+        return 0.0
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+class Net:
+    def __init__(self, rng, L, rec, dead, spread):
+        self.L = L
+        sizes = [NIN] + [H] * L
+        self.W = [rng.normal(0, 1.5 / np.sqrt(sizes[l]), (H, sizes[l])) for l in range(L)]
+        self.Wr = [rng.normal(0, rec / np.sqrt(H), (H, H)) * (1 - np.eye(H)) for _ in range(L)]
+        self.Wo = rng.normal(0, 1.5 / np.sqrt(H), (2, H))
+        self.live = [rng.random(H) >= dead for _ in range(L)]
+        for l in range(L):
+            self.live[l][rng.integers(H)] = True
+            scale = np.exp(spread * rng.normal(size=H)) * self.live[l]
+            (self.Wo if l == L - 1 else self.W[l + 1])[:] *= scale[None, :]
+
+
+VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons")
+
+
+def episode(net, rng_ep, bits, silence=None, st=None):
+    L, W, Wr, Wo = net.L, net.W, net.Wr, net.Wo
+    rate_in = np.concatenate([bits, 1 - bits, bits, 1 - bits], 1) * 0.4
+    v = [np.zeros((B, H)) for _ in range(L)]
+    a = [np.zeros((B, H)) for _ in range(L)]
+    z = [np.zeros((B, H)) for _ in range(L)]
+    zin = [np.zeros((B, NIN))] + [np.zeros((B, H)) for _ in range(L - 1)]   # filtered feedforward input of layer l
+    zrec = [np.zeros((B, H)) for _ in range(L)]                             # filtered own-layer spikes (recurrent)
+    vo, zo, zbo = np.zeros((B, 2)), np.zeros((B, 2)), np.zeros((B, H))
+    count = np.zeros((B, 2))
+    for t in range(T):
+        x = (rng_ep.random((B, NIN)) < rate_in).astype(float)
+        inp, psi = x, []
+        zprev = [q.copy() for q in z]
+        for l in range(L):
+            zin[l] = ALPHA * zin[l] + inp
+            zrec[l] = ALPHA * zrec[l] + zprev[l]
+            v[l] = ALPHA * v[l] + inp @ W[l].T + zprev[l] @ Wr[l].T - z[l] * THR
+            p = sig((v[l] - THR - BETA_A * a[l]) / NOISE)
+            z[l] = (rng_ep.random((B, H)) < p).astype(float)
+            if silence is not None and silence[0] == l:
+                z[l][:, silence[1]] = 0.0
+            psi.append(p * (1 - p) / NOISE)
+            a[l] = RHO * a[l] + z[l]
+            inp = z[l]
+        zbo = ALPHA * zbo + inp
+        vo = ALPHA * vo + inp @ Wo.T - zo * THR
+        po = sig((vo - THR) / NOISE)
+        zo = (rng_ep.random((B, 2)) < po).astype(float)
+        count += zo
+        if st is not None:
+            relevance_step(net, st, z, zprev, zo, psi, po * (1 - po) / NOISE, zin, zrec, zbo)
+    return count
+
+
+def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
+    L, W, Wr, Wo, d = net.L, net.W, net.Wr, net.Wo, st["d"]
+    st["ro"] = d * st["ro"] + (1 - d) * zo.mean(0)
+    st["pso"] = d * st["pso"] + (1 - d) * pso.mean(0)
+    for l in range(L):
+        st["rate"][l] = d * st["rate"][l] + (1 - d) * z[l].mean(0)
+        st["psi"][l] = d * st["psi"][l] + (1 - d) * psi[l].mean(0)
+    # analytic links, event-sampled: arrivals_j = sum_k z_k |w_kj| (psibar_k / rate_k) R_k(t-1), every synapse alike
+    for name in VARIANTS[:-1]:
+        s = st[name]
+        old = [r.copy() for r in s["R"]]
+        for l in range(L):
+            if l == L - 1:
+                ff = ((zo * (st["pso"] / np.maximum(st["ro"], 1e-3))).mean(0)) @ np.abs(Wo)
+            else:
+                ff = ((z[l + 1] * (st["psi"][l + 1] / np.maximum(st["rate"][l + 1], 1e-3) * old[l + 1])).mean(0)
+                      @ np.abs(W[l + 1]))
+            rc = ((z[l] * (st["psi"][l] / np.maximum(st["rate"][l], 1e-3) * old[l])).mean(0)) @ np.abs(Wr[l])
+            s["R"][l] = np.minimum(RMAX, s["g"][l] * (ff + rc))
+            s["m"][l] = d * s["m"][l] + (1 - d) * s["R"][l]
+            u = s["R"][l] - s["m"][l]
+            s["num"][l] = d * s["num"][l] + (1 - d) * u * s["u"][l]
+            s["den"][l] = d * s["den"][l] + (1 - d) * u * u
+            s["u"][l] = u
+        if s["learn"] == "loc":
+            for l in range(L):
+                c1 = s["num"][l] / np.maximum(s["den"][l], 1e-30)
+                s["g"][l] = np.minimum(1.0, s["g"][l] * np.exp(st["eta"] * (st["target"] - c1)))
+        elif s["learn"] == "glob":
+            c1 = sum(x.sum() for x in s["num"]) / max(sum(x.sum() for x in s["den"]), 1e-30)
+            gg = min(1.0, s["g"][0][0] * np.exp(st["eta"] * (st["target"] - c1)))
+            for l in range(L):
+                s["g"][l][:] = gg
+    # conserved split over all inputs (external input absorbs its share)
+    c = st["cons"]
+    Rk_out = np.ones(2)
+    for l in range(L - 1, -1, -1):
+        arr = np.zeros((B, H))
+        # senders: layer l + 1 (feedforward into it from layer l) or the outputs; and layer l itself (recurrent)
+        if l == L - 1:
+            sz = zo / np.maximum(st["ro"], 1e-3) * Rk_out
+            cf = np.abs(Wo)[None] * zbo[:, None, :]
+            arr += (sz[:, :, None] * cf / (cf.sum(2, keepdims=True) + 1e-9)).sum(1)
+        else:
+            sz = z[l + 1] / np.maximum(st["rate"][l + 1], 1e-3) * c["R"][l + 1]
+            cf = np.abs(W[l + 1])[None] * zin[l + 1][:, None, :]
+            cr = np.abs(Wr[l + 1])[None] * zrec[l + 1][:, None, :]
+            tot = cf.sum(2, keepdims=True) + cr.sum(2, keepdims=True) + 1e-9
+            arr += (sz[:, :, None] * cf / tot).sum(1)
+        sz = z[l] / np.maximum(st["rate"][l], 1e-3) * c["R"][l]
+        cf = np.abs(W[l])[None] * zin[l][:, None, :]
+        cr = np.abs(Wr[l])[None] * zrec[l][:, None, :]
+        tot = cf.sum(2, keepdims=True) + cr.sum(2, keepdims=True) + 1e-9
+        arr += (sz[:, :, None] * cr / tot).sum(1)
+        c["R"][l] = d * c["R"][l] + (1 - d) * arr.mean(0)
+        c["m"][l] = c["R"][l]
+
+
+def ablation_truth(net, rng, n_batches=3):
+    tr = [np.zeros(H) for _ in range(net.L)]
+    for _ in range(n_batches):
+        bits = rng.integers(0, 2, (B, 3))
+        seed = int(rng.integers(1 << 30))
+        c0 = episode(net, np.random.default_rng(seed), bits)
+        for l in range(net.L):
+            for j in range(H):
+                c = episode(net, np.random.default_rng(seed), bits, silence=(l, j))
+                tr[l][j] += np.abs(c - c0).sum(1).mean() / n_batches
+    return tr
+
+
+def run(args):
+    rec, seed, batches, opts = args
+    L = 3
+    rng = np.random.default_rng(seed)
+    net = Net(rng, L, rec, opts.get("dead", 0.4), opts.get("spread", 0.7))
+    st = {"d": 0.999, "eta": opts.get("eta", 1e-3), "target": opts.get("target", 0.5),
+          "ro": np.full(2, 0.1), "pso": np.zeros(2),
+          "rate": [np.full(H, 0.1) for _ in range(L)], "psi": [np.zeros(H) for _ in range(L)]}
+    for name in VARIANTS:
+        g0 = {"an_g1": 1.0, "an_g.9": 0.9, "an_g.5": 0.5}.get(name, 1.0)
+        st[name] = {"R": [np.zeros(H) for _ in range(L)], "m": [np.zeros(H) for _ in range(L)],
+                    "g": [np.full(H, g0) for _ in range(L)], "u": [np.zeros(H) for _ in range(L)],
+                    "num": [np.zeros(H) for _ in range(L)], "den": [np.zeros(H) for _ in range(L)],
+                    "learn": {"an_glob": "glob", "an_loc": "loc"}.get(name)}
+    for _ in range(batches):
+        episode(net, rng, rng.integers(0, 2, (B, 3)), st=st)
+    tr = ablation_truth(net, np.random.default_rng(seed + 1000))
+    # loop gain of |A| = |Wr| psibar (per layer: the diagonal blocks decide convergence)
+    rho = max(np.abs(np.linalg.eigvals(np.abs(net.Wr[l]) * st["psi"][l][:, None])).max() for l in range(L))
+    out = {"rho": rho}
+    for name in VARIANTS:
+        s = st[name]
+        val = [s["m"][l] * st["rate"][l] for l in range(L)]
+        out[name] = ([spearman(val[l], tr[l]) for l in range(L)],
+                     [spearman(val[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)],
+                     float(max(x.max() for x in s["m"])), float(np.mean([x.mean() for x in s["g"]])))
+    return out
+
+
+if __name__ == "__main__":
+    seeds = range(8)
+    recs = (0.0, 2.0, 4.0, 8.0)
+    jobs = [(r, s, 400, {}) for r in recs for s in seeds]
+    with Pool(22) as pool:
+        res = pool.map(run, jobs)
+    for i, r in enumerate(recs):
+        ch = res[i * len(seeds):(i + 1) * len(seeds)]
+        print(f"rec {r}: loop gain rho(|Wr| psibar) {np.mean([c['rho'] for c in ch]):.2f}", flush=True)
+        for name in VARIANTS:
+            a = np.array([c[name][0] for c in ch]); b = np.array([c[name][1] for c in ch])
+            mx = np.max([c[name][2] for c in ch]); g = np.mean([c[name][3] for c in ch])
+            print(f"  {name:8s} all {np.round(a.mean(0), 2)} live {np.round(b.mean(0), 2)} "
+                  f"+- {np.round(b.std(0, ddof=1) / np.sqrt(len(b)), 2)}  max R {mx:.3g}  mean gamma {g:.2f}", flush=True)
