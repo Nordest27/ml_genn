@@ -583,6 +583,11 @@ class HiddenRuleConfig:
     relevance_prop_decay: float = 0.9999   # per step (relevance moves slowly: the hop delay barely biases it)
     relevance_prop_scale: float = 1.0      # RMS of Back that means R 1
     relevance_prop_max: float = 4.0
+    relevance_prop_learn: bool = False     # also gate the neuron's own learning by its relevance (spike_event): its step
+                                     # size (Adam normalises the gradient, so the gate scales the rate) times
+                                     # 2 R^p / (R^p + half^p): 1 at R = half, up to 2 for relevant, towards 0 for idle
+    relevance_prop_half: float = 1.0
+    relevance_prop_power: float = 4.0
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
@@ -903,6 +908,11 @@ class HiddenRuleConfig:
         if self.relevance_prop and (not 0.0 < self.relevance_prop_decay < 1.0 or self.relevance_prop_scale <= 0
                                     or self.relevance_prop_max <= 0):
             raise ValueError("relevance_prop_decay in (0, 1), relevance_prop_scale and relevance_prop_max > 0")
+        if self.relevance_prop_learn and not (self.relevance_prop and self.spike_event):
+            raise ValueError("relevance_prop_learn gates the spike_event step size by RelR: needs relevance_prop and "
+                             "spike_event")
+        if self.relevance_prop_learn and (self.relevance_prop_half <= 0 or self.relevance_prop_power <= 0):
+            raise ValueError("relevance_prop_half and relevance_prop_power must be > 0")
         if self.spike_back and self.backprop != 0:
             raise ValueError("spike_back and backprop both send through ISynBack: use one")
         if self.prop_back and (self.backprop != 0 or self.spike_back or self.latch_write_back):

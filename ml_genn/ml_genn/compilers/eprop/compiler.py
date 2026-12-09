@@ -974,7 +974,9 @@ StepRec[srI + 2] = PrevVal;
         if self.gamma_lambda is not None and self.rule_for(pop).relevance_prop:
             rule = self.rule_for(pop)   # propagated relevance: slow RMS of the received hop signal
             neuron_logic.add_relevance_prop(model_copy, rule.relevance_prop_decay, rule.relevance_prop_scale,
-                                            rule.relevance_prop_max)
+                                            rule.relevance_prop_max,
+                                            learn=((rule.relevance_prop_half, rule.relevance_prop_power)
+                                                   if rule.relevance_prop_learn else None))
         if self.gamma_lambda is not None and self.rule_for(pop).pool_noise:
             neuron_logic.add_pool_noise(model_copy)
         if self.gamma_lambda is not None and self.rule_for(pop).route != 0:

@@ -320,6 +320,11 @@ def test_relevance_prop_scales_send():
     assert kw["post_neuron_var_refs"]["RelR_post"] == "RelR"
     with pytest.raises(ValueError):                                 # nothing to scale
         _rule({**EV_BASE, "relevance_prop": True})
+    lg = _build_event({**EV_BASE, "spike_back": True, "relevance_prop": True, "relevance_prop_learn": True},
+                      send_back=True)
+    code = lg["model"]["post_spike_syn_code"]
+    assert "SWAlpha *" in code and code.count("SWAlpha * RelLG_post *") == code.count("SWAlpha *")
+    assert lg["post_neuron_var_refs"]["RelLG_post"] == "RelLG"
 
 
 def test_spike_event_routed_hop_guards():

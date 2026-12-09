@@ -448,6 +448,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["RelGate_post"] = "RelGate"
     if cfg.relevance_prop and spike_back:
         post_refs["RelR_post"] = "RelR"
+    if cfg.relevance_prop_learn:
+        post_refs["RelLG_post"] = "RelLG"
     if local is not None and local.learned_reward != 0 and use_local_post:
         post_refs["RewIn_post"] = "RewIn"
     if node_noise:
@@ -1208,6 +1210,8 @@ SwV = pow(SWB2, dS) * SwV + (1.0 - SWB2) * grad * grad;
 g -= SWAlpha * SwM / (sqrt(SwV) + SWEps);"""
     else:
         step += "g -= SWAlpha * grad;"
+    if cfg.relevance_prop_learn:   # relevance-gated step size (the neuron's propagated relevance)
+        step = step.replace("SWAlpha *", "SWAlpha * RelLG_post *")
     if spike_back:   # the routed one-step hop: this spike through each incoming weight (before this update)
         step = f"addToPre(g{send_f});\n" + step
     model["post_spike_syn_code"] = step

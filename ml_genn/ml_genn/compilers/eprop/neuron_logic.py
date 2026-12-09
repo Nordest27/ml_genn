@@ -420,7 +420,7 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         model_copy.append_sim_code("Back = ISynBack;")
 
 
-def add_relevance_prop(model_copy, decay, scale, rmax):
+def add_relevance_prop(model_copy, decay, scale, rmax, learn=None):
     """Propagated relevance (rule.relevance_prop), online: RelMS <- d RelMS + (1 - d) Back^2 (Back: the hop signal
     received this step, already scaled by the senders' own RelR), RelR = min(max, sqrt(RelMS) / scale). Starts at
     RelR 1. Needs Back (the backward input), so it is appended after the RL input refs."""
@@ -431,6 +431,10 @@ def add_relevance_prop(model_copy, decay, scale, rmax):
         RelMS = {d!r} * RelMS + {1.0 - d!r} * Back * Back;
         RelR = fmin({rm!r}, sqrt(RelMS) / {sc!r});
         """)
+    if learn is not None:   # learning gate 2 R^p / (R^p + half^p), as 2 / (1 + (half / R)^p)
+        half, pw = (float(x) for x in learn)
+        model_copy.add_var("RelLG", "scalar", 1.0)
+        model_copy.append_sim_code(f"RelLG = 2.0 / (1.0 + pow({half!r} / fmax(RelR, 1e-12), {pw!r}));")
 
 
 def add_frustration_noise(model_copy, k, tau, dt):
