@@ -133,7 +133,7 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         lc["Tr"][l] = d * lc["Tr"][l] + (1 - d) * (z[l] * per[None, :]).mean(0)
     ps = np.concatenate([lc["Tr"][l] / np.maximum(st["rate"][l], 1e-3) for l in range(L)])
     nm = (lc["C"] @ ps) / np.maximum(lc["C"].sum(1), 1)
-    rt = ps / np.maximum(nm, 1e-12)
+    rt = (2 * ps / np.maximum(ps + nm, 1e-12)) if st.get("bounded") else ps / np.maximum(nm, 1e-12)
     for l in range(L):
         lc["Rt"][l] = rt[l * H:(l + 1) * H]
         lc["m"][l] = lc["Tr"][l] / np.maximum(st["rate"][l], 1e-3)        # reported x rate = the trace
@@ -182,7 +182,7 @@ def run(args):
     L = 3
     rng = np.random.default_rng(seed)
     net = Net(rng, L, rec, opts.get("dead", 0.4), opts.get("spread", 0.7))
-    st = {"d": 0.999, "eta": opts.get("eta", 1e-3), "target": opts.get("target", 0.5),
+    st = {"bounded": opts.get("bounded", False), "d": 0.999, "eta": opts.get("eta", 1e-3), "target": opts.get("target", 0.5),
           "ro": np.full(2, 0.1), "pso": np.zeros(2),
           "rate": [np.full(H, 0.1) for _ in range(L)], "psi": [np.zeros(H) for _ in range(L)]}
     for name in VARIANTS:
@@ -197,6 +197,11 @@ def run(args):
         if l > 0:
             C[l * H:(l + 1) * H, (l - 1) * H:l * H] = net.W[l] != 0
     C = ((C + C.T) > 0).astype(float)
+    if opts.get("nbr", "local") == "random":   # K random partners anywhere in the network (a sample of the whole)
+        K = opts.get("k", 8)
+        C = np.zeros((L * H, L * H))
+        for i in range(L * H):
+            C[i, rng.choice(np.delete(np.arange(L * H), i), K, replace=False)] = 1.0
     st["local"].update({"C": C, "Tr": [np.zeros(H) for _ in range(L)], "Rt": [np.ones(H) for _ in range(L)],
                         "rel": [np.zeros(H) for _ in range(L)]})
     for _ in range(batches):
@@ -221,7 +226,10 @@ def run(args):
 if __name__ == "__main__":
     seeds = range(8)
     recs = (0.0, 2.0, 4.0, 8.0)
-    jobs = [(r, s, 400, {}) for r in recs for s in seeds]
+    import sys
+    opts = {} if len(sys.argv) < 2 else {"nbr": sys.argv[1], "k": int(sys.argv[2]) if len(sys.argv) > 2 else 8,
+                                     "bounded": len(sys.argv) > 3 and sys.argv[3] == "bounded"}
+    jobs = [(r, s, 400, opts) for r in recs for s in seeds]
     with Pool(22) as pool:
         res = pool.map(run, jobs)
     for i, r in enumerate(recs):
