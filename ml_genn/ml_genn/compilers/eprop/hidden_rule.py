@@ -282,6 +282,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     rel_terms = set(cfg.relevance_terms) if cfg.relevance else set()
     rgD = " * RelGate_post" if "drift" in rel_terms and cfg.drift != 0 else ""
     rgG = " * RelGate_post" if "gradient" in rel_terms and cfg.gradient != 0 else ""
+    rgS = " * RelGate_post" if "send" in rel_terms else ""   # relevance-gated spike_back send
+    send_f = (f" * {_f(cfg.spike_back_gain)}" if cfg.spike_back_gain != 1.0 else "") + rgS
     if rgD and cfg.homeostat != 0:
         raise NotImplementedError("relevance gating of the drift with the homeostat (which shares its trace)")
     if rgG and use_G and (route is LocalRoute.GRADIENT_TRACE or contrast_route is LocalRoute.GRADIENT_TRACE
@@ -442,7 +444,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
             post_refs["RtGate_post"] = "RtGate"
     if cfg.credit != 0:
         post_refs["CreditL_post"] = "CreditL"
-    if rgD or rgG:
+    if rgD or rgG or (rgS and spike_back):
         post_refs["RelGate_post"] = "RelGate"
     if local is not None and local.learned_reward != 0 and use_local_post:
         post_refs["RewIn_post"] = "RewIn"
@@ -741,7 +743,7 @@ else {
     if prop_back:    # the decayed learning signal through the forward weight to the presynaptic neuron
         syn.append("addToPre(g * PropS);")
     if spike_back:   # this step's spike through the forward weight to the presynaptic neuron (events only)
-        syn.append("addToPre(g * SCZ);")
+        syn.append(f"addToPre(g * SCZ{send_f});")
     if write_back:   # this step's switch (+1 write, -1 forget) through the forward weight to the presynaptic neuron
         syn.append("addToPre(g * ((P_post > 0.5) == (WritePrevOn > 0.5) ? 0.0 : ((P_post > 0.5) ? 1.0 : -1.0)));")
     if use_write and cfg.latch_write_trace == "events":   # every switch: + tag at writes, - tag at forgets, decaying
@@ -1111,7 +1113,7 @@ else {
         _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
                           cfg, optimiser, td_lambda, dg_terms=[x for x in dg if "RLEventBackTrace" not in x],
                           local_params=local_params, refrac_gated=refrac_gated, spike_back=spike_back,
-                          receive=use_wc)
+                          receive=use_wc, send_f=send_f)
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,
                 dynamic_params=["LogSynSig"] if (weight_noise and cfg.const_syn_sigma) else [],
                 pre_var_vals=pre_var_vals, post_var_vals=post_var_vals,
@@ -1120,7 +1122,7 @@ else {
 
 def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
                       cfg, optimiser, td_lambda, *, dg_terms, local_params, refrac_gated, spike_back=False,
-                      receive=False):
+                      receive=False, send_f=""):
     """spike_event: replace the per-step synapse dynamics by work done only at postsynaptic spikes (in place).
 
     Per postsynaptic neuron, every step: SwK += SwLam * delta; SwLam *= l (the delta since its last spike, each
@@ -1205,7 +1207,7 @@ g -= SWAlpha * SwM / (sqrt(SwV) + SWEps);"""
     else:
         step += "g -= SWAlpha * grad;"
     if spike_back:   # the routed one-step hop: this spike through each incoming weight (before this update)
-        step = "addToPre(g);\n" + step
+        step = f"addToPre(g{send_f});\n" + step
     model["post_spike_syn_code"] = step
     model.pop("synapse_dynamics_code", None)
     model["vars"] = vars_

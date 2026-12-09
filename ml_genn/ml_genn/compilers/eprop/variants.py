@@ -575,6 +575,7 @@ class HiddenRuleConfig:
                                      # synapse sends g to its presynaptic neuron (ISynBack -> Back; no centring, no p:
                                      # the realised spike, like spike_write's selection). Upstream rules with
                                      # event_credit then credit their eligibility at the spikes they drove
+    spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
                                      # (Back: what arrived this step) and passes on, once, only what L absorbed this
@@ -718,6 +719,8 @@ class HiddenRuleConfig:
     # does not vanish there, so gating the drift changes what it computes (de/dW only where the neuron matters).
     relevance: bool = False
     relevance_terms: Tuple[str, ...] = ("gradient",)   # the TD-credited terms the gate multiplies: "gradient", "drift"
+                                     # "send" (2026-12-09, user: relevant units recruit "servants"): the gate multiplies
+                                     # what this neuron sends back with spike_back (its own learning is not gated)
     relevance_eta: float = 1e-3      # (0: no learning, so no evidence: the gate is fixed at 1, as relevance False)
                                      # LMS step of the relevance connections per neuron: each synapse gets relevance_eta /
                                      # (the neuron's relevance in-degree), normalised by its own trace (1 + ZFilter^2).
@@ -950,12 +953,14 @@ class HiddenRuleConfig:
             raise ValueError("credit and credit_eta must be >= 0")
         object.__setattr__(self, "relevance_terms", tuple(self.relevance_terms))   # JSON gives lists
         if self.relevance:
-            bad = set(self.relevance_terms) - {"gradient", "drift"}
+            bad = set(self.relevance_terms) - {"gradient", "drift", "send"}
             if bad or not self.relevance_terms:
-                raise ValueError(f"relevance_terms must be a non-empty subset of ('gradient', 'drift'), not "
+                raise ValueError(f"relevance_terms must be a non-empty subset of ('gradient', 'drift', 'send'), not "
                                  f"{self.relevance_terms}")
             if self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT:
                 raise ValueError("relevance needs WEIGHT_SHARED noise (the neuron's Noise1) and the trace estimator")
+            if "send" in self.relevance_terms and not self.spike_back:
+                raise ValueError("relevance_terms 'send' gates the spike_back send: needs spike_back")
             if not 0.0 <= self.relevance_floor <= 1.0 or self.relevance_k <= 0 or self.relevance_power <= 0:
                 raise ValueError("relevance_floor must be in [0, 1], relevance_k and relevance_power > 0")
             if self.relevance_eta < 0 or not 0 < self.relevance_stats_rate < 1 or not 0 < self.relevance_null_rate < 1:

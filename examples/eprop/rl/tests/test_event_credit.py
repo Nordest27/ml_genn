@@ -301,6 +301,18 @@ def test_spike_event_routed_hop_codegen():
     assert "addToPre" not in quiet["post_spike_syn_code"] and "ECc" not in quiet["post_spike_syn_code"]
 
 
+def test_spike_event_send_gate_and_gain():
+    """relevance_terms "send": the sender's relevance gate (and spike_back_gain) scale only what it sends back."""
+    gated = _build_event({**EV_BASE, "spike_back": True, "relevance": True, "relevance_terms": ["send"]},
+                         send_back=True)
+    assert gated["model"]["post_spike_syn_code"].startswith("addToPre(g * RelGate_post);")
+    assert gated["post_neuron_var_refs"]["RelGate_post"] == "RelGate"
+    scaled = _build_event({**EV_BASE, "spike_back": True, "spike_back_gain": 0.25}, send_back=True)["model"]
+    assert scaled["post_spike_syn_code"].startswith("addToPre(g * 0.25);")
+    with pytest.raises(ValueError):                                 # nothing to gate
+        _rule({**EV_BASE, "relevance": True, "relevance_terms": ["send"]})
+
+
 def test_spike_event_routed_hop_guards():
     with pytest.raises(NotImplementedError):
         _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_signal": "held"})
