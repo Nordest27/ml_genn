@@ -145,6 +145,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     pivot_send = (send_back and latch is None and (cfg.relevance_pivot or cfg.relevance_pivot_source)
                   and cfg.relevance_pivot_channel == "back")
     hop_gate = spike_back and cfg.relevance_hop_gate   # servants: only relevant senders pass their credit back
+    hop_score = spike_back and cfg.spike_back_signal == "score"   # send g (z - p): -g p every step
     prop_back = send_back and cfg.prop_back                            # pass on the learning signal it absorbs
     prop_hold = prop_back or (cfg.event_credit != 0 and cfg.event_credit_signal == "held")   # PropL: held, bounded
     prop_terms = cfg.prop_inject_terms if prop_back else []
@@ -458,6 +459,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["RkPR_post"] = "RkPR"
     if pivot_send or hop_gate:
         post_refs["RpR_post"] = "RpR"
+    if hop_score:
+        post_refs["BernP_post"] = "BernP"
     if cfg.relevance_pivot_learn:
         post_refs["RpLG_post"] = "RpLG"
     if cfg.relevance_rank_learn:
@@ -770,7 +773,7 @@ else {
     if prop_back:    # the decayed learning signal through the forward weight to the presynaptic neuron
         syn.append("addToPre(g * PropS);")
     if spike_back:   # this step's spike through the forward weight to the presynaptic neuron (events only)
-        syn.append(f"addToPre(g * SCZ{send_f});")
+        syn.append(f"addToPre(g * (SCZ - BernP_post){send_f});" if hop_score else f"addToPre(g * SCZ{send_f});")
     if write_back:   # this step's switch (+1 write, -1 forget) through the forward weight to the presynaptic neuron
         syn.append("addToPre(g * ((P_post > 0.5) == (WritePrevOn > 0.5) ? 0.0 : ((P_post > 0.5) ? 1.0 : -1.0)));")
     if use_write and cfg.latch_write_trace == "events":   # every switch: + tag at writes, - tag at forgets, decaying
@@ -1141,6 +1144,9 @@ else {
                           cfg, optimiser, td_lambda, dg_terms=[x for x in dg if "RLEventBackTrace" not in x],
                           local_params=local_params, refrac_gated=refrac_gated, spike_back=spike_back,
                           receive=use_wc, send_f=send_f)
+    if hop_score and cfg.spike_event and latch is None:   # the -g p half of the score, every step (+g at the spike)
+        model["synapse_dynamics_code"] = (model.get("synapse_dynamics_code", "")
+                                          + f"\naddToPre(-g * BernP_post{send_f});").strip()
     if pivot_pot:   # every step (the event-driven rule keeps only this per-step line)
         model["synapse_dynamics_code"] = (model.get("synapse_dynamics_code", "") + "\n" + pivot_pot_line).strip()
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,

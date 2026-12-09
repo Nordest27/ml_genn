@@ -619,6 +619,10 @@ class HiddenRuleConfig:
                                            # "shadow" (2026-12-10): a weightless dense shadow group per forward
                                            # connection (weights synced from the host) sends it into ISynRp, so the
                                            # backward channel stays free for the hop (spike_back / event_credit)
+    spike_back_signal: str = "spike"       # what the hop sends back: "spike" (g z, the default) or "score" (2026-12-10):
+                                           # g (z - p), p = the firing probability from the pre-noise membrane (BernP,
+                                           # needs noise_site soma): g at the spike, -g p every step (synapse dynamics).
+                                           # Zero-mean given the inputs, so no Hebbian part (what j caused k to fire)
     relevance_hop_gate: bool = False       # servants: the spike_back send x the sender's own RpR (only relevant
                                            # neurons pass their credit back); needs relevance_pivot channel shadow
     relevance_pivot_mode: str = "spike"    # "spike": checked at the sender's spikes, R = 1 - exp(-trace / rate) (per
@@ -944,6 +948,10 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.spike_back_signal not in ("spike", "score"):
+            raise ValueError("spike_back_signal: 'spike' or 'score'")
+        if self.spike_back_signal == "score" and not (self.spike_back and self.noise_site == "soma"):
+            raise ValueError("spike_back_signal 'score' needs spike_back and noise_site 'soma' (p from the pre-noise V)")
         if self.relevance_pivot_channel not in ("back", "shadow"):
             raise ValueError("relevance_pivot_channel: 'back' or 'shadow'")
         if self.relevance_hop_gate and not (self.relevance_pivot and self.relevance_pivot_channel == "shadow"

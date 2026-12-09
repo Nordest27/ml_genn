@@ -147,3 +147,14 @@ def test_shadow_neuron_reads_its_own_input():
         def append_reset_code(self, c): pass
     m = M(); add_relevance_pivot(m, 0.999, source=False, shadow=True)
     assert "ISynRp" in m.inputs and "* ISynRp;" in m.code and "* Back;" not in m.code
+
+
+def test_score_hop_sends_z_minus_p():
+    base = {**BASE, "spike_back": True, "event_credit": 1.0, "noise_site": "soma", "spike_back_signal": "score"}
+    kw, code = _code(_rule(base), send_back=True)
+    m = kw["model"]
+    assert "addToPre(g" in m["post_spike_syn_code"]                       # +g at the sender's spike
+    assert "addToPre(-g * BernP_post" in m["synapse_dynamics_code"]       # -g p every step
+    assert "BernP_post" in kw["post_neuron_var_refs"]
+    with pytest.raises(ValueError):    # p needs the soma noise
+        _rule({**base, "noise_site": "synapse"})

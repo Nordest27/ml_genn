@@ -964,7 +964,8 @@ StepRec[srI + 2] = PrevVal;
                 if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
                     raise NotImplementedError("back links: the source must be ALIF")
                 neuron_logic.add_activity_deviation(model_copy)
-            if (pop_rule.spike_write != 0 and pop_rule.spike_write_score == "bern"
+            if (((pop_rule.spike_write != 0 and pop_rule.spike_write_score == "bern")
+                 or (pop_rule.spike_back and pop_rule.spike_back_signal == "score"))
                     and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
                 neuron_logic.add_bernoulli_score(model_copy)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
