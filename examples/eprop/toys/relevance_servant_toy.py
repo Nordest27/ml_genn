@@ -1,0 +1,143 @@
+"""Relevance as a structural signal ("servants", user 2026-12-09): units move their outgoing synapses toward relevant
+targets. Frozen outputs, hidden spike-REINFORCE (as relevance_use_toy.py). Layer 1 -> layer 2 is sparse (each L1 unit
+reaches FAN random L2 units); a fraction `dead` of L2 units has no output weights (relevance 0). Online one-step
+pivot relevance R for every hidden unit (outputs 1).
+
+Every `every` batches each L1 unit, with probability `p`, drops one outgoing synapse and makes a new one (weight
+small, N(0, w0)) to a target it does not reach yet:
+  none     no rewiring
+  rel      drop the target with the lowest R, add a target drawn with probability ~ R (servant: attach to relevant)
+  drop     drop the lowest-R target, add a uniform random one
+  random   drop a random target, add a uniform random one
+Weights are decided at the target (L2's REINFORCE learns w_kj); the rewiring only decides which synapses exist.
+Usage: python relevance_servant_toy.py [batches]
+"""
+import sys
+import numpy as np
+from multiprocessing import Pool
+
+NIN, T, B, NPAT, H, FAN = 16, 16, 32, 32, 48, 6
+ALPHA, RHO, BETA_A, THR, NOISE = 0.8, 0.95, 0.5, 1.0, 0.3
+
+
+def sig(x):
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30, 30)))
+
+
+class Adam:
+    def __init__(self, shape, lr):
+        self.m, self.v, self.t, self.lr = np.zeros(shape), np.zeros(shape), 0, lr
+
+    def step(self, w, g):
+        self.t += 1
+        self.m = 0.9 * self.m + 0.1 * g
+        self.v = 0.999 * self.v + 0.001 * g * g
+        w += self.lr * (self.m / (1 - 0.9 ** self.t)) / (np.sqrt(self.v / (1 - 0.999 ** self.t)) + 1e-8)
+
+
+def run(args):
+    mode, seed, batches, opts = args
+    rng = np.random.default_rng(seed)
+    L = 2
+    W = [rng.normal(0, 1.5 / np.sqrt(NIN), (H, NIN)), np.zeros((H, H))]
+    C = np.zeros((H, H), bool)                          # C[k, j]: L1 unit j reaches L2 unit k
+    for j in range(H):
+        C[rng.choice(H, FAN, replace=False), j] = True
+    w0 = 1.5 / np.sqrt(FAN)
+    W[1][C] = rng.normal(0, w0, C.sum())
+    Wo = rng.normal(0, 3.0 / np.sqrt(H), (2, H))
+    live2 = rng.random(H) >= opts.get("dead", 0.5)
+    live2[rng.integers(H)] = True
+    Wo *= live2[None, :]
+    pats = (rng.random((NPAT, NIN)) < 0.3).astype(float) * 0.5
+    labels = rng.integers(0, 2, NPAT)
+    opt = [Adam(w.shape, 3e-3) for w in W]
+    d = 0.999
+    R = [np.zeros(H) for _ in range(L)]
+    Tr = [np.zeros(H) for _ in range(L)]
+    rate = [np.full(H, 0.05) for _ in range(L)]
+    base, acc = 0.5, []
+    every, p = opts.get("every", 25), opts.get("p", 0.2)
+    for bi in range(batches):
+        pid = rng.integers(0, NPAT, B)
+        rin = pats[pid]
+        sizes = [NIN, H]
+        v = [np.zeros((B, H)) for _ in range(L)]
+        a = [np.zeros((B, H)) for _ in range(L)]
+        z = [np.zeros((B, H)) for _ in range(L)]
+        zin = [np.zeros((B, sizes[l])) for l in range(L)]
+        el = [np.zeros((B,) + w.shape) for w in W]
+        vo, zo, count = np.zeros((B, 2)), np.zeros((B, 2)), np.zeros((B, 2))
+        for t in range(T):
+            inp = (rng.random((B, NIN)) < rin).astype(float)
+            effs, us = [], []
+            for l in range(L):
+                zin[l] = ALPHA * zin[l] + inp
+                v[l] = ALPHA * v[l] + inp @ W[l].T - z[l] * THR
+                eff = v[l] - THR - BETA_A * a[l]
+                pr = sig(eff / NOISE)
+                u = rng.random((B, H))
+                z[l] = (u < pr).astype(float)
+                el[l] += ((z[l] - pr) / NOISE)[:, :, None] * zin[l][:, None, :]
+                a[l] = RHO * a[l] + z[l]
+                effs.append(eff); us.append(u)
+                inp = z[l]
+            vo = ALPHA * vo + inp @ Wo.T - zo * THR
+            effo = vo - THR
+            uo = rng.random((B, 2))
+            zo = (uo < sig(effo / NOISE)).astype(float)
+            count += zo
+            for l in range(L - 1, -1, -1):
+                e, u_, Wk, Rk = (effo, uo, Wo, np.ones(2)) if l == L - 1 else (effs[l + 1], us[l + 1], W[l + 1], R[l + 1])
+                thr = (NOISE * np.log(u_ / (1 - u_)))[:, :, None]
+                e_with = e[:, :, None]
+                e_wo = e_with - Wk[None] * z[l][:, None, :]
+                flip = ((e_with > thr) != (e_wo > thr)).astype(float) * (Wk[None] != 0)
+                Tr[l] = d * Tr[l] + (1 - d) * (flip * Rk[None, :, None]).sum(1).mean(0)
+                rate[l] = d * rate[l] + (1 - d) * z[l].mean(0)
+                R[l] = 1.0 - np.exp(-Tr[l] / np.maximum(rate[l], 1e-3))
+        act = np.argmax(count + 1e-3 * rng.random((B, 2)), 1)
+        r = (act == labels[pid]).astype(float)
+        acc.append(r.mean())
+        delta = r - base
+        base = 0.99 * base + 0.01 * r.mean()
+        for l in range(L):
+            opt[l].step(W[l], (delta[:, None, None] * el[l]).mean(0))
+        W[1] *= C
+        if mode != "none" and bi > 0 and bi % every == 0:
+            for j in range(H):
+                if rng.random() >= p:
+                    continue
+                tg = np.flatnonzero(C[:, j]); free = np.flatnonzero(~C[:, j])
+                if len(tg) == 0 or len(free) == 0:
+                    continue
+                k_out = tg[np.argmin(R[1][tg])] if mode in ("rel", "drop") else rng.choice(tg)
+                if mode == "rel":
+                    pr = R[1][free] + 1e-6
+                    k_in = rng.choice(free, p=pr / pr.sum())
+                else:
+                    k_in = rng.choice(free)
+                C[k_out, j] = False; W[1][k_out, j] = 0.0
+                C[k_in, j] = True; W[1][k_in, j] = rng.normal(0, w0 * 0.3)
+                opt[1].m[k_out, j] = opt[1].v[k_out, j] = 0.0
+    acc = np.array(acc)
+    n = len(acc)
+    frac_live = (C & live2[:, None]).sum() / C.sum()
+    return float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live)
+
+
+if __name__ == "__main__":
+    batches = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
+    modes = ("none", "rel", "drop", "random")
+    NS = int(sys.argv[2]) if len(sys.argv) > 2 else 8
+    jobs = [(m, s, batches, {}) for m in modes for s in range(NS)]
+    with Pool(22) as pool:
+        res = pool.map(run, jobs)
+    ref = np.array(res[:NS])
+    for i, m in enumerate(modes):
+        ch = np.array(res[i * NS:(i + 1) * NS])
+        mu, se = ch.mean(0), ch.std(0, ddof=1) / np.sqrt(NS)
+        dif = ch[:, 1] - ref[:, 1]
+        print(f"   paired last-fifth diff vs none {dif.mean():+.3f} +- {dif.std(ddof=1) / np.sqrt(NS) if m != 'none' else 0:.3f}")
+        print(f"{m:7s} mean acc {mu[0]:.3f} +- {se[0]:.3f}   last fifth {mu[1]:.3f} +- {se[1]:.3f}   "
+              f"L1 synapses onto live L2 {mu[2]:.2f}", flush=True)
