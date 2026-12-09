@@ -575,6 +575,14 @@ class HiddenRuleConfig:
                                      # synapse sends g to its presynaptic neuron (ISynBack -> Back; no centring, no p:
                                      # the realised spike, like spike_write's selection). Upstream rules with
                                      # event_credit then credit their eligibility at the spikes they drove
+    relevance_prop: bool = False     # propagated relevance (2026-12-09, user: online, sign-free "how much do I move the
+                                     # action"): the neuron's RelR is the slow RMS of the hop signal it receives (Back),
+                                     # RelMS <- d RelMS + (1 - d) Back^2, RelR = min(max, sqrt(RelMS) / scale), and its
+                                     # spike_back send is scaled by RelR - so relevance travels upstream through the same
+                                     # messages (motor pools, without it, send at R 1). Starts at R 1 (the plain hop)
+    relevance_prop_decay: float = 0.9999   # per step (relevance moves slowly: the hop delay barely biases it)
+    relevance_prop_scale: float = 1.0      # RMS of Back that means R 1
+    relevance_prop_max: float = 4.0
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
@@ -890,6 +898,11 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.relevance_prop and not self.spike_back:
+            raise ValueError("relevance_prop scales the spike_back send: needs spike_back")
+        if self.relevance_prop and (not 0.0 < self.relevance_prop_decay < 1.0 or self.relevance_prop_scale <= 0
+                                    or self.relevance_prop_max <= 0):
+            raise ValueError("relevance_prop_decay in (0, 1), relevance_prop_scale and relevance_prop_max > 0")
         if self.spike_back and self.backprop != 0:
             raise ValueError("spike_back and backprop both send through ISynBack: use one")
         if self.prop_back and (self.backprop != 0 or self.spike_back or self.latch_write_back):

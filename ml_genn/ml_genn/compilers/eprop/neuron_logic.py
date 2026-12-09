@@ -420,6 +420,19 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         model_copy.append_sim_code("Back = ISynBack;")
 
 
+def add_relevance_prop(model_copy, decay, scale, rmax):
+    """Propagated relevance (rule.relevance_prop), online: RelMS <- d RelMS + (1 - d) Back^2 (Back: the hop signal
+    received this step, already scaled by the senders' own RelR), RelR = min(max, sqrt(RelMS) / scale). Starts at
+    RelR 1. Needs Back (the backward input), so it is appended after the RL input refs."""
+    d, sc, rm = float(decay), float(scale), float(rmax)
+    model_copy.add_var("RelMS", "scalar", sc * sc)
+    model_copy.add_var("RelR", "scalar", 1.0)
+    model_copy.append_sim_code(f"""
+        RelMS = {d!r} * RelMS + {1.0 - d!r} * Back * Back;
+        RelR = fmin({rm!r}, sqrt(RelMS) / {sc!r});
+        """)
+
+
 def add_frustration_noise(model_copy, k, tau, dt):
     """Global frustration gain on the credited noise: Frust <- d Frust + (1 - d) max(0, -(TdE + PRew)) and the
     sample just drawn becomes Noise1 * (1 + k Frust). Appended after the RL input refs, so TdE/PRew are this

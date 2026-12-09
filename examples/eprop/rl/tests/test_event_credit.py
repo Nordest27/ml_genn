@@ -313,6 +313,15 @@ def test_spike_event_send_gate_and_gain():
         _rule({**EV_BASE, "relevance": True, "relevance_terms": ["send"]})
 
 
+def test_relevance_prop_scales_send():
+    """relevance_prop: the send is scaled by the sender's own propagated relevance RelR."""
+    kw = _build_event({**EV_BASE, "spike_back": True, "relevance_prop": True}, send_back=True)
+    assert kw["model"]["post_spike_syn_code"].startswith("addToPre(g * RelR_post);")
+    assert kw["post_neuron_var_refs"]["RelR_post"] == "RelR"
+    with pytest.raises(ValueError):                                 # nothing to scale
+        _rule({**EV_BASE, "relevance_prop": True})
+
+
 def test_spike_event_routed_hop_guards():
     with pytest.raises(NotImplementedError):
         _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_signal": "held"})

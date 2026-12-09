@@ -283,7 +283,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     rgD = " * RelGate_post" if "drift" in rel_terms and cfg.drift != 0 else ""
     rgG = " * RelGate_post" if "gradient" in rel_terms and cfg.gradient != 0 else ""
     rgS = " * RelGate_post" if "send" in rel_terms else ""   # relevance-gated spike_back send
-    send_f = (f" * {_f(cfg.spike_back_gain)}" if cfg.spike_back_gain != 1.0 else "") + rgS
+    send_f = (f" * {_f(cfg.spike_back_gain)}" if cfg.spike_back_gain != 1.0 else "") + rgS + (" * RelR_post" if cfg.relevance_prop else "")
     if rgD and cfg.homeostat != 0:
         raise NotImplementedError("relevance gating of the drift with the homeostat (which shares its trace)")
     if rgG and use_G and (route is LocalRoute.GRADIENT_TRACE or contrast_route is LocalRoute.GRADIENT_TRACE
@@ -446,6 +446,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["CreditL_post"] = "CreditL"
     if rgD or rgG or (rgS and spike_back):
         post_refs["RelGate_post"] = "RelGate"
+    if cfg.relevance_prop and spike_back:
+        post_refs["RelR_post"] = "RelR"
     if local is not None and local.learned_reward != 0 and use_local_post:
         post_refs["RewIn_post"] = "RewIn"
     if node_noise:
