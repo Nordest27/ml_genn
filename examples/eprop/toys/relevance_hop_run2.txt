@@ -1,0 +1,26 @@
+hop c 3.0  dead 0.5  batches 1500  seeds 16
+none      last fifth 0.598 +- 0.021  paired vs none +0.000 +- 0.000   mean acc 0.553   L1 mean R 0.030  L1 frac R > max/2 0.12
+all       last fifth 0.634 +- 0.027  paired vs none +0.036 +- 0.008   mean acc 0.578   L1 mean R 0.032  L1 frac R > max/2 0.12
+rel       last fifth 0.661 +- 0.030  paired vs none +0.063 +- 0.015   mean acc 0.592   L1 mean R 0.033  L1 frac R > max/2 0.12
+          paired vs all +0.027 +- 0.013
+servant   last fifth 0.656 +- 0.029  paired vs none +0.058 +- 0.012   mean acc 0.590   L1 mean R 0.032  L1 frac R > max/2 0.14
+          paired vs all +0.022 +- 0.007
+recv      last fifth 0.637 +- 0.027  paired vs none +0.039 +- 0.008   mean acc 0.578   L1 mean R 0.033  L1 frac R > max/2 0.14
+          paired vs all +0.002 +- 0.002
+shuffled  last fifth 0.611 +- 0.023  paired vs none +0.013 +- 0.005   mean acc 0.562   L1 mean R 0.030  L1 frac R > max/2 0.13
+          paired vs all -0.024 +- 0.007
+oracle    last fifth 0.651 +- 0.029  paired vs none +0.053 +- 0.010   mean acc 0.586   L1 mean R 0.032  L1 frac R > max/2 0.13
+          paired vs all +0.017 +- 0.005
+hop c 3.0  dead 0.0  batches 1500  seeds 16
+none      last fifth 0.645 +- 0.026  paired vs none +0.000 +- 0.000   mean acc 0.590   L1 mean R 0.060  L1 frac R > max/2 0.16
+all       last fifth 0.696 +- 0.030  paired vs none +0.052 +- 0.010   mean acc 0.624   L1 mean R 0.061  L1 frac R > max/2 0.19
+rel       last fifth 0.712 +- 0.026  paired vs none +0.067 +- 0.016   mean acc 0.627   L1 mean R 0.063  L1 frac R > max/2 0.19
+          paired vs all +0.015 +- 0.013
+servant   last fifth 0.712 +- 0.027  paired vs none +0.068 +- 0.017   mean acc 0.629   L1 mean R 0.061  L1 frac R > max/2 0.18
+          paired vs all +0.016 +- 0.012
+recv      last fifth 0.706 +- 0.025  paired vs none +0.061 +- 0.017   mean acc 0.627   L1 mean R 0.062  L1 frac R > max/2 0.20
+          paired vs all +0.010 +- 0.013
+shuffled  last fifth 0.682 +- 0.030  paired vs none +0.038 +- 0.008   mean acc 0.614   L1 mean R 0.063  L1 frac R > max/2 0.18
+          paired vs all -0.014 +- 0.006
+oracle    last fifth 0.696 +- 0.030  paired vs none +0.052 +- 0.010   mean acc 0.624   L1 mean R 0.061  L1 frac R > max/2 0.19
+          paired vs all +0.000 +- 0.000
