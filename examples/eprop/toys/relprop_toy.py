@@ -179,6 +179,14 @@ def episode(net, rng_ep, bits, *, silence=None, learn=None):
                     (zc[:, :, None] * ms["X"][l][:, None, :]).mean(0) / np.maximum(ms["V"][l], 1e-6)[None, :])
                 ms["rate"][l] = d * ms["rate"][l] + (1 - d) * zk.mean(0)
                 ms["own"][l] = d * ms["own"][l] + (1 - d) * z[l].mean(0)
+            # analytic links (e-prop's own sensitivity): a_kj = |w_kj| psibar_k; RA_j = sum_k a_kj RA_k
+            for l in range(L):
+                psk = pso if l == L - 1 else psi[l + 1]
+                ms["psi"][l] = d * ms["psi"][l] + (1 - d) * psk.mean(0)
+            for l in range(L - 1, -1, -1):
+                RAk = np.ones(2) if l == L - 1 else ms["RA"][l + 1]
+                Wk = Wo if l == L - 1 else W[l + 1]
+                ms["RA"][l] = (ms["psi"][l] * RAk) @ np.abs(Wk)
             for l in range(L - 1, -1, -1):
                 zk = zo if l == L - 1 else z[l + 1]
                 Rk = np.ones(2) if l == L - 1 else ms["R"][l + 1]
@@ -244,7 +252,8 @@ def run(args):
                       "X": [np.zeros((B, H)) for _ in range(L)], "V": [np.full(H, 0.1) for _ in range(L)],
                       "S": [np.zeros((2 if l == L - 1 else H, H)) for l in range(L)],
                       "rate": [np.full(2 if l == L - 1 else H, 0.1) for l in range(L)],
-                      "R": [np.zeros(H) for _ in range(L)], "own": [np.full(H, 0.1) for _ in range(L)]},
+                      "R": [np.zeros(H) for _ in range(L)], "own": [np.full(H, 0.1) for _ in range(L)],
+                      "psi": [np.zeros(2 if l == L - 1 else H) for l in range(L)], "RA": [np.zeros(H) for _ in range(L)]},
              "flow": {m: {k: [np.zeros(H) for _ in range(L)] for k in ("O", "T", "f", "fn", "fd")}
                       for m in ("any", "coinc")}}
     scale = None
@@ -296,6 +305,10 @@ def run(args):
     Rr = [Rm[l] * learn["meas"]["own"][l] for l in range(L)]
     flow["meas:R*rate"] = ([spearman(Rr[l], tr[l]) for l in range(L)],
                            [spearman(Rr[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)])
+    RA = learn["meas"]["RA"]
+    for nm, val in (("an:R", RA), ("an:R*rate", [RA[l] * learn["meas"]["own"][l] for l in range(L)])):
+        flow[nm] = ([spearman(val[l], tr[l]) for l in range(L)],
+                    [spearman(val[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)])
     Wn = net.W[1:] + [net.Wo]
     flow["meas:S~|w|"] = ([spearman(np.abs(learn["meas"]["S"][l]).ravel(), np.abs(Wn[l]).ravel()) for l in range(L)], [0.0] * L)
     flow["meas:scale"] = ([float(np.median(Rm[l][net.live[l]]) / max(np.median(tr[l][net.live[l]]), 1e-9)) for l in range(L)],
