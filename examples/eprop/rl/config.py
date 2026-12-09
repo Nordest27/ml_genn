@@ -206,6 +206,7 @@ EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "int
                         "readout_optimiser": None, "monitor_score_factors": False,
                         "drift_check": None, "activity_rewiring": None,
                         "relevance_rewire_every": None,
+                        "pivot_shadow_sync_every": 5,
                         "black_box": None, "integrate_during_refrac": True,
                         "resonator": None, "plateau": None, "replay": None, "cued_foraging": None,
                         "episodic_traces": False, "episodic_debug": 0, "readout_lambda_env": None,

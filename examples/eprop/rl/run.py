@@ -734,6 +734,7 @@ def build_compiled_network(connectivity_type="fixed"):
     # on the GPU) no longer overwrite each other's generated code
     import re as _re
     compiled_net = compiler.compile(network, name=model_name(HP))
+    compiled_net.pivot_shadow_pairs = list(getattr(compiler, "pivot_shadow_pairs", []))   # relevance_pivot_channel shadow
     if HP["memory_report"]:
         from rl.utils import genn_memory
         genn_memory.report(compiled_net.genn_model)
@@ -2222,6 +2223,9 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
                 rewirer()
             if HP["relevance_rewire_every"] and ep % int(HP["relevance_rewire_every"]) == 0:
                 compiled_net.genn_model.custom_update("RelRewire")   # rule.relevance_rewire (device-only)
+            if compiled_net.pivot_shadow_pairs and (ep == 1 or ep % int(HP["pivot_shadow_sync_every"]) == 0):
+                from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
+                sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")
@@ -2978,6 +2982,9 @@ def train_agent(episodes=10000,
                 rewirer()
             if HP["relevance_rewire_every"] and ep % int(HP["relevance_rewire_every"]) == 0:
                 compiled_net.genn_model.custom_update("RelRewire")   # rule.relevance_rewire (device-only)
+            if compiled_net.pivot_shadow_pairs and (ep == 1 or ep % int(HP["pivot_shadow_sync_every"]) == 0):
+                from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
+                sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")

@@ -515,7 +515,9 @@ class EPropCompiler(Compiler):
         readouts = [p for p in network.populations
                     if p.neuron.readout is not None]
         self._add_shadow_relays(network)
+        self._add_pivot_shadows(network)
         compile_state = CompileState(self.losses, readouts)
+        compile_state.pivot_shadow_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
@@ -569,7 +571,7 @@ class EPropCompiler(Compiler):
             tgt = c.target()
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
-                    or getattr(c, "is_rank", False)
+                    or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -596,6 +598,38 @@ class EPropCompiler(Compiler):
                 for c, name, pre, post in new:
                     r = Connection(c.source(), c.target(), Explicit(pre, post, 1.0), name=name)
                     r.is_relay = True
+
+    def _add_pivot_shadows(self, network: Network):
+        """relevance_pivot_channel "shadow": one weightless DENSE copy of every forward connection from a relevance_pivot
+        population (channel shadow) into an ALIF population with relevance_pivot or relevance_pivot_source. At the
+        source's spikes it runs the pivot check into the source's ISynRp; its g is a copy of the real weights
+        (absent synapses 0, so they never pass), refreshed by sync_pivot_shadows (the host, every few episodes).
+        Marked is_pivot_shadow, recorded in self.pivot_shadow_pairs as (real, shadow)."""
+        from ...connectivity import Dense
+        self.pivot_shadow_pairs = getattr(self, "pivot_shadow_pairs", [])
+        made = {c.name for c in network.connections if getattr(c, "is_pivot_shadow", False)}
+        new = []
+        for c in list(network.connections):
+            if (self.gamma_lambda is None or c.is_feedback or getattr(c, "is_pivot_shadow", False)
+                    or any(getattr(c, a, False) for a in self._SPECIAL_CONNS)):
+                continue
+            src, tgt = c.source(), c.target()
+            rs, rt = self.rule_for(src), self.rule_for(tgt)
+            if (rs is None or rt is None or not rs.relevance_pivot or rs.relevance_pivot_channel != "shadow"
+                    or not (rt.relevance_pivot or rt.relevance_pivot_source)
+                    or type(src.neuron) is not AdaptiveLeakyIntegrateFire
+                    or type(tgt.neuron) is not AdaptiveLeakyIntegrateFire):
+                continue
+            name = f"{c.name}_pivshadow"
+            if name not in made:
+                new.append((c, name))
+        if new:
+            with network:
+                for c, name in new:
+                    sh = Connection(c.source(), c.target(), Dense(weight=0.0), name=name)
+                    sh.is_pivot_shadow = True
+                    self.pivot_shadow_pairs.append((c, sh))
+                    print(f"[pivot_shadow] {c.name}")
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -778,6 +812,20 @@ StepRec[srI + 2] = PrevVal;
                             / max(1.0, self._relevance_fanin.get(target_pop, 1.0))},
                 var_vals={"g": connect_snippet.weight}, pre_var_vals={"ZFilter": 0.0},
                 post_neuron_var_refs={"Y_post": y, "F_post": f})
+        if getattr(conn, "is_pivot_shadow", False):
+            # pivot shadow: weightless copy of a forward connection; at the source's spike, could it flip the target?
+            compile_state.pivot_shadow_connections.append(conn)
+            return WeightUpdateModel(
+                model={"params": [("Vthresh_post", "scalar")],
+                       "vars": [("g", "scalar")],
+                       "post_neuron_var_refs": [("RefracTime_post", "scalar"), ("V_post", "scalar"),
+                                                ("A_post", "scalar"), ("Beta_post", "scalar"), ("RpR_post", "scalar")],
+                       "pre_spike_syn_code": "addToPre((RefracTime_post <= 0.0 && (Vthresh_post + Beta_post * A_post"
+                                             " - V_post) < fabs(g)) ? RpR_post : 0.0);"},
+                param_vals={"Vthresh_post": float(target_neuron.v_thresh)},
+                var_vals={"g": 0.0},
+                post_neuron_var_refs={"RefracTime_post": "RefracTime", "V_post": "V", "A_post": "A",
+                                      "Beta_post": "Beta", "RpR_post": "RpR"})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -998,7 +1046,8 @@ StepRec[srI + 2] = PrevVal;
                 raise NotImplementedError("relevance_pivot supports ALIF neurons only")
             neuron_logic.add_relevance_pivot(model_copy, rule.relevance_pivot_decay, source=rule.relevance_pivot_source,
                                              learn_half=rule.relevance_pivot_half if rule.relevance_pivot_learn else None,
-                                             pot=rule.relevance_pivot_mode == "pot")
+                                             pot=rule.relevance_pivot_mode == "pot",
+                                             shadow=rule.relevance_pivot_channel == "shadow")
         if self.gamma_lambda is not None and (self.rule_for(pop).relevance_rank
                                               or self.rule_for(pop).relevance_rank_source):
             rule = self.rule_for(pop)   # local ranking relevance (the motor pools: the source, R~ 1)
@@ -1186,6 +1235,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynRel"
         for c in getattr(compile_state, "rank_connections", []):
             connection_populations[c].post_target_var = "ISynRank"
+        for c in getattr(compile_state, "pivot_shadow_connections", []):
+            connection_populations[c].pre_target_var = "ISynRp"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):
@@ -1285,7 +1336,7 @@ StepRec[srI + 2] = PrevVal;
         return dale_rewiring_required
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-                      "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold")
+                      "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection
@@ -1461,3 +1512,22 @@ StepRec[srI + 2] = PrevVal;
 
         return self.add_custom_update(genn_model, optimiser_model,
                                       group, "CUGradientLearn" + name_suffix)
+
+
+def sync_pivot_shadows(compiled_net, pairs):
+    """Copy the real weights into their dense pivot shadows (absent synapses 0). pairs: [(real, shadow)] Connections."""
+    for real, sh in pairs:
+        rg, sg = compiled_net.connection_populations[real], compiled_net.connection_populations[sh]
+        n_post = int(np.prod(real.target().shape))
+        n_pre = int(np.prod(real.source().shape))
+        rg.vars["g"].pull_from_device()
+        w = np.asarray(rg.vars["g"].values).ravel()
+        dense = np.zeros(n_pre * n_post, dtype=np.float32)
+        try:
+            rg.pull_connectivity_from_device()
+            pre = np.asarray(rg.get_sparse_pre_inds()); post = np.asarray(rg.get_sparse_post_inds())
+            dense[pre * n_post + post] = w[:len(pre)]
+        except Exception:      # dense real connection: same layout
+            dense[:] = w[:n_pre * n_post]
+        sg.vars["g"].values = dense
+        sg.vars["g"].push_to_device()

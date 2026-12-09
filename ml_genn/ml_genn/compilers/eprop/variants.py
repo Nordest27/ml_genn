@@ -615,6 +615,12 @@ class HiddenRuleConfig:
     relevance_pivot_decay: float = 0.999   # per step: trace and rate
     relevance_pivot_learn: bool = False    # spike_event step size x 2 R / (R + half)
     relevance_pivot_half: float = 0.5
+    relevance_pivot_channel: str = "back"  # "back": the forward synapses send the check into ISynBack (exclusive).
+                                           # "shadow" (2026-12-10): a weightless dense shadow group per forward
+                                           # connection (weights synced from the host) sends it into ISynRp, so the
+                                           # backward channel stays free for the hop (spike_back / event_credit)
+    relevance_hop_gate: bool = False       # servants: the spike_back send x the sender's own RpR (only relevant
+                                           # neurons pass their credit back); needs relevance_pivot channel shadow
     relevance_pivot_mode: str = "spike"    # "spike": checked at the sender's spikes, R = 1 - exp(-trace / rate) (per
                                            # spike). "pot" (2026-12-09): every step, would a spike of the sender NOW flip
                                            # the target (0 <= margin < |g|: V_post is read after the reset),
@@ -938,14 +944,20 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
-        if self.relevance_pivot or self.relevance_pivot_source:
+        if self.relevance_pivot_channel not in ("back", "shadow"):
+            raise ValueError("relevance_pivot_channel: 'back' or 'shadow'")
+        if self.relevance_hop_gate and not (self.relevance_pivot and self.relevance_pivot_channel == "shadow"
+                                            and self.spike_back):
+            raise ValueError("relevance_hop_gate gates the spike_back send by RpR: needs spike_back and relevance_pivot "
+                             "with relevance_pivot_channel 'shadow'")
+        if (self.relevance_pivot or self.relevance_pivot_source) and self.relevance_pivot_channel == "back":
             if (self.backprop != 0 or self.prop_back or self.latch_write_back or self.relevance_prop or self.spike_back
                     or self.relevance_rank or self.relevance_rank_source):
                 raise ValueError("relevance_pivot uses the backward channel (ISynBack): not with backprop, prop_back, "
                                  "latch_write_back, relevance_prop, spike_back or relevance_rank")
             if self.back_centre is not None:
                 raise ValueError("relevance_pivot: back_centre would centre the relevance trace")
-            if not 0.0 < self.relevance_pivot_decay < 1.0:
+        if (self.relevance_pivot or self.relevance_pivot_source) and not 0.0 < self.relevance_pivot_decay < 1.0:
                 raise ValueError("relevance_pivot_decay in (0, 1)")
         if self.relevance_pivot_mode not in ("spike", "pot"):
             raise ValueError("relevance_pivot_mode: 'spike' or 'pot'")

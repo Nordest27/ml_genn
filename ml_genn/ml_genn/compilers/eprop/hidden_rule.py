@@ -142,7 +142,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     write_back = send_back and use_write and cfg.latch_write_back      # route this latch's switches to the inputs
     spike_back = send_back and latch is None and cfg.spike_back           # route this neuron's spikes to the inputs
     rank_send = send_back and latch is None and (cfg.relevance_rank or cfg.relevance_rank_source)   # relevance traces
-    pivot_send = send_back and latch is None and (cfg.relevance_pivot or cfg.relevance_pivot_source)
+    pivot_send = (send_back and latch is None and (cfg.relevance_pivot or cfg.relevance_pivot_source)
+                  and cfg.relevance_pivot_channel == "back")
+    hop_gate = spike_back and cfg.relevance_hop_gate   # servants: only relevant senders pass their credit back
     prop_back = send_back and cfg.prop_back                            # pass on the learning signal it absorbs
     prop_hold = prop_back or (cfg.event_credit != 0 and cfg.event_credit_signal == "held")   # PropL: held, bounded
     prop_terms = cfg.prop_inject_terms if prop_back else []
@@ -285,7 +287,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     rgD = " * RelGate_post" if "drift" in rel_terms and cfg.drift != 0 else ""
     rgG = " * RelGate_post" if "gradient" in rel_terms and cfg.gradient != 0 else ""
     rgS = " * RelGate_post" if "send" in rel_terms else ""   # relevance-gated spike_back send
-    send_f = (f" * {_f(cfg.spike_back_gain)}" if cfg.spike_back_gain != 1.0 else "") + rgS + (" * RelR_post" if cfg.relevance_prop else "")
+    send_f = (f" * {_f(cfg.spike_back_gain)}" if cfg.spike_back_gain != 1.0 else "") + rgS + (" * RelR_post" if cfg.relevance_prop else "") + (" * RpR_post" if hop_gate else "")
     if rgD and cfg.homeostat != 0:
         raise NotImplementedError("relevance gating of the drift with the homeostat (which shares its trace)")
     if rgG and use_G and (route is LocalRoute.GRADIENT_TRACE or contrast_route is LocalRoute.GRADIENT_TRACE
@@ -454,7 +456,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["RelLG_post"] = "RelLG"
     if rank_send:
         post_refs["RkPR_post"] = "RkPR"
-    if pivot_send:
+    if pivot_send or hop_gate:
         post_refs["RpR_post"] = "RpR"
     if cfg.relevance_pivot_learn:
         post_refs["RpLG_post"] = "RpLG"

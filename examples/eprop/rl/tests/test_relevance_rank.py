@@ -119,3 +119,31 @@ def test_pivot_pot_neuron_has_no_rate_division():
 def test_pivot_validation(bad):
     with pytest.raises(ValueError):
         _rule({**BASE, **bad})
+
+
+def test_hop_gate_with_shadow_channel():
+    base = {**BASE, "spike_back": True, "event_credit": 1.0, "relevance_pivot": True,
+            "relevance_pivot_channel": "shadow"}
+    kw, code = _code(_rule({**base, "relevance_hop_gate": True}), send_back=True)
+    m = kw["model"]
+    assert "RpR_post" not in m["pre_spike_syn_code"]            # the pivot check runs on the shadow, not here
+    assert "addToPre(g * RpR_post" in m["post_spike_syn_code"]  # the hop send x the sender's relevance
+    kw, code = _code(_rule(base), send_back=True)
+    assert "RpR_post" not in kw["model"]["post_spike_syn_code"]
+    with pytest.raises(ValueError):    # the backward channel stays exclusive without the shadow
+        _rule({**BASE, "spike_back": True, "event_credit": 1.0, "relevance_pivot": True})
+    with pytest.raises(ValueError):
+        _rule({**BASE, "spike_back": True, "event_credit": 1.0, "relevance_pivot": True, "relevance_hop_gate": True})
+
+
+def test_shadow_neuron_reads_its_own_input():
+    from ml_genn.compilers.eprop.neuron_logic import add_relevance_pivot
+
+    class M:
+        def __init__(self): self.code = ""; self.vars = {}; self.inputs = []
+        def add_var(self, n, t, v): self.vars[n] = v
+        def add_additional_input_var(self, n, t, v): self.inputs.append(n)
+        def append_sim_code(self, c): self.code += c
+        def append_reset_code(self, c): pass
+    m = M(); add_relevance_pivot(m, 0.999, source=False, shadow=True)
+    assert "ISynRp" in m.inputs and "* ISynRp;" in m.code and "* Back;" not in m.code
