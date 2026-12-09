@@ -1,0 +1,8 @@
+ip  batches 1500  seeds 16  offsets U(0, 1.5)  R spike  target rate 0.05
+none     last fifth 0.609 +- 0.019  paired vs none +0.000 +- 0.000  rho L1 0.65  rho L2 0.95  live L2 silent 0.20  rate/step 0.0401  corr(rate L2, live) 0.11
+uniform  last fifth 0.600 +- 0.015  paired vs none -0.010 +- 0.015  rho L1 0.78  rho L2 0.97  live L2 silent 0.00  rate/step 0.0501  corr(rate L2, live) 0.10
+rel      last fifth 0.559 +- 0.021  paired vs none -0.050 +- 0.025  rho L1 0.83  rho L2 0.96  live L2 silent 0.07  rate/step 0.0501  corr(rate L2, live) 0.76
+ip  batches 1500  seeds 16  offsets U(0, 1.5)  R pot  target rate 0.05
+none     last fifth 0.609 +- 0.019  paired vs none +0.000 +- 0.000  rho L1 0.66  rho L2 0.97  live L2 silent 0.20  rate/step 0.0401  corr(rate L2, live) 0.11
+uniform  last fifth 0.600 +- 0.015  paired vs none -0.010 +- 0.015  rho L1 0.80  rho L2 0.97  live L2 silent 0.00  rate/step 0.0501  corr(rate L2, live) 0.10
+rel      last fifth 0.567 +- 0.022  paired vs none -0.042 +- 0.025  rho L1 0.86  rho L2 0.98  live L2 silent 0.00  rate/step 0.0502  corr(rate L2, live) 0.80
