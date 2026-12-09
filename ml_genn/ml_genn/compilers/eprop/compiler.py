@@ -997,7 +997,8 @@ StepRec[srI + 2] = PrevVal;
             if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
                 raise NotImplementedError("relevance_pivot supports ALIF neurons only")
             neuron_logic.add_relevance_pivot(model_copy, rule.relevance_pivot_decay, source=rule.relevance_pivot_source,
-                                             learn_half=rule.relevance_pivot_half if rule.relevance_pivot_learn else None)
+                                             learn_half=rule.relevance_pivot_half if rule.relevance_pivot_learn else None,
+                                             pot=rule.relevance_pivot_mode == "pot")
         if self.gamma_lambda is not None and (self.rule_for(pop).relevance_rank
                                               or self.rule_for(pop).relevance_rank_source):
             rule = self.rule_for(pop)   # local ranking relevance (the motor pools: the source, R~ 1)

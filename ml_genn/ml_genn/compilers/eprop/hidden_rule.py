@@ -691,7 +691,13 @@ else {
             pre_spike_syn += "\nLatchFresh += eps;"
     else:
         pre_spike_syn = "addToPost(g);"
-    if pivot_send:   # could this spike flip the target? (not refractory, its threshold within |g| above its noisy V)
+    pivot_pot = pivot_send and cfg.relevance_pivot_mode == "pot"
+    # V_post here is after this step's reset, so a target is never above threshold: both signs test "within |g|
+    # below threshold" (one spike could push it over or, inhibitory, hold it back), as the per-spike check
+    pivot_pot_line = ("{\nconst scalar pvM = Vthresh_post + Beta_post * A_post - V_post;   // margin to threshold\n"
+                      "addToPre((RefracTime_post <= 0.0 && pvM >= 0.0 && pvM < fabs(g))"
+                      " ? RpR_post : 0.0);\n}")
+    if pivot_send and not pivot_pot:   # could this spike flip the target? (not refractory, threshold within |g| above V)
         pre_spike_syn += ("\naddToPre((RefracTime_post <= 0.0 && (Vthresh_post + Beta_post * A_post - V_post) < fabs(g))"
                           " ? RpR_post : 0.0);")
     if rank_send:   # this spike reached the target: its relevance x sensitivity, through |g|, into the sender's trace
@@ -1133,6 +1139,8 @@ else {
                           cfg, optimiser, td_lambda, dg_terms=[x for x in dg if "RLEventBackTrace" not in x],
                           local_params=local_params, refrac_gated=refrac_gated, spike_back=spike_back,
                           receive=use_wc, send_f=send_f)
+    if pivot_pot:   # every step (the event-driven rule keeps only this per-step line)
+        model["synapse_dynamics_code"] = (model.get("synapse_dynamics_code", "") + "\n" + pivot_pot_line).strip()
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,
                 dynamic_params=["LogSynSig"] if (weight_noise and cfg.const_syn_sigma) else [],
                 pre_var_vals=pre_var_vals, post_var_vals=post_var_vals,

@@ -615,6 +615,10 @@ class HiddenRuleConfig:
     relevance_pivot_decay: float = 0.999   # per step: trace and rate
     relevance_pivot_learn: bool = False    # spike_event step size x 2 R / (R + half)
     relevance_pivot_half: float = 0.5
+    relevance_pivot_mode: str = "spike"    # "spike": checked at the sender's spikes, R = 1 - exp(-trace / rate) (per
+                                           # spike). "pot" (2026-12-09): every step, would a spike of the sender NOW flip
+                                           # the target (0 <= margin < |g|: V_post is read after the reset),
+                                           # R = 1 - exp(-trace) - defined for silent senders (per-step synapse sweep)
     back_centre: Optional[float] = None    # receiver: centre the arriving backward signal on its running mean,
                                      # Back <- Back - BackMean, BackMean <- d BackMean + (1 - d) Back (d this decay per
                                      # step; None: raw). Equals each sender sending g (z - its rate) when the weights move
@@ -943,6 +947,8 @@ class HiddenRuleConfig:
                 raise ValueError("relevance_pivot: back_centre would centre the relevance trace")
             if not 0.0 < self.relevance_pivot_decay < 1.0:
                 raise ValueError("relevance_pivot_decay in (0, 1)")
+        if self.relevance_pivot_mode not in ("spike", "pot"):
+            raise ValueError("relevance_pivot_mode: 'spike' or 'pot'")
         if self.relevance_rewire and not self.relevance_pivot:
             raise ValueError("relevance_rewire reads the targets' RpR: needs relevance_pivot")
         if self.relevance_rewire and not (0.0 < self.relevance_rewire_p <= 1.0 and self.relevance_rewire_init >= 0.0):

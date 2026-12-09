@@ -88,6 +88,30 @@ def test_pivot_send_and_gate():
     assert "RpR_post" in kw["model"]["pre_spike_syn_code"] and "RpLG_post" not in code
 
 
+def test_pivot_pot_sends_every_step():
+    kw, code = _code(_rule({**BASE, "relevance_pivot": True, "relevance_pivot_mode": "pot"}), send_back=True)
+    m = kw["model"]
+    assert "RpR_post" not in m["pre_spike_syn_code"]
+    dyn = m["synapse_dynamics_code"]
+    assert "pvM >= 0.0 && pvM < fabs(g)" in dyn and "? RpR_post : 0.0" in dyn
+    with pytest.raises(ValueError):
+        _rule({**BASE, "relevance_pivot": True, "relevance_pivot_mode": "bogus"})
+
+
+def test_pivot_pot_neuron_has_no_rate_division():
+    from ml_genn.compilers.eprop.neuron_logic import add_relevance_pivot
+
+    class M:
+        def __init__(self): self.code = ""; self.vars = {}
+        def add_var(self, n, t, v): self.vars[n] = v
+        def append_sim_code(self, c): self.code += c
+        def append_reset_code(self, c): pass
+    m = M(); add_relevance_pivot(m, 0.999, source=False, pot=True)
+    assert "RpR = 1.0 - exp(-RpT);" in m.code
+    m = M(); add_relevance_pivot(m, 0.999, source=False)
+    assert "exp(-RpT / fmax(RpRate, 1e-3))" in m.code
+
+
 @pytest.mark.parametrize("bad", [{"relevance_pivot": True, "spike_back": True},
                                  {"relevance_pivot": True, "relevance_rank": True},
                                  {"relevance_pivot": True, "relevance_pivot_source": True},

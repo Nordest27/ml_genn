@@ -488,7 +488,7 @@ def add_relevance_rank(model_copy, decay, k, source):
     model_copy.append_reset_code("RkZ = 1.0;")
 
 
-def add_relevance_pivot(model_copy, decay, source, learn_half=None):
+def add_relevance_pivot(model_copy, decay, source, learn_half=None, pot=False):
     """Pivotal-spike relevance (rule.relevance_pivot). RpRate <- slow mean of the neuron's spikes. Not source: RpT <-
     slow mean of Back (at its spikes, the sum of R_k over the targets its spike could have flipped), RpR = 1 -
     exp(-RpT / rate) (noisy-OR of the per-spike sum). Source (motor pools): RpR = 1. learn_half: RpLG = 2 R / (R + half)."""
@@ -505,6 +505,8 @@ def add_relevance_pivot(model_copy, decay, source, learn_half=None):
         RpT = {d!r} * RpT + {1.0 - d!r} * Back;
         RpR = 1.0 - exp(-RpT / fmax(RpRate, 1e-3));
         """
+        if pot:   # Back is sent every step (would a spike now flip the target): a per-step rate already
+            code = code.replace("exp(-RpT / fmax(RpRate, 1e-3))", "exp(-RpT)")
     if learn_half is not None:
         model_copy.add_var("RpLG", "scalar", 1.0)
         code += f"RpLG = 2.0 * RpR / (RpR + {float(learn_half)!r});\n"

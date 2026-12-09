@@ -282,6 +282,10 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
             and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire)
             and compiler.rule_for(conn.source()).relevance_pivot):   # pivotal-spike relevance, at the source's spikes
         send_back = True
+        src_mode = compiler.rule_for(conn.source()).relevance_pivot_mode
+        if src_mode != rule.relevance_pivot_mode:   # how the check is sent is the sender's (R's owner) choice
+            from dataclasses import replace as _replace
+            rule = _replace(rule, relevance_pivot_mode=src_mode)
     if (compiler.gamma_lambda is not None and (rule.relevance_rank or rule.relevance_rank_source)
             and isinstance(target_neuron, AdaptiveLeakyIntegrateFire)
             and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire)
