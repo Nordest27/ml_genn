@@ -125,7 +125,25 @@ def episode(net, rng_ep, bits, *, silence=None, learn=None):
         # online propagated relevance: this step's arrivals (sent last step), then this step's sends
         for l in range(L):
             back = hop[l]
+            if learn["bc"] is not None:   # receiver centring (back_centre): arrivals minus their running mean
+                raw = back.mean(0)
+                back = back - learn["BM"][l][None, :]
+                learn["BM"][l] = learn["bc"] * learn["BM"][l] + (1 - learn["bc"]) * raw
             learn["MS"][l] = learn["d"] * learn["MS"][l] + (1 - learn["d"]) * (back * back).mean(0)
+        if learn["lrp"]:   # conserved (LRP-style): sender k splits z_k R_k over its inputs j in proportion to
+            # |w_kj| zbar_j / sum_i |w_ki| zbar_i (local to k); output neurons hold R 1; LR = slow mean of arrivals
+            # event conservation: a spike carries R_k / rate_k, so the expected amount passed on is R_k
+            learn["Ro"] = 0.999 * learn["Ro"] + 0.001 * zo.mean(0)
+            for l in range(L):
+                learn["Rate"][l] = 0.999 * learn["Rate"][l] + 0.001 * z[l].mean(0)
+            sz, sR, sW, tr = zo / np.maximum(learn["Ro"], 1e-3), np.ones(2), Wo, zbo
+            for l in range(L - 1, -1, -1):
+                contrib = np.abs(sW)[None, :, :] * tr[:, None, :]
+                frac = contrib / (contrib.sum(2, keepdims=True) + 1e-9)
+                arr = ((sz * sR[None, :])[:, :, None] * frac).sum(1)
+                learn["LR"][l] = learn["d"] * learn["LR"][l] + (1 - learn["d"]) * arr.mean(0)
+                if l > 0:
+                    sz, sR, sW, tr = z[l] / np.maximum(learn["Rate"][l], 1e-3), learn["LR"][l], W[l], zbar[l]
         hop = [None] * L
         hop[L - 1] = zo @ Wo                                           # output neurons send at R 1
         for l in range(L - 1):
@@ -178,7 +196,10 @@ def run(args):
     opt = [Adam(w.shape, lr) for w in net.W]
     opto = Adam(net.Wo.shape, lr)
     learn = {"rule": rule, "send": opts.get("send", False), "d": opts.get("decay", 0.999),
-             "MS": [np.zeros(H) for _ in range(L)], "R": [np.ones(H) for _ in range(L)]}
+             "MS": [np.zeros(H) for _ in range(L)], "R": [np.ones(H) for _ in range(L)],
+             "bc": opts.get("back_centre"), "BM": [np.zeros(H) for _ in range(L)],
+             "lrp": True, "LR": [np.zeros(H) for _ in range(L)], "Ro": np.full(2, 0.1),
+             "Rate": [np.full(H, 0.1) for _ in range(L)]}
     scale = None
     calib = opts.get("calib", 100)
     gate_on, pw = opts.get("learn", False), 4.0
@@ -214,7 +235,9 @@ def run(args):
     rho_live = [spearman(learn["R"][l][net.live[l]], tr[l][net.live[l]]) for l in range(L)]
     live_dead = [(learn["R"][l][net.live[l]].mean(), learn["R"][l][~net.live[l]].mean()) for l in range(L)]
     n = max(1, len(acc) // 10)
-    return float(np.mean(acc[-n:])), rho, live_dead, rho_live
+    rho_lrp = [spearman(learn["LR"][l], tr[l]) for l in range(L)]
+    rho_lrp_live = [spearman(learn["LR"][l][net.live[l]], tr[l][net.live[l]]) for l in range(L)]
+    return float(np.mean(acc[-n:])), rho, live_dead, rho_live, rho_lrp, rho_lrp_live, [x.sum() for x in learn["LR"]]
 
 
 if __name__ == "__main__":
