@@ -58,6 +58,9 @@ def run(args):
     rate = [np.full(H, 0.05) for _ in range(L)]
     base, acc = 0.5, []
     every, p = opts.get("every", 25), opts.get("p", 0.2)
+    cost, cost_mode = opts.get("cost", 0.0), opts.get("cost_mode", "uniform")
+    nbar = [np.zeros(H) for _ in range(L)]
+    spk = []
     for bi in range(batches):
         pid = rng.integers(0, NPAT, B)
         rin = pats[pid]
@@ -68,6 +71,7 @@ def run(args):
         zin = [np.zeros((B, sizes[l])) for l in range(L)]
         el = [np.zeros((B,) + w.shape) for w in W]
         vo, zo, count = np.zeros((B, 2)), np.zeros((B, 2)), np.zeros((B, 2))
+        nsp = [np.zeros((B, H)) for _ in range(L)]
         for t in range(T):
             inp = (rng.random((B, NIN)) < rin).astype(float)
             effs, us = [], []
@@ -80,6 +84,7 @@ def run(args):
                 z[l] = (u < pr).astype(float)
                 el[l] += ((z[l] - pr) / NOISE)[:, :, None] * zin[l][:, None, :]
                 a[l] = RHO * a[l] + z[l]
+                nsp[l] += z[l]
                 effs.append(eff); us.append(u)
                 inp = z[l]
             vo = ALPHA * vo + inp @ Wo.T - zo * THR
@@ -101,8 +106,17 @@ def run(args):
         acc.append(r.mean())
         delta = r - base
         base = 0.99 * base + 0.01 * r.mean()
+        spk.append(np.mean([n.mean() / T for n in nsp]))
         for l in range(L):
-            opt[l].step(W[l], (delta[:, None, None] * el[l]).mean(0))
+            sig_l = delta[:, None]
+            if cost > 0.0:
+                mR = R[l].mean() + 1e-9
+                cw = {"uniform": np.ones(H), "rel": 1.0 - R[l], "anti": R[l],
+                      "ratio": 2.0 * mR / (R[l] + mR),                      # 2 at R 0, 1 at the mean, -> 0 for large R
+                      "rank": 2.0 * (1.0 - np.argsort(np.argsort(R[l])) / (H - 1.0))}[cost_mode]   # 2 .. 0, mean 1
+                sig_l = sig_l - cost * cw[None, :] * (nsp[l] - nbar[l][None, :])
+                nbar[l] = 0.99 * nbar[l] + 0.01 * nsp[l].mean(0)
+            opt[l].step(W[l], (sig_l[:, :, None] * el[l]).mean(0))
         W[1] *= C
         if mode != "none" and bi > 0 and bi % every == 0:
             for j in range(H):
@@ -123,8 +137,34 @@ def run(args):
     acc = np.array(acc)
     n = len(acc)
     frac_live = (C & live2[:, None]).sum() / C.sum()
-    return float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live)
+    return (float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live), float(np.mean(spk[-n // 5:])),
+            float(np.corrcoef(R[1], live2)[0, 1]), float(np.median(R[0])), float(np.median(R[1])))
 
+
+def cost_main(batches, NS, c):
+    """Relevance-weighted spike cost (no rewiring): each hidden unit's own spike count (centred by its running mean)
+    is subtracted from the reward it learns from, scaled by c x {1, 1 - R, R}."""
+    conds = [("none", {}), ("uniform", {"cost": c}), ("rel", {"cost": c, "cost_mode": "rel"}),
+             ("anti", {"cost": c, "cost_mode": "anti"}), ("ratio", {"cost": c, "cost_mode": "ratio"}),
+             ("rank", {"cost": c, "cost_mode": "rank"})]
+    jobs = [("none", s, batches, o) for _, o in conds for s in range(NS)]
+    with Pool(22) as pool:
+        res = pool.map(run, jobs)
+    ref = np.array(res[:NS])
+    print(f"cost {c}  batches {batches}  seeds {NS}")
+    for i, (m, _) in enumerate(conds):
+        ch = np.array(res[i * NS:(i + 1) * NS])
+        mu, se = ch.mean(0), ch.std(0, ddof=1) / np.sqrt(NS)
+        dif = ch[:, 1] - ref[:, 1]
+        print(f"{m:8s} last fifth {mu[1]:.3f} +- {se[1]:.3f}  paired vs none {dif.mean():+.3f} +- "
+              f"{dif.std(ddof=1) / np.sqrt(NS) if i else 0:.3f}   rate/step {mu[3]:.4f} +- {se[3]:.4f}   "
+              f"corr(R2, live) {mu[4]:.2f}  median R L1 {mu[5]:.3f} L2 {mu[6]:.3f}", flush=True)
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "cost":
+    for c in [float(x) for x in sys.argv[4].split(",")]:
+        cost_main(int(sys.argv[2]), int(sys.argv[3]), c)
+    sys.exit(0)
 
 if __name__ == "__main__":
     batches = int(sys.argv[1]) if len(sys.argv) > 1 else 1500

@@ -1,0 +1,15 @@
+cost 0.01  batches 1500  seeds 16
+none     last fifth 0.596 +- 0.023  paired vs none +0.000 +- 0.000   rate/step 0.0754 +- 0.0024   corr(R2, live) 0.76
+uniform  last fifth 0.579 +- 0.018  paired vs none -0.017 +- 0.007   rate/step 0.0468 +- 0.0012   corr(R2, live) 0.74
+rel      last fifth 0.585 +- 0.020  paired vs none -0.012 +- 0.006   rate/step 0.0483 +- 0.0014   corr(R2, live) 0.75
+anti     last fifth 0.596 +- 0.022  paired vs none +0.000 +- 0.003   rate/step 0.0735 +- 0.0024   corr(R2, live) 0.76
+cost 0.03  batches 1500  seeds 16
+none     last fifth 0.596 +- 0.023  paired vs none +0.000 +- 0.000   rate/step 0.0754 +- 0.0024   corr(R2, live) 0.76
+uniform  last fifth 0.547 +- 0.012  paired vs none -0.049 +- 0.013   rate/step 0.0247 +- 0.0005   corr(R2, live) 0.73
+rel      last fifth 0.551 +- 0.013  paired vs none -0.045 +- 0.013   rate/step 0.0254 +- 0.0005   corr(R2, live) 0.73
+anti     last fifth 0.589 +- 0.020  paired vs none -0.008 +- 0.005   rate/step 0.0714 +- 0.0024   corr(R2, live) 0.75
+cost 0.1  batches 1500  seeds 16
+none     last fifth 0.596 +- 0.023  paired vs none +0.000 +- 0.000   rate/step 0.0754 +- 0.0024   corr(R2, live) 0.76
+uniform  last fifth 0.503 +- 0.005  paired vs none -0.093 +- 0.021   rate/step 0.0152 +- 0.0001   corr(R2, live) 0.71
+rel      last fifth 0.503 +- 0.005  paired vs none -0.093 +- 0.021   rate/step 0.0153 +- 0.0001   corr(R2, live) 0.71
+anti     last fifth 0.576 +- 0.018  paired vs none -0.020 +- 0.007   rate/step 0.0671 +- 0.0023   corr(R2, live) 0.72
