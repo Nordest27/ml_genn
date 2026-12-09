@@ -377,6 +377,9 @@ class NetworkSpec:
                                      # (default sources: every hidden population, k 16, self_k 0). Each wiring is made
                                      # twice, with the same sources: relevance connections (ISynRel) and their placebo
                                      # twins (ISynRelP), weights 0
+    rank: Optional[dict] = None      # local ranking partners (hidden_rule.relevance_rank): {"pops": [labels], "k": 8,
+                                     # "seed": 0} - every neuron of the listed populations gets exactly k weightless
+                                     # connections from random other neurons of all of them (ISynRank)
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
@@ -1080,6 +1083,8 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
         add_credit_connections(built, spec.credit)
     if spec.relevance is not None:
         add_relevance_connections(built, spec.relevance)
+    if spec.rank is not None:
+        add_rank_connections(built, spec.rank)
     return built
 
 
@@ -1152,7 +1157,7 @@ def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
     special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo")
+               "is_relevance", "is_relevance_placebo", "is_rank")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1224,7 +1229,7 @@ def add_reward_links(built, cfg, spec=None):
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
         special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo")
+               "is_relevance", "is_relevance_placebo", "is_rank")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1474,6 +1479,43 @@ def add_relevance_connections(built, cfg):
                 c.is_relevance = True
                 c = Connection(src, tgt, Explicit(pre, post, 0.0), name=f"{name}_placebo")
                 c.is_relevance_placebo = True
+
+
+def add_rank_connections(built, cfg):
+    """Local ranking partners (see NetworkSpec.rank): every neuron of the listed populations gets exactly k incoming
+    weightless connections (is_rank, ISynRank) from neurons drawn uniformly at random from all of them (not itself),
+    so its partners are a random sample of the whole ranked network and their mean is the sum / k."""
+    from ml_genn.connectivity import Explicit
+    unknown = set(cfg) - {"pops", "k", "seed"}
+    if unknown:
+        raise KeyError(f"network.rank: unknown keys {sorted(unknown)}")
+    by_label = {lab: pop for pop, lab in built.labels.items()}
+    labs = list(cfg["pops"])
+    missing = [lab for lab in labs if lab not in by_label]
+    if missing:
+        raise KeyError(f"network.rank: unknown populations {missing} (have {sorted(by_label)})")
+    pops = [by_label[lab] for lab in labs]
+    sizes = [int(np.prod(p.shape)) for p in pops]
+    off = np.concatenate([[0], np.cumsum(sizes)])
+    n, k = int(off[-1]), int(cfg.get("k", 8))
+    if k >= n:
+        raise ValueError(f"network.rank: k {k} must be below the number of ranked neurons {n}")
+    rng = np.random.default_rng(int(cfg.get("seed", 0)))
+    src = np.empty((n, k), dtype=np.int64)
+    for i in range(n):
+        others = rng.choice(n - 1, k, replace=False)
+        src[i] = others + (others >= i)            # skip the neuron itself
+    tgt = np.repeat(np.arange(n), k)
+    src = src.ravel()
+    with built.network:
+        for a, pa in enumerate(pops):
+            for b, pb in enumerate(pops):
+                m = (src >= off[a]) & (src < off[a + 1]) & (tgt >= off[b]) & (tgt < off[b + 1])
+                if not m.any():
+                    continue
+                c = Connection(pa, pb, Explicit(src[m] - off[a], tgt[m] - off[b], 0.0),
+                               name=f"rank_{labs[a]}_to_{labs[b]}")
+                c.is_rank = True
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -1759,7 +1801,7 @@ def add_threshold_twins(built, spec, seed=12345):
     from ml_genn.connectivity import Explicit
     rng = np.random.default_rng(seed)
     skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold",
-            "is_relevance", "is_relevance_placebo")
+            "is_relevance", "is_relevance_placebo", "is_rank")
     with built.network:
         for k, ls in enumerate(spec.layers):
             if ls.dual is None:

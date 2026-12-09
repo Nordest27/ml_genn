@@ -1,0 +1,78 @@
+"""Local ranking relevance (hidden_rule.relevance_rank, network.rank; 2026-12-09, user): the sender's synapses send
+|g| x the target's RkPR back at the sender's spikes; R~ = 2 ps / (ps + partner mean) from K random weightless partners.
+Toy evidence: toys/relprop_rec_toy.py (bounded at any K, ranks as well as the conserved split with loops)."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+def _rule(d):
+    from ml_genn.compilers.eprop.variants import hidden_rule_from_dict
+    return hidden_rule_from_dict(d)
+
+
+def _code(cfg, send_back=False):
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    kw = build_td_hidden_model(cfg, c_reg=0.0, alpha=0.9, rho=0.97, f_target=0.01, alpha_fav=0.999, v_thresh=1.0,
+                               td_lambda=0.99, send_back=send_back)
+    return kw, "\n".join(v for v in kw["model"].values() if isinstance(v, str))
+
+
+BASE = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "local": None, "spike_write": 1.0,
+        "spike_write_lambda": 0.999, "spike_event": True, "spike_cost_det": 0.03,
+        "spike_cost_det_tau": None}
+
+
+def test_rank_send_and_gate():
+    kw, code = _code(_rule({**BASE, "relevance_rank": True, "relevance_rank_learn": True}), send_back=True)
+    assert "addToPre(fabs(g) * RkPR_post);" in kw["model"]["pre_spike_syn_code"]
+    assert "SWAlpha * RkR_post *" in code
+    assert kw["post_neuron_var_refs"]["RkPR_post"] == "RkPR"
+    _, code0 = _code(_rule(BASE), send_back=True)       # off: nothing sent, step size unchanged
+    assert "RkPR" not in code0 and "RkR_post" not in code0
+
+
+def test_rank_source_sends_without_gate():
+    kw, code = _code(_rule({**BASE, "relevance_rank_source": True}), send_back=True)
+    assert "addToPre(fabs(g) * RkPR_post);" in kw["model"]["pre_spike_syn_code"]
+    assert "RkR_post" not in code
+
+
+@pytest.mark.parametrize("bad", [{"relevance_rank": True, "spike_back": True},
+                                 {"relevance_rank_source": True, "spike_back": True},
+                                 {"relevance_rank": True, "relevance_rank_source": True},
+                                 {"relevance_rank": True, "back_centre": 0.99},
+                                 {"relevance_rank_learn": True}])
+def test_rank_validation(bad):
+    with pytest.raises(ValueError):
+        _rule({**BASE, **bad})
+
+
+def test_rank_partners_exactly_k():
+    from ml_genn import Network, Population
+    from ml_genn.neurons import AdaptiveLeakyIntegrateFire
+    from rl.agent import network as SN
+
+    class Built:
+        pass
+    b = Built()
+    b.network = Network()
+    with b.network:
+        pa = Population(AdaptiveLeakyIntegrateFire(), 30)
+        pb = Population(AdaptiveLeakyIntegrateFire(), 20)
+    b.labels = {pa: "A", pb: "B"}
+    SN.add_rank_connections(b, {"pops": ["A", "B"], "k": 5, "seed": 1})
+    conns = [c for c in b.network.connections if getattr(c, "is_rank", False)]
+    indeg = {"A": np.zeros(30, int), "B": np.zeros(20, int)}
+    for c in conns:
+        src, tgt = b.labels[c.source()], b.labels[c.target()]
+        pre, post = np.asarray(c.connectivity.pre_ind), np.asarray(c.connectivity.post_ind)
+        np.add.at(indeg[tgt], post, 1)
+        if src == tgt:
+            assert not np.any(pre == post), "a neuron is its own partner"
+    assert all((v == 5).all() for v in indeg.values())
+    assert {b.labels[c.source()] for c in conns} == {"A", "B"}      # partners from the whole ranked set

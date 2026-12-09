@@ -520,6 +520,7 @@ class EPropCompiler(Compiler):
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
         compile_state.relevance_placebo_connections = []
+        compile_state.rank_connections = []
         # relevance connections: each target population's mean relevance in-degree per neuron (real connections; the
         # placebo twins have the same), which normalises their LMS step (relevance_eta is the step per neuron)
         self._relevance_fanin = {}
@@ -568,6 +569,7 @@ class EPropCompiler(Compiler):
             tgt = c.target()
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
+                    or getattr(c, "is_rank", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -745,6 +747,15 @@ StepRec[srI + 2] = PrevVal;
                 param_vals={"Alpha": alpha, "Eta": self.rule_for(target_pop).credit_eta},
                 var_vals={"g": connect_snippet.weight}, pre_var_vals={"ZFilter": 0.0},
                 post_neuron_var_refs={"CreditY_post": "CreditY", "CreditL_post": "CreditL"})
+        if getattr(conn, "is_rank", False):
+            # local ranking partners: weightless; at the source's spike its per-spike carrier RkS goes to the target
+            if (self.gamma_lambda is None or not self.rule_for(target_pop).relevance_rank
+                    or not self.rule_for(conn.source()).relevance_rank):
+                raise ValueError(f"{conn.name}: rank connections need relevance_rank on both populations")
+            compile_state.rank_connections.append(conn)
+            return WeightUpdateModel(model={"pre_neuron_var_refs": [("RkS_pre", "scalar")],
+                                            "pre_spike_syn_code": "addToPost(RkS_pre);"},
+                                     pre_neuron_var_refs={"RkS_pre": "RkS"})
         placebo = getattr(conn, "is_relevance_placebo", False)
         if getattr(conn, "is_relevance", False) or placebo:
             # relevance connection: u learns to predict the target's relevance target RelY (placebo: RelYP)
@@ -879,7 +890,7 @@ StepRec[srI + 2] = PrevVal;
             model_copy.append_reset_code("SpkCount += 1.0;")
 
         if self.gamma_lambda is not None:
-            any_backprop = any(r.backprop != 0 or r.event_credit != 0 or r.prop_back
+            any_backprop = any(r.backprop != 0 or r.event_credit != 0 or r.prop_back or r.relevance_rank
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)
@@ -979,6 +990,13 @@ StepRec[srI + 2] = PrevVal;
                                             rule.relevance_prop_max,
                                             learn=((rule.relevance_prop_half, rule.relevance_prop_power)
                                                    if rule.relevance_prop_learn else None))
+        if self.gamma_lambda is not None and (self.rule_for(pop).relevance_rank
+                                              or self.rule_for(pop).relevance_rank_source):
+            rule = self.rule_for(pop)   # local ranking relevance (the motor pools: the source, R~ 1)
+            if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+                raise NotImplementedError("relevance_rank supports ALIF neurons only")
+            neuron_logic.add_relevance_rank(model_copy, rule.relevance_rank_decay, rule.relevance_rank_k,
+                                            source=rule.relevance_rank_source)
         if self.gamma_lambda is not None and self.rule_for(pop).pool_noise:
             neuron_logic.add_pool_noise(model_copy)
         if self.gamma_lambda is not None and self.rule_for(pop).route != 0:
@@ -1155,6 +1173,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynCredit"
         for c in getattr(compile_state, "relevance_connections", []):
             connection_populations[c].post_target_var = "ISynRel"
+        for c in getattr(compile_state, "rank_connections", []):
+            connection_populations[c].post_target_var = "ISynRank"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):

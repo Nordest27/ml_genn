@@ -588,6 +588,15 @@ class HiddenRuleConfig:
                                      # 2 R^p / (R^p + half^p): 1 at R = half, up to 2 for relevant, towards 0 for idle
     relevance_prop_half: float = 1.0
     relevance_prop_power: float = 4.0
+    relevance_rank: bool = False     # local ranking relevance (2026-12-09, user): at this neuron's spikes each outgoing
+                                     # synapse sends |g| x the target's RkPR (= psibar R~) back into its trace (ISynBack);
+                                     # per-spike value ps = slow trace / rate; RkR (R~) = 2 ps / (ps + mean of K random
+                                     # partners' ps) in [0, 2), 1 = average (partners: network.rank, weightless, ISynRank).
+                                     # Uses the backward channel: not with spike_back / backprop / prop_back.
+    relevance_rank_source: bool = False   # this population is where relevance starts (the motor pools): R~ = 1
+    relevance_rank_decay: float = 0.999   # per step: trace, partner mean, psibar and rate
+    relevance_rank_k: int = 8             # random partners per neuron (must match network.rank.k)
+    relevance_rank_learn: bool = False    # spike_event step size x R~ (relevant neurons learn faster)
     back_centre: Optional[float] = None    # receiver: centre the arriving backward signal on its running mean,
                                      # Back <- Back - BackMean, BackMean <- d BackMean + (1 - d) Back (d this decay per
                                      # step; None: raw). Equals each sender sending g (z - its rate) when the weights move
@@ -907,6 +916,20 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.relevance_rank or self.relevance_rank_source:
+            if self.backprop != 0 or self.prop_back or self.latch_write_back or self.relevance_prop:
+                raise ValueError("relevance_rank uses the backward channel (ISynBack): not with backprop, prop_back, "
+                                 "latch_write_back or relevance_prop")
+            if self.spike_back:
+                raise ValueError("relevance_rank uses the backward channel (ISynBack): not with spike_back")
+            if self.back_centre is not None:
+                raise ValueError("relevance_rank: back_centre would centre the relevance trace")
+            if not 0.0 < self.relevance_rank_decay < 1.0 or self.relevance_rank_k < 1:
+                raise ValueError("relevance_rank_decay in (0, 1), relevance_rank_k >= 1")
+        if self.relevance_rank and self.relevance_rank_source:
+            raise ValueError("relevance_rank_source is the fixed R~ 1 end: not also relevance_rank")
+        if self.relevance_rank_learn and not (self.relevance_rank and self.spike_event):
+            raise ValueError("relevance_rank_learn gates the spike_event step size: needs relevance_rank and spike_event")
         if self.back_centre is not None and not 0.0 < self.back_centre < 1.0:
             raise ValueError("back_centre is a per-step decay in (0, 1)")
         if self.relevance_prop and not self.spike_back:

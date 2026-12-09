@@ -451,6 +451,43 @@ def add_relevance_prop(model_copy, decay, scale, rmax, learn=None):
         model_copy.append_sim_code(f"RelLG = 2.0 / (1.0 + pow({half!r} / fmax(RelR, 1e-12), {pw!r}));")
 
 
+def add_relevance_rank(model_copy, decay, k, source):
+    """Local ranking relevance (rule.relevance_rank). Every step: RkPsi <- slow mean of the neuron's own surrogate
+    derivative, RkRate <- slow mean of its spikes. Ranked neurons (not source): RkTr <- slow mean of Back (the sum of
+    |g| RkPR_k over the targets its spikes reached, sent by their synapses at its spikes), ps = RkTr / rate (the
+    per-spike value), RkNb <- slow mean of ISynRank (its K random partners' RkS = ps / rate, sent at their spikes, so
+    E = sum of their ps), R~ = RkR = 2 ps / (ps + RkNb / K) (1 when both are 0). Source (motor pools): RkR = 1.
+    RkPR = RkPsi RkR is what its incoming synapses send back."""
+    d = float(decay)
+    for n, v in (("RkPsi", 0.0), ("RkRate", 0.02), ("RkZ", 0.0), ("RkR", 1.0), ("RkPR", 0.0)):
+        model_copy.add_var(n, "scalar", v)
+    code = f"""
+        {{
+        const scalar rkPsi = (1.0 / Vthresh) * 0.3 * fmax(0.0, 1.0 - fabs((V - (Vthresh + (Beta * A))) / Vthresh));
+        RkPsi = {d!r} * RkPsi + {1.0 - d!r} * rkPsi;
+        RkRate = {d!r} * RkRate + {1.0 - d!r} * RkZ;
+        RkZ = 0.0;
+        """
+    if not source:
+        model_copy.add_additional_input_var("ISynRank", "scalar", 0.0)
+        for n in ("RkTr", "RkNb", "RkS"):
+            model_copy.add_var(n, "scalar", 0.0)
+        code += f"""
+        RkTr = {d!r} * RkTr + {1.0 - d!r} * Back;
+        RkNb = {d!r} * RkNb + {1.0 - d!r} * ISynRank;
+        const scalar rkPs = RkTr / fmax(RkRate, 1e-3);
+        const scalar rkSum = rkPs + RkNb / {float(k)!r};
+        RkR = (rkSum > 1e-12) ? 2.0 * rkPs / rkSum : 1.0;
+        RkS = rkPs / fmax(RkRate, 1e-3);
+        """
+    code += """
+        RkPR = RkPsi * RkR;
+        }
+        """
+    model_copy.append_sim_code(code)
+    model_copy.append_reset_code("RkZ = 1.0;")
+
+
 def add_frustration_noise(model_copy, k, tau, dt):
     """Global frustration gain on the credited noise: Frust <- d Frust + (1 - d) max(0, -(TdE + PRew)) and the
     sample just drawn becomes Noise1 * (1 + k Frust). Appended after the RL input refs, so TdE/PRew are this
