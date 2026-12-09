@@ -1109,7 +1109,9 @@ else {
         model["post_neuron_var_refs"] = [(k, "scalar") for k in post_refs]
     if cfg.spike_event and latch is None:
         _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
-                          cfg, optimiser, td_lambda, dg_terms=dg, local_params=local_params, refrac_gated=refrac_gated)
+                          cfg, optimiser, td_lambda, dg_terms=[x for x in dg if "RLEventBackTrace" not in x],
+                          local_params=local_params, refrac_gated=refrac_gated, spike_back=spike_back,
+                          receive=use_wc)
     return dict(model=model, param_vals=param_vals, var_vals=var_vals,
                 dynamic_params=["LogSynSig"] if (weight_noise and cfg.const_syn_sigma) else [],
                 pre_var_vals=pre_var_vals, post_var_vals=post_var_vals,
@@ -1117,20 +1119,36 @@ else {
 
 
 def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
-                      cfg, optimiser, td_lambda, *, dg_terms, local_params, refrac_gated):
+                      cfg, optimiser, td_lambda, *, dg_terms, local_params, refrac_gated, spike_back=False,
+                      receive=False):
     """spike_event: replace the per-step synapse dynamics by work done only at postsynaptic spikes (in place).
 
     Per postsynaptic neuron, every step: SwK += SwLam * delta; SwLam *= l (the delta since its last spike, each
     weighted by the decay its synapses' traces have reached). At its spike: SwKp/SwLp/SwPsi snapshot them and they
     restart. Per incoming synapse at that spike (post_spike_syn_code): credit -T * SwKp, then T <- SwLp T + e with
     e = SwPsi * ZFilter, cost + C e, then a lazy Adam (or SGD) step on g. This equals the per-step spike_write
-    (without epsA) for the trace and its credit; the optimiser differs (Adam, applied at the neuron's spikes)."""
+    (without epsA) for the trace and its credit; the optimiser differs (Adam, applied at the neuron's spikes).
+
+    spike_back (sender): at the spike every incoming synapse also sends g to its presynaptic neuron (addToPre in the
+    post-spike code; arrives as Back the next step), so the routed one-step hop costs nothing between spikes.
+    event_credit (receiver, signal "back"): the routed arrivals credit this neuron's spike trace T on a second trace
+    R <- l (R + Back T) (same l as T), w += lr * event_credit * delta * R. Between spikes T is the stored T times the
+    decay, so R needs only per-neuron sums: SwK2 += SwLam * delta * SwB, then SwB += Back (before SwLam *= l); at
+    the spike every synapse collects R SwKp + T SwK2p and sets R <- SwLp (R + T SwBp) before T's update."""
     if local_params or refrac_gated:
         raise NotImplementedError("spike_event needs the shared presynaptic trace (no per-synapse ZFilterS)")
     if dg_terms:
         raise ValueError(f"spike_event: other learning terms are on ({len(dg_terms)} TD terms)")
+    if receive:
+        if cfg.event_credit_signal != "back":
+            raise NotImplementedError("spike_event + event_credit: only event_credit_signal 'back'")
+        if cfg.event_credit_lambda is not None and cfg.event_credit_lambda != cfg.spike_write_lambda:
+            raise ValueError("spike_event + event_credit: the routed trace shares SpkTrace's decay "
+                             "(event_credit_lambda None or equal to spike_write_lambda)")
+        if cfg.event_credit_mod != cfg.spike_write_mod:
+            raise ValueError("spike_event + event_credit: event_credit_mod must equal spike_write_mod (one accumulator)")
     dense = [l.strip() for l in model.get("synapse_dynamics_code", "").split("\n")
-             if "DeltaG" in l and "SCZ * e" not in l and "SpkTrace" not in l]
+             if "DeltaG" in l and "SCZ * e" not in l and "SpkTrace" not in l and "RLEventBackTrace" not in l]
     if dense:
         raise ValueError("spike_event: per-step learning terms remain (local objectives / regularisers): "
                          + " | ".join(dense)[:300])
@@ -1145,20 +1163,25 @@ def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, pos
     for k in list(var_vals):
         if k not in keep:
             del var_vals[k]
-    new_vars = ["SpT", "SwTL"] + (["SwM", "SwV"] if adam else [])
+    new_vars = ["SpT", "SwTL"] + (["SwM", "SwV"] if adam else []) + (["SwR"] if receive else [])
     for n in new_vars:
         vars_.append((n, "scalar")); var_vals[n] = 0.0
-    for n in ("SwK", "SwLam", "SwKp", "SwLp", "SwPsi"):
+    for n in ("SwK", "SwLam", "SwKp", "SwLp", "SwPsi") + (("SwB", "SwK2", "SwBp", "SwK2p") if receive else ()):
         post_vars.append((n, "scalar")); post_var_vals[n] = 1.0 if n == "SwLam" else 0.0
+    if receive:
+        params.append(("ECc", "scalar")); param_vals["ECc"] = float(cfg.event_credit)
     for n, v in (("SWLam", float(lam)), ("SWc", float(cfg.spike_write)), ("SWCost", float(cfg.spike_cost_det)),
                  ("SWAlpha", lr), ("SWEps", eps)) + ((("SWB1", float(b1)), ("SWB2", float(b2))) if adam else ()):
         params.append((n, "scalar")); param_vals[n] = v
+    mod_sw = ("(fabs(TdE_post + PRew_post) - AbsTd)" if cfg.spike_write_mod == "surprise"
+              else "(TdE_post + PRew_post)")
     model["post_dynamics_code"] = (model.get("post_dynamics_code", "")
-                                   + ("\nSwK += SwLam * (fabs(TdE_post + PRew_post) - AbsTd);"
-                                      if cfg.spike_write_mod == "surprise" else "\nSwK += SwLam * (TdE_post + PRew_post);")
+                                   + f"\nSwK += SwLam * {mod_sw};"
+                                   + (f"\nSwK2 += SwLam * {mod_sw} * SwB;\nSwB += Back_post;" if receive else "")
                                    + "\nSwLam *= SWLam;")
     model["post_spike_code"] = (model.get("post_spike_code", "")
-                                + "\nSwKp = SwK;\nSwLp = SwLam;\nSwPsi = Psi;\nSwK = 0.0;\nSwLam = 1.0;")
+                                + "\nSwKp = SwK;\nSwLp = SwLam;\nSwPsi = Psi;\nSwK = 0.0;\nSwLam = 1.0;"
+                                + ("\nSwK2p = SwK2;\nSwBp = SwB;\nSwK2 = 0.0;\nSwB = 0.0;" if receive else ""))
     step = """const scalar e = SwPsi * ZFilter;
 const scalar grad = -SWc * SpT * SwKp + SWCost * COSTSCALEe;   // DeltaG convention: descended
 SpT = SwLp * SpT + e;
@@ -1166,6 +1189,10 @@ const scalar nowS = rint(t / dt);
 const scalar dS = fmax(nowS - SwTL, 1.0);
 SwTL = nowS;
 """
+    if receive:   # routed one-step credit on the spike trace (before T's update)
+        step = step.replace("SWCost * COSTSCALEe;   // DeltaG convention: descended\n",
+                            "SWCost * COSTSCALEe   // DeltaG convention: descended\n"
+                            "    - ECc * (SwR * SwKp + SpT * SwK2p);\nSwR = SwLp * (SwR + SpT * SwBp);\n")
     step = step.replace("COSTSCALE", ("AbsTd * " if cfg.spike_cost_abs_td else "") + _floor_gate(cfg))
     if adam:
         step += """if (dS > 1.0 && SwV > 0.0) {   // the zero-gradient steps since the last update: momentum only
@@ -1177,6 +1204,8 @@ SwV = pow(SWB2, dS) * SwV + (1.0 - SWB2) * grad * grad;
 g -= SWAlpha * SwM / (sqrt(SwV) + SWEps);"""
     else:
         step += "g -= SWAlpha * grad;"
+    if spike_back:   # the routed one-step hop: this spike through each incoming weight (before this update)
+        step = "addToPre(g);\n" + step
     model["post_spike_syn_code"] = step
     model.pop("synapse_dynamics_code", None)
     model["vars"] = vars_

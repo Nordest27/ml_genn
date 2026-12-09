@@ -267,3 +267,68 @@ def test_prop_gain_and_event_credit_mod():
         assert txt in c
     with pytest.raises(ValueError, match="event_credit_mod"):
         _rule({"preset": "proposed", "event_credit": 1.0, "event_credit_mod": "x"})
+
+
+EV_BASE = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "spike_write": 2.0, "spike_write_lambda": 0.99,
+           "spike_cost_det": 0.5, "spike_cost_det_tau": None, "spike_event": True, "local": None}
+
+
+def _build_event(d, send_back=False):
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.hidden_rule import build_td_hidden_model
+    opt = SimpleNamespace(alpha=1e-4, beta1=0.9, beta2=0.999, epsilon=1e-8)
+    return build_td_hidden_model(_rule(d), c_reg=0.0, alpha=0.9, rho=0.97, f_target=0.01, alpha_fav=0.999,
+                                 v_thresh=1.0, td_lambda=0.95, optimiser=opt, send_back=send_back)
+
+
+def test_spike_event_routed_hop_codegen():
+    """spike_event + spike_back / event_credit: the send is in the post-spike code (before the weight update), the
+    receiver's per-neuron sums run every step and the synapses only work at the neuron's own spikes."""
+    kw = _build_event({**EV_BASE, "event_credit": 0.5, "spike_back": True}, send_back=True)
+    m = kw["model"]
+    assert "synapse_dynamics_code" not in m
+    code = m["post_spike_syn_code"]
+    assert code.startswith("addToPre(g);")
+    assert "- ECc * (SwR * SwKp + SpT * SwK2p);" in code
+    assert code.index("SwR = SwLp * (SwR + SpT * SwBp);") < code.index("SpT = SwLp * SpT + e;")
+    dyn = m["post_dynamics_code"]
+    assert dyn.index("SwK2 += SwLam * (TdE_post + PRew_post) * SwB;") < dyn.index("SwB += Back_post;") \
+        < dyn.index("SwLam *= SWLam;")
+    assert "SwK2p = SwK2;" in m["post_spike_code"] and "SwBp = SwB;" in m["post_spike_code"]
+    assert "SwR" in {v[0] for v in m["vars"]} and "RLEventBackTrace" not in {v[0] for v in m["vars"]}
+    assert kw["param_vals"]["ECc"] == 0.5
+    quiet = _build_event({**EV_BASE, "spike_back": True}, send_back=False)["model"]   # nobody upstream listens
+    assert "addToPre" not in quiet["post_spike_syn_code"] and "ECc" not in quiet["post_spike_syn_code"]
+
+
+def test_spike_event_routed_hop_guards():
+    with pytest.raises(NotImplementedError):
+        _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_signal": "held"})
+    with pytest.raises(ValueError):
+        _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_lambda": 0.9})
+    with pytest.raises(ValueError):
+        _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_mod": "none"})
+
+
+def test_spike_event_routed_hop_equals_per_step_trace():
+    """Per step (post dynamics before the spike code): credit delta_t (T + c R) with the traces before this step's
+    update, then R <- l (R + Back_t T), T <- l T + z e. The event form (per-neuron K, K2, B; per-synapse T, R touched
+    only at spikes) gives the same total credit."""
+    rng = np.random.default_rng(1)
+    lam, n = 0.97, 600
+    z = rng.random(n) < 0.05; e = rng.random(n); delta = rng.normal(size=n)
+    back = np.where(rng.random(n) < 0.1, rng.normal(size=n), 0.0)
+    T = R = 0.0; ref_t = ref_r = 0.0
+    for t in range(n):
+        ref_t += delta[t] * T; ref_r += delta[t] * R
+        R = lam * (R + back[t] * T)
+        T = lam * T + z[t] * e[t]
+    T = R = 0.0; got_t = got_r = 0.0; K = K2 = B = 0.0; Lam = 1.0
+    for t in range(n):
+        K += Lam * delta[t]; K2 += Lam * delta[t] * B; B += back[t]; Lam *= lam    # post dynamics
+        if z[t]:                                                                    # spike, then synapse code
+            got_t += T * K; got_r += R * K + T * K2
+            R = Lam * (R + T * B); T = Lam * T + e[t]
+            K = K2 = B = 0.0; Lam = 1.0
+    got_t += T * K; got_r += R * K + T * K2      # pending credit (delivered at the next spike)
+    assert np.isclose(got_t, ref_t) and np.isclose(got_r, ref_r)
