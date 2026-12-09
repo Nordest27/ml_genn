@@ -1,0 +1,6 @@
+kind  batches 1500  seeds 16  threshold offsets U(0, 1.5)
+none  spike last fifth 0.609 +- 0.019  paired vs none +0.000 +- 0.000  onto live 0.49  rho L1 0.65 +- 0.02  rho L2 0.95 +- 0.01  live L2 silent 0.20
+rel   spike last fifth 0.667 +- 0.021  paired vs none +0.057 +- 0.012  onto live 1.00  rho L1 0.69 +- 0.02  rho L2 0.95 +- 0.01  live L2 silent 0.28
+drop  spike last fifth 0.635 +- 0.020  paired vs none +0.026 +- 0.011  onto live 0.89  rho L1 0.61 +- 0.03  rho L2 0.95 +- 0.01  live L2 silent 0.22
+rel   pot   last fifth 0.672 +- 0.018  paired vs none +0.063 +- 0.015  onto live 1.00  rho L1 0.75 +- 0.03  rho L2 0.97 +- 0.00  live L2 silent 0.25
+drop  pot   last fifth 0.626 +- 0.019  paired vs none +0.017 +- 0.008  onto live 0.90  rho L1 0.59 +- 0.04  rho L2 0.97 +- 0.00  live L2 silent 0.23

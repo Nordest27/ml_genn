@@ -99,6 +99,7 @@ def run(args):
                 thr = (NOISE * np.log(u_ / (1 - u_)))[:, :, None]
                 e_with = e[:, :, None]
                 e_wo = e_with - Wk[None] * z[l][:, None, :]
+                rate[l] = d * rate[l] + (1 - d) * z[l].mean(0)
                 if kind == "pot":     # counterfactual: would a spike of j NOW flip k (whether or not j spiked)
                     e_spk = e_with + Wk[None] * (1.0 - z[l])[:, None, :]
                     e_sil = e_with - Wk[None] * z[l][:, None, :]
@@ -108,7 +109,6 @@ def run(args):
                     continue
                 flip = ((e_with > thr) != (e_wo > thr)).astype(float) * (Wk[None] != 0)
                 Tr[l] = d * Tr[l] + (1 - d) * (flip * Rk[None, :, None]).sum(1).mean(0)
-                rate[l] = d * rate[l] + (1 - d) * z[l].mean(0)
                 R[l] = 1.0 - np.exp(-Tr[l] / np.maximum(rate[l], 1e-3))
         act = np.argmax(count + 1e-3 * rng.random((B, 2)), 1)
         r = (act == labels[pid]).astype(float)
@@ -116,6 +116,12 @@ def run(args):
         delta = r - base
         base = 0.99 * base + 0.01 * r.mean()
         spk.append(np.mean([n.mean() / T for n in nsp]))
+        ip = opts.get("ip")
+        if ip:   # intrinsic plasticity: per-unit threshold offset towards a target rate (uniform, or ~ relevance)
+            r0, eta = opts.get("ip_rate", 0.05), opts.get("ip_eta", 1.0)
+            for l in range(L):
+                rt = r0 if ip == "uniform" else r0 * R[l] / (R[l].mean() + 1e-9)
+                off[l] += eta * (nsp[l].mean(0) / T - rt)
         for l in range(L):
             sig_l = delta[:, None]
             if cost > 0.0:
@@ -151,6 +157,9 @@ def run(args):
     rate_l2 = rate[1]
     extra = (float(spearmanr(R[0], gt1)[0]), float(spearmanr(R[1], np.abs(Wo).sum(0) * live2)[0]),
              float(np.mean(rate_l2[live2] < 2e-3)))
+    if opts.get("ret_rate"):
+        return ((float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live)) + extra
+                + (float(np.mean(spk[-n // 5:])), float(np.corrcoef(rate_l2, live2)[0, 1])))
     if opts.get("extra"):
         return (float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live)) + extra
     return (float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live), float(np.mean(spk[-n // 5:])),
@@ -177,6 +186,24 @@ def cost_main(batches, NS, c):
               f"corr(R2, live) {mu[4]:.2f}  median R L1 {mu[5]:.3f} L2 {mu[6]:.3f}", flush=True)
 
 
+def ip_main(batches, NS, bias, kind, rate):
+    """Relevance as a firing budget: threshold IP towards a uniform target rate or one proportional to R/mean R."""
+    conds = [("none", {}), ("uniform", {"ip": "uniform"}), ("rel", {"ip": "rel"})]
+    jobs = [("none", s, batches, {**o, "kind": kind, "extra": True, "bias": bias, "ip_rate": rate, "ret_rate": True})
+            for _, o in conds for s in range(NS)]
+    with Pool(22) as pool:
+        res = pool.map(run, jobs)
+    ref = np.array(res[:NS])
+    print(f"ip  batches {batches}  seeds {NS}  offsets U(0, {bias})  R {kind}  target rate {rate}")
+    for i, (m, _) in enumerate(conds):
+        ch = np.array(res[i * NS:(i + 1) * NS])
+        mu, se = ch.mean(0), ch.std(0, ddof=1) / np.sqrt(NS)
+        dif = ch[:, 1] - ref[:, 1]
+        print(f"{m:8s} last fifth {mu[1]:.3f} +- {se[1]:.3f}  paired vs none {dif.mean():+.3f} +- "
+              f"{dif.std(ddof=1) / np.sqrt(NS) if i else 0:.3f}  rho L1 {mu[3]:.2f}  rho L2 {mu[4]:.2f}  "
+              f"live L2 silent {mu[5]:.2f}  rate/step {mu[6]:.4f}  corr(rate L2, live) {mu[7]:.2f}", flush=True)
+
+
 def kind_main(batches, NS, bias=0.0):
     """Per-spike pivot R (sender's own spikes, / rate) vs counterfactual potential R (every step: would a spike now
     flip a relevant target), as measures (spearman vs ground truth) and as the rewiring signal."""
@@ -194,6 +221,11 @@ def kind_main(batches, NS, bias=0.0):
               f"{dif.std(ddof=1) / np.sqrt(NS) if i else 0:.3f}  onto live {mu[2]:.2f}  rho L1 {mu[3]:.2f} +- {se[3]:.2f}"
               f"  rho L2 {mu[4]:.2f} +- {se[4]:.2f}  live L2 silent {mu[5]:.2f}", flush=True)
 
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "ip":
+    for kind in sys.argv[5].split(","):
+        ip_main(int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]), kind, float(sys.argv[6]))
+    sys.exit(0)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "kind":
     for bias in [float(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "0").split(",")]:
