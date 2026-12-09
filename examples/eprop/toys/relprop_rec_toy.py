@@ -50,7 +50,7 @@ class Net:
             (self.Wo if l == L - 1 else self.W[l + 1])[:] *= scale[None, :]
 
 
-VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons")
+VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local")
 
 
 def episode(net, rng_ep, bits, silence=None, st=None):
@@ -96,7 +96,7 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         st["rate"][l] = d * st["rate"][l] + (1 - d) * z[l].mean(0)
         st["psi"][l] = d * st["psi"][l] + (1 - d) * psi[l].mean(0)
     # analytic links, event-sampled: arrivals_j = sum_k z_k |w_kj| (psibar_k / rate_k) R_k(t-1), every synapse alike
-    for name in VARIANTS[:-1]:
+    for name in VARIANTS[:-2]:
         s = st[name]
         old = [r.copy() for r in s["R"]]
         for l in range(L):
@@ -121,6 +121,24 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
             gg = min(1.0, s["g"][0][0] * np.exp(st["eta"] * (st["target"] - c1)))
             for l in range(L):
                 s["g"][l][:] = gg
+    # local ranking: j's trace collects |w_kj| psibar_k Rt_k each time its spike reaches k (outputs Rt 1);
+    # Rt_j = (trace_j / rate_j) / mean of the same over j's connected neighbours (either direction, any layer)
+    lc = st["local"]
+    for l in range(L):
+        if l == L - 1:
+            per = (st["pso"] @ np.abs(Wo))
+        else:
+            per = (st["psi"][l + 1] * lc["Rt"][l + 1]) @ np.abs(W[l + 1])
+        per = per + (st["psi"][l] * lc["Rt"][l]) @ np.abs(Wr[l])
+        lc["Tr"][l] = d * lc["Tr"][l] + (1 - d) * (z[l] * per[None, :]).mean(0)
+    ps = np.concatenate([lc["Tr"][l] / np.maximum(st["rate"][l], 1e-3) for l in range(L)])
+    nm = (lc["C"] @ ps) / np.maximum(lc["C"].sum(1), 1)
+    rt = ps / np.maximum(nm, 1e-12)
+    for l in range(L):
+        lc["Rt"][l] = rt[l * H:(l + 1) * H]
+        lc["m"][l] = lc["Tr"][l] / np.maximum(st["rate"][l], 1e-3)        # reported x rate = the trace
+        lc["rel"][l] = lc["Tr"][l] / np.maximum((lc["C"] @ np.concatenate(lc["Tr"]))[l * H:(l + 1) * H]
+                                                / np.maximum(lc["C"].sum(1)[l * H:(l + 1) * H], 1), 1e-12)
     # conserved split over all inputs (external input absorbs its share)
     c = st["cons"]
     Rk_out = np.ones(2)
@@ -173,12 +191,24 @@ def run(args):
                     "g": [np.full(H, g0) for _ in range(L)], "u": [np.zeros(H) for _ in range(L)],
                     "num": [np.zeros(H) for _ in range(L)], "den": [np.zeros(H) for _ in range(L)],
                     "learn": {"an_glob": "glob", "an_loc": "loc"}.get(name)}
+    C = np.zeros((L * H, L * H))
+    for l in range(L):
+        C[l * H:(l + 1) * H, l * H:(l + 1) * H] = net.Wr[l] != 0
+        if l > 0:
+            C[l * H:(l + 1) * H, (l - 1) * H:l * H] = net.W[l] != 0
+    C = ((C + C.T) > 0).astype(float)
+    st["local"].update({"C": C, "Tr": [np.zeros(H) for _ in range(L)], "Rt": [np.ones(H) for _ in range(L)],
+                        "rel": [np.zeros(H) for _ in range(L)]})
     for _ in range(batches):
         episode(net, rng, rng.integers(0, 2, (B, 3)), st=st)
     tr = ablation_truth(net, np.random.default_rng(seed + 1000))
     # loop gain of |A| = |Wr| psibar (per layer: the diagonal blocks decide convergence)
     rho = max(np.abs(np.linalg.eigvals(np.abs(net.Wr[l]) * st["psi"][l][:, None])).max() for l in range(L))
     out = {"rho": rho}
+    rel = st["local"]["rel"]
+    out["local_rel"] = ([spearman(rel[l], tr[l]) for l in range(L)],
+                        [spearman(rel[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)],
+                        float(max(x.max() for x in rel)), 1.0)
     for name in VARIANTS:
         s = st[name]
         val = [s["m"][l] * st["rate"][l] for l in range(L)]
@@ -197,7 +227,7 @@ if __name__ == "__main__":
     for i, r in enumerate(recs):
         ch = res[i * len(seeds):(i + 1) * len(seeds)]
         print(f"rec {r}: loop gain rho(|Wr| psibar) {np.mean([c['rho'] for c in ch]):.2f}", flush=True)
-        for name in VARIANTS:
+        for name in VARIANTS + ("local_rel",):
             a = np.array([c[name][0] for c in ch]); b = np.array([c[name][1] for c in ch])
             mx = np.max([c[name][2] for c in ch]); g = np.mean([c[name][3] for c in ch])
             print(f"  {name:8s} all {np.round(a.mean(0), 2)} live {np.round(b.mean(0), 2)} "
