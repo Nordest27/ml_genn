@@ -92,11 +92,12 @@ def episode(net, rng_ep, bits, *, silence=None, learn=None):
     for t in range(T):
         x = (rng_ep.random((B, NIN)) < rate).astype(float)
         inp = x
-        psi, pl = [], []
+        psi, pl, sgl = [], [], []
         for l in range(L):
             zbar[l] = ALPHA * zbar[l] + inp
             v[l] = ALPHA * v[l] + inp @ W[l].T - z[l] * THR
             p = sig((v[l] - THR - BETA_A * a[l]) / NOISE)
+            sgl.append(0.3 * np.maximum(0.0, 1.0 - np.abs(v[l] - THR - BETA_A * a[l])))   # GPU-style surrogate
             ps = p * (1 - p) / NOISE
             u = rng_ep.random((B, H))
             z[l] = (u < p).astype(float)
@@ -181,7 +182,10 @@ def episode(net, rng_ep, bits, *, silence=None, learn=None):
                 ms["own"][l] = d * ms["own"][l] + (1 - d) * z[l].mean(0)
             # analytic links (e-prop's own sensitivity): a_kj = |w_kj| psibar_k; RA_j = sum_k a_kj RA_k
             for l in range(L):
-                psk = pso if l == L - 1 else psi[l + 1]
+                if ms["surr"]:
+                    psk = 0.3 * np.maximum(0.0, 1.0 - np.abs(vo - THR)) if l == L - 1 else sgl[l + 1]
+                else:
+                    psk = pso if l == L - 1 else psi[l + 1]
                 ms["psi"][l] = d * ms["psi"][l] + (1 - d) * psk.mean(0)
             for l in range(L - 1, -1, -1):
                 RAk = np.ones(2) if l == L - 1 else ms["RA"][l + 1]
@@ -238,7 +242,9 @@ def spearman(x, y):
 
 
 def run(args):
+    global RHO, BETA_A
     rule, L, seed, episodes, lr, opts = args
+    RHO, BETA_A = opts.get("rho_a", 0.95), opts.get("beta_a", 0.5)
     rng = np.random.default_rng(seed)
     net = Net(rng, L, opts.get("dead", 0.5), opts.get("spread", 0.7))
     opt = [Adam(w.shape, lr) for w in net.W]
@@ -248,7 +254,7 @@ def run(args):
              "bc": opts.get("back_centre"), "BM": [np.zeros(H) for _ in range(L)],
              "lrp": True, "LR": [np.zeros(H) for _ in range(L)], "Ro": np.full(2, 0.1),
              "Rate": [np.full(H, 0.1) for _ in range(L)],
-             "meas": {"lam": opts.get("lam", 0.8), "ds": opts.get("ds", 0.999), "centre": opts.get("mcentre", False),
+             "meas": {"lam": opts.get("lam", 0.8), "ds": opts.get("ds", 0.999), "surr": opts.get("surr", False), "centre": opts.get("mcentre", False),
                       "X": [np.zeros((B, H)) for _ in range(L)], "V": [np.full(H, 0.1) for _ in range(L)],
                       "S": [np.zeros((2 if l == L - 1 else H, H)) for l in range(L)],
                       "rate": [np.full(2 if l == L - 1 else H, 0.1) for l in range(L)],
