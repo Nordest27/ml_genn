@@ -59,6 +59,8 @@ def run(args):
     base, acc = 0.5, []
     every, p = opts.get("every", 25), opts.get("p", 0.2)
     cost, cost_mode = opts.get("cost", 0.0), opts.get("cost_mode", "uniform")
+    kind = opts.get("kind", "spike")
+    off = [rng.uniform(0.0, opts.get("bias", 0.0), H) for _ in range(L)]   # per-unit threshold offsets (sparse units)
     nbar = [np.zeros(H) for _ in range(L)]
     spk = []
     for bi in range(batches):
@@ -78,7 +80,7 @@ def run(args):
             for l in range(L):
                 zin[l] = ALPHA * zin[l] + inp
                 v[l] = ALPHA * v[l] + inp @ W[l].T - z[l] * THR
-                eff = v[l] - THR - BETA_A * a[l]
+                eff = v[l] - THR - BETA_A * a[l] - off[l]
                 pr = sig(eff / NOISE)
                 u = rng.random((B, H))
                 z[l] = (u < pr).astype(float)
@@ -97,6 +99,13 @@ def run(args):
                 thr = (NOISE * np.log(u_ / (1 - u_)))[:, :, None]
                 e_with = e[:, :, None]
                 e_wo = e_with - Wk[None] * z[l][:, None, :]
+                if kind == "pot":     # counterfactual: would a spike of j NOW flip k (whether or not j spiked)
+                    e_spk = e_with + Wk[None] * (1.0 - z[l])[:, None, :]
+                    e_sil = e_with - Wk[None] * z[l][:, None, :]
+                    flip = ((e_spk > thr) != (e_sil > thr)).astype(float) * (Wk[None] != 0)
+                    Tr[l] = d * Tr[l] + (1 - d) * (flip * Rk[None, :, None]).sum(1).mean(0)
+                    R[l] = 1.0 - np.exp(-Tr[l])
+                    continue
                 flip = ((e_with > thr) != (e_wo > thr)).astype(float) * (Wk[None] != 0)
                 Tr[l] = d * Tr[l] + (1 - d) * (flip * Rk[None, :, None]).sum(1).mean(0)
                 rate[l] = d * rate[l] + (1 - d) * z[l].mean(0)
@@ -137,6 +146,13 @@ def run(args):
     acc = np.array(acc)
     n = len(acc)
     frac_live = (C & live2[:, None]).sum() / C.sum()
+    from scipy.stats import spearmanr
+    gt1 = (np.abs(W[1]) * (np.abs(Wo).sum(0) * live2)[:, None]).sum(0)
+    rate_l2 = rate[1]
+    extra = (float(spearmanr(R[0], gt1)[0]), float(spearmanr(R[1], np.abs(Wo).sum(0) * live2)[0]),
+             float(np.mean(rate_l2[live2] < 2e-3)))
+    if opts.get("extra"):
+        return (float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live)) + extra
     return (float(acc.mean()), float(acc[-n // 5:].mean()), float(frac_live), float(np.mean(spk[-n // 5:])),
             float(np.corrcoef(R[1], live2)[0, 1]), float(np.median(R[0])), float(np.median(R[1])))
 
@@ -160,6 +176,29 @@ def cost_main(batches, NS, c):
               f"{dif.std(ddof=1) / np.sqrt(NS) if i else 0:.3f}   rate/step {mu[3]:.4f} +- {se[3]:.4f}   "
               f"corr(R2, live) {mu[4]:.2f}  median R L1 {mu[5]:.3f} L2 {mu[6]:.3f}", flush=True)
 
+
+def kind_main(batches, NS, bias=0.0):
+    """Per-spike pivot R (sender's own spikes, / rate) vs counterfactual potential R (every step: would a spike now
+    flip a relevant target), as measures (spearman vs ground truth) and as the rewiring signal."""
+    conds = [("none", "spike"), ("rel", "spike"), ("drop", "spike"), ("rel", "pot"), ("drop", "pot")]
+    jobs = [(m, s, batches, {"kind": k, "extra": True, "bias": bias}) for m, k in conds for s in range(NS)]
+    with Pool(22) as pool:
+        res = pool.map(run, jobs)
+    ref = np.array(res[:NS])
+    print(f"kind  batches {batches}  seeds {NS}  threshold offsets U(0, {bias})")
+    for i, (m, k) in enumerate(conds):
+        ch = np.array(res[i * NS:(i + 1) * NS])
+        mu, se = ch.mean(0), ch.std(0, ddof=1) / np.sqrt(NS)
+        dif = ch[:, 1] - ref[:, 1]
+        print(f"{m:5s} {k:5s} last fifth {mu[1]:.3f} +- {se[1]:.3f}  paired vs none {dif.mean():+.3f} +- "
+              f"{dif.std(ddof=1) / np.sqrt(NS) if i else 0:.3f}  onto live {mu[2]:.2f}  rho L1 {mu[3]:.2f} +- {se[3]:.2f}"
+              f"  rho L2 {mu[4]:.2f} +- {se[4]:.2f}  live L2 silent {mu[5]:.2f}", flush=True)
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "kind":
+    for bias in [float(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "0").split(",")]:
+        kind_main(int(sys.argv[2]), int(sys.argv[3]), bias)
+    sys.exit(0)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "cost":
     for c in [float(x) for x in sys.argv[4].split(",")]:
