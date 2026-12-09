@@ -114,6 +114,11 @@ def run(args):
             efo = KAPPA_E * efo + pso[:, :, None] * zbo[:, None, :]
             s = zo - zo.mean(1, keepdims=True)                # the output's signal: its spikes, centred over the pair
             gWo += efo * s[:, :, None]
+            cen = opts.get("centre", "pair")                  # what the output sends to the hidden layers
+            if cen == "own":                                  # each output neuron's spike minus its own running rate
+                s = zo - zom
+            elif cen == "none":                               # raw spikes (as the arm's motor pools send g at spikes)
+                s = zo
             count += zo
             # hidden learning signals
             Ls = [None] * L

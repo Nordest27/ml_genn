@@ -360,3 +360,9 @@ def test_spike_event_routed_hop_equals_per_step_trace():
             K = K2 = B = 0.0; Lam = 1.0
     got_t += T * K; got_r += R * K + T * K2      # pending credit (delivered at the next spike)
     assert np.isclose(got_t, ref_t) and np.isclose(got_r, ref_r)
+
+
+def test_back_centre_option():
+    assert _rule({**EV_BASE, "back_centre": 0.999}).back_centre == 0.999
+    with pytest.raises(ValueError):
+        _rule({**EV_BASE, "back_centre": 1.0})

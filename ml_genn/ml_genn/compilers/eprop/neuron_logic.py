@@ -420,6 +420,20 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         model_copy.append_sim_code("Back = ISynBack;")
 
 
+def add_back_centre(model_copy, decay):
+    """rule.back_centre: the arriving backward signal centred on its running mean (before the mean's update), so a
+    receiver sees sum_k g_jk (z_k - rate_k) without the senders sending anything between their spikes."""
+    d = float(decay)
+    model_copy.add_var("BackMean", "scalar", 0.0)
+    model_copy.append_sim_code(f"""
+        {{
+        const scalar backRaw = Back;
+        Back = backRaw - BackMean;
+        BackMean = {d!r} * BackMean + {1.0 - d!r} * backRaw;
+        }}
+        """)
+
+
 def add_relevance_prop(model_copy, decay, scale, rmax, learn=None):
     """Propagated relevance (rule.relevance_prop), online: RelMS <- d RelMS + (1 - d) Back^2 (Back: the hop signal
     received this step, already scaled by the senders' own RelR), RelR = min(max, sqrt(RelMS) / scale). Starts at

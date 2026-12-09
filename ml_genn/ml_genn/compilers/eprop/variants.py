@@ -588,6 +588,10 @@ class HiddenRuleConfig:
                                      # 2 R^p / (R^p + half^p): 1 at R = half, up to 2 for relevant, towards 0 for idle
     relevance_prop_half: float = 1.0
     relevance_prop_power: float = 4.0
+    back_centre: Optional[float] = None    # receiver: centre the arriving backward signal on its running mean,
+                                     # Back <- Back - BackMean, BackMean <- d BackMean + (1 - d) Back (d this decay per
+                                     # step; None: raw). Equals each sender sending g (z - its rate) when the weights move
+                                     # slowly, but stays event-driven (toy: own-rate centring 0.87-0.93 vs raw 0.57-0.77)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
@@ -903,6 +907,8 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.back_centre is not None and not 0.0 < self.back_centre < 1.0:
+            raise ValueError("back_centre is a per-step decay in (0, 1)")
         if self.relevance_prop and not self.spike_back:
             raise ValueError("relevance_prop scales the spike_back send: needs spike_back")
         if self.relevance_prop and (not 0.0 < self.relevance_prop_decay < 1.0 or self.relevance_prop_scale <= 0

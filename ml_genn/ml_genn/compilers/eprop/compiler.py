@@ -883,6 +883,8 @@ StepRec[srI + 2] = PrevVal;
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)
+            if any_backprop and pop_rule.back_centre is not None:
+                neuron_logic.add_back_centre(model_copy, pop_rule.back_centre)
             if (pop_rule.noise is NoisePlacement.NODE
                     and isinstance(pop.neuron, _HIDDEN)):
                 neuron_logic.enable_node_noise(model_copy)
