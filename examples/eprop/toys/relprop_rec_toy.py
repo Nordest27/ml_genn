@@ -50,7 +50,7 @@ class Net:
             (self.Wo if l == L - 1 else self.W[l + 1])[:] *= scale[None, :]
 
 
-VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local")
+VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local", "nor")
 
 
 def episode(net, rng_ep, bits, silence=None, st=None):
@@ -96,7 +96,7 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         st["rate"][l] = d * st["rate"][l] + (1 - d) * z[l].mean(0)
         st["psi"][l] = d * st["psi"][l] + (1 - d) * psi[l].mean(0)
     # analytic links, event-sampled: arrivals_j = sum_k z_k |w_kj| (psibar_k / rate_k) R_k(t-1), every synapse alike
-    for name in VARIANTS[:-2]:
+    for name in VARIANTS[:-3]:
         s = st[name]
         old = [r.copy() for r in s["R"]]
         for l in range(L):
@@ -121,6 +121,19 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
             gg = min(1.0, s["g"][0][0] * np.exp(st["eta"] * (st["target"] - c1)))
             for l in range(L):
                 s["g"][l][:] = gg
+    # noisy-OR (independent cascade): R_j = 1 - prod_k (1 - a_kj R_k), a_kj = min(1, |w_kj| psibar_k); in log form a
+    # sum of what each target sends back; outputs R 1; bounded in [0, 1] with loops, no partners, no division
+    nr = st["nor"]
+    for l in range(L - 1, -1, -1):
+        if l == L - 1:
+            a = np.minimum(1.0, np.abs(Wo) * st["pso"][:, None]); Rk = np.ones(2)
+        else:
+            a = np.minimum(1.0, np.abs(W[l + 1]) * st["psi"][l + 1][:, None]); Rk = nr["R"][l + 1]
+        ar = np.minimum(1.0, np.abs(Wr[l]) * st["psi"][l][:, None])
+        S = -(np.log1p(-np.minimum(a * Rk[:, None], 1 - 1e-6))).sum(0) - (np.log1p(-np.minimum(ar * nr["R"][l][:, None], 1 - 1e-6))).sum(0)
+        nr["S"][l] = d * nr["S"][l] + (1 - d) * S
+        nr["R"][l] = 1.0 - np.exp(-nr["S"][l])
+        nr["m"][l] = nr["R"][l]     # per-spike reach probability; reported x rate = total
     # local ranking: j's trace collects |w_kj| psibar_k Rt_k each time its spike reaches k (outputs Rt 1);
     # Rt_j = (trace_j / rate_j) / mean of the same over j's connected neighbours (either direction, any layer)
     lc = st["local"]
@@ -191,6 +204,7 @@ def run(args):
                     "g": [np.full(H, g0) for _ in range(L)], "u": [np.zeros(H) for _ in range(L)],
                     "num": [np.zeros(H) for _ in range(L)], "den": [np.zeros(H) for _ in range(L)],
                     "learn": {"an_glob": "glob", "an_loc": "loc"}.get(name)}
+    st["nor"].update({"S": [np.zeros(H) for _ in range(L)]})
     C = np.zeros((L * H, L * H))
     for l in range(L):
         C[l * H:(l + 1) * H, l * H:(l + 1) * H] = net.Wr[l] != 0
