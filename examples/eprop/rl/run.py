@@ -2224,6 +2224,7 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
             with open(layer_csv, "a", newline="") as f:
                 csv.writer(f).writerow([ep] + [f"{x:.5g}" for t in ls for x in t])
             if ep % 10 == 0:
+                _relevance_snapshot(ep)
                 rate = (compiled_net.genn_model.timestep - loop_ts0) / max(time.perf_counter() - loop_t0, 1e-9)
                 print(f"Segment {ep} - reward {total_reward:.2f} - reaches {int(st['SegReaches'])} - timeouts "
                       f"{int(st['SegTimeouts'])} - level {st['Lvl']:.3f} - |TD| {td_abs / seg:.4f} - frequency "
