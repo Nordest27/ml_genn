@@ -50,7 +50,8 @@ class Net:
             (self.Wo if l == L - 1 else self.W[l + 1])[:] *= scale[None, :]
 
 
-VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local", "nor")
+VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local", "nor", "piv_p", "piv_i",
+            "piv_i_lin", "piv_i_syn")
 
 
 def episode(net, rng_ep, bits, silence=None, st=None):
@@ -71,8 +72,12 @@ def episode(net, rng_ep, bits, silence=None, st=None):
             zin[l] = ALPHA * zin[l] + inp
             zrec[l] = ALPHA * zrec[l] + zprev[l]
             v[l] = ALPHA * v[l] + inp @ W[l].T + zprev[l] @ Wr[l].T - z[l] * THR
-            p = sig((v[l] - THR - BETA_A * a[l]) / NOISE)
-            z[l] = (rng_ep.random((B, H)) < p).astype(float)
+            eff = v[l] - THR - BETA_A * a[l]
+            p = sig(eff / NOISE)
+            u = rng_ep.random((B, H))
+            z[l] = (u < p).astype(float)
+            if st is not None:
+                st["_eff"][l], st["_u"][l] = eff, u
             if silence is not None and silence[0] == l:
                 z[l][:, silence[1]] = 0.0
             psi.append(p * (1 - p) / NOISE)
@@ -81,7 +86,10 @@ def episode(net, rng_ep, bits, silence=None, st=None):
         zbo = ALPHA * zbo + inp
         vo = ALPHA * vo + inp @ Wo.T - zo * THR
         po = sig((vo - THR) / NOISE)
-        zo = (rng_ep.random((B, 2)) < po).astype(float)
+        uo = rng_ep.random((B, 2))
+        zo = (uo < po).astype(float)
+        if st is not None:
+            st["_effo"], st["_uo"] = vo - THR, uo
         count += zo
         if st is not None:
             relevance_step(net, st, z, zprev, zo, psi, po * (1 - po) / NOISE, zin, zrec, zbo)
@@ -96,7 +104,7 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         st["rate"][l] = d * st["rate"][l] + (1 - d) * z[l].mean(0)
         st["psi"][l] = d * st["psi"][l] + (1 - d) * psi[l].mean(0)
     # analytic links, event-sampled: arrivals_j = sum_k z_k |w_kj| (psibar_k / rate_k) R_k(t-1), every synapse alike
-    for name in VARIANTS[:-3]:
+    for name in VARIANTS[:-7]:
         s = st[name]
         old = [r.copy() for r in s["R"]]
         for l in range(L):
@@ -134,6 +142,41 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         nr["S"][l] = d * nr["S"][l] + (1 - d) * S
         nr["R"][l] = 1.0 - np.exp(-nr["S"][l])
         nr["m"][l] = nr["R"][l]     # per-spike reach probability; reported x rate = total
+    # pivotal-spike noisy-OR: at j's spike, a_kj = chance it changed k's spike this step - "p": the exact
+    # |p_k(eff) - p_k(eff - w_kj)|; "i": did it flip k's decision for k's realised noise (GPU: the noise is in V)
+    for mode in ("p", "i", "i_lin", "i_syn"):
+        pv = st["piv_" + mode]
+        for l in range(L - 1, -1, -1):
+            tot = np.zeros((B, H))
+            # (receiver population, its eff, its u, weights k<-j, sender spikes z_j that reached it this step, R_k)
+            if l == L - 1:
+                recv = [(st["_effo"], st["_uo"], Wo, z[l], np.ones(2))]
+            else:
+                recv = [(st["_eff"][l + 1], st["_u"][l + 1], W[l + 1], z[l], pv["R"][l + 1])]
+            recv.append((st["_eff"][l], st["_u"][l], Wr[l], zprev[l], pv["R"][l]))
+            for ri, (eff, u, Wk, zj, Rk) in enumerate(recv):
+                e_with = eff[:, :, None]                          # (B, K, 1): this step's drive incl. j's input
+                e_wo = e_with - Wk[None] * zj[:, None, :]          # without j's spike
+                if mode == "p":
+                    a = np.abs(sig(e_with / NOISE) - sig(e_wo / NOISE))
+                else:
+                    thr = NOISE * np.log(u / (1 - u))[:, :, None]  # spike iff eff > NOISE logit(u)
+                    a = ((e_with > thr) != (e_wo > thr)).astype(float)
+                a = a * (Wk[None] != 0)
+                if mode == "i_lin":       # first order: the sender's 1 - exp(-S) does the combining
+                    tot += (zj[:, None, :] * a * Rk[None, :, None]).sum(1)
+                    continue
+                if mode == "i_syn":       # per-synapse slow mean of its pivot flags (updated at the sender's spikes)
+                    key = (l, ri)
+                    A = pv["A"].setdefault(key, np.zeros(Wk.shape))
+                    n_sp = zj.sum(0)                               # spikes of j in the batch
+                    upd = (zj[:, None, :] * a).sum(0) / np.maximum(n_sp, 1)[None, :]
+                    A[:] = np.where(n_sp[None, :] > 0, 0.99 * A + 0.01 * upd, A)
+                    a = A[None]
+                tot += (zj[:, None, :] * -np.log1p(-np.minimum(a * Rk[None, :, None], 1 - 1e-6))).sum(1)
+            pv["T"][l] = d * pv["T"][l] + (1 - d) * tot.mean(0)
+            pv["R"][l] = 1.0 - np.exp(-pv["T"][l] / np.maximum(st["rate"][l], 1e-3))
+            pv["m"][l] = pv["R"][l]
     # local ranking: j's trace collects |w_kj| psibar_k Rt_k each time its spike reaches k (outputs Rt 1);
     # Rt_j = (trace_j / rate_j) / mean of the same over j's connected neighbours (either direction, any layer)
     lc = st["local"]
@@ -205,6 +248,9 @@ def run(args):
                     "num": [np.zeros(H) for _ in range(L)], "den": [np.zeros(H) for _ in range(L)],
                     "learn": {"an_glob": "glob", "an_loc": "loc"}.get(name)}
     st["nor"].update({"S": [np.zeros(H) for _ in range(L)]})
+    for m in ("piv_p", "piv_i", "piv_i_lin", "piv_i_syn"):
+        st[m].update({"T": [np.zeros(H) for _ in range(L)], "A": {}})
+    st.update({"_eff": [None] * L, "_u": [None] * L, "_effo": None, "_uo": None})
     C = np.zeros((L * H, L * H))
     for l in range(L):
         C[l * H:(l + 1) * H, l * H:(l + 1) * H] = net.Wr[l] != 0
