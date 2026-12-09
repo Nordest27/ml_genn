@@ -144,6 +144,27 @@ def episode(net, rng_ep, bits, *, silence=None, learn=None):
                 learn["LR"][l] = learn["d"] * learn["LR"][l] + (1 - learn["d"]) * arr.mean(0)
                 if l > 0:
                     sz, sR, sW, tr = z[l] / np.maximum(learn["Rate"][l], 1e-3), learn["LR"][l], W[l], zbar[l]
+        if learn.get("flow"):   # binary flow scores: no weights, no fan normalisation
+            fl, d = learn["flow"], learn["d"]
+            for mode in ("any", "coinc"):
+                st = fl[mode]
+                for l in range(L - 1, -1, -1):
+                    if l == L - 1:
+                        conn, zk = (Wo != 0).astype(float), zo
+                        Ok, Tk, fk = np.ones(2), np.zeros(2), np.ones(2)
+                    else:
+                        conn, zk = (W[l + 1] != 0).astype(float), z[l + 1]
+                        Ok, Tk, fk = st["O"][l + 1], st["T"][l + 1], st["f"][l + 1]
+                    # ev[b, k, j]: j's spike reaches k (any) / coincides with k's spike (coinc)
+                    ev = z[l][:, None, :] * conn[None, :, :]
+                    if mode == "coinc":
+                        ev = ev * zk[:, :, None]
+                    ev = ev.mean(0)
+                    st["O"][l] = d * st["O"][l] + (1 - d) * (ev * Ok[:, None]).sum(0)
+                    st["T"][l] = d * st["T"][l] + (1 - d) * (ev * (1 + Tk)[:, None]).sum(0)
+                    st["fn"][l] = d * st["fn"][l] + (1 - d) * (ev * fk[:, None]).sum(0)
+                    st["fd"][l] = d * st["fd"][l] + (1 - d) * ev.sum(0)
+                    st["f"][l] = st["fn"][l] / np.maximum(st["fd"][l], 1e-12)
         hop = [None] * L
         hop[L - 1] = zo @ Wo                                           # output neurons send at R 1
         for l in range(L - 1):
@@ -199,7 +220,9 @@ def run(args):
              "MS": [np.zeros(H) for _ in range(L)], "R": [np.ones(H) for _ in range(L)],
              "bc": opts.get("back_centre"), "BM": [np.zeros(H) for _ in range(L)],
              "lrp": True, "LR": [np.zeros(H) for _ in range(L)], "Ro": np.full(2, 0.1),
-             "Rate": [np.full(H, 0.1) for _ in range(L)]}
+             "Rate": [np.full(H, 0.1) for _ in range(L)],
+             "flow": {m: {k: [np.zeros(H) for _ in range(L)] for k in ("O", "T", "f", "fn", "fd")}
+                      for m in ("any", "coinc")}}
     scale = None
     calib = opts.get("calib", 100)
     gate_on, pw = opts.get("learn", False), 4.0
@@ -237,8 +260,32 @@ def run(args):
     n = max(1, len(acc) // 10)
     rho_lrp = [spearman(learn["LR"][l], tr[l]) for l in range(L)]
     rho_lrp_live = [spearman(learn["LR"][l][net.live[l]], tr[l][net.live[l]]) for l in range(L)]
-    return float(np.mean(acc[-n:])), rho, live_dead, rho_live, rho_lrp, rho_lrp_live, [x.sum() for x in learn["LR"]]
+    flow = {}
+    for m, st in learn["flow"].items():
+        for k, val in (("O", st["O"]), ("T", st["T"]), ("O/T", [o / np.maximum(t, 1e-12) for o, t in zip(st["O"], st["T"])]),
+                       ("f", st["f"])):
+            flow[f"{m}:{k}"] = ([spearman(val[l], tr[l]) for l in range(L)],
+                                [spearman(val[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)])
+    return (float(np.mean(acc[-n:])), rho, live_dead, rho_live, rho_lrp, rho_lrp_live, [x.sum() for x in learn["LR"]],
+            flow)
 
+
+def flow_main(eps):
+    seeds = range(8)
+    jobs = [("prop", 3, s, eps, 1e-2, {}) for s in seeds]
+    with Pool(8) as pool:
+        res = pool.map(run, jobs)
+    print(f"flow metrics, L3 prop, {eps} episodes, Spearman vs ablation per layer (all / live-only), mean of 8 seeds")
+    for name, i in (("R (hop RMS)", (1, 3)), ("LR (conserved)", (4, 5))):
+        print(f"  {name:16s} all {np.round(np.mean([c[i[0]] for c in res], 0), 2)}  live {np.round(np.mean([c[i[1]] for c in res], 0), 2)}")
+    for key in res[0][7]:
+        a = np.array([c[7][key][0] for c in res]); b = np.array([c[7][key][1] for c in res])
+        print(f"  {key:16s} all {np.round(a.mean(0), 2)}  live {np.round(b.mean(0), 2)}")
+
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[2] == "flow":
+    flow_main(int(sys.argv[1]))
+    sys.exit()
 
 if __name__ == "__main__":
     seeds = range(8)
