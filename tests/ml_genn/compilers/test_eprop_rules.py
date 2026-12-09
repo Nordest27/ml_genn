@@ -3026,7 +3026,8 @@ def test_spike_cost_is_a_constant_per_spike_penalty_in_the_local_reward():
             route=LocalRoute.WHOLE_TRACE, dv=0.0, vreg=0.0, rate=0.0, spike_cost=0.5)), **kw)
 
 
-def test_relevance_rewire_moves_one_outgoing_synapse_per_row(request):
+@pytest.mark.parametrize("random", [False, True])
+def test_relevance_rewire_moves_one_outgoing_synapse_per_row(request, random):
     """rule.relevance_rewire with P 1: every presynaptic row of the hidden recurrent (sparse) connection drops one
     target and gains one it did not reach: row lengths are unchanged, no duplicates, the new weights are finite."""
     net = Network(default_params)
@@ -3053,7 +3054,7 @@ def test_relevance_rewire_moves_one_outgoing_synapse_per_row(request):
         entropy_coeff=0.0, entropy_coeff_decay=1.0, entropy_coeff_min=0.0,
         policy_heads={pol: PolicyType.GENERIC}, value_head=val, rng_seed=1234, backend=BACKEND,
         hidden_rule={"preset": "proposed", "relevance_pivot": True, "relevance_rewire": True,
-                     "relevance_rewire_p": 1.0})
+                     "relevance_rewire_p": 1.0, "relevance_rewire_random": random})
     compiled = compiler.compile(net, request.node.name)
     cb = CallbackList([*set(compiled.base_train_callbacks)], compiled_network=compiled, num_batches=1, num_epochs=1)
     with compiled:

@@ -610,6 +610,7 @@ class HiddenRuleConfig:
                                      # Toy: relevance_servant_toy.py (+0.04 paired; random rewiring -0.10)
     relevance_rewire_p: float = 0.1
     relevance_rewire_init: float = 0.3
+    relevance_rewire_random: bool = False   # control: drop a random outgoing synapse instead of the lowest-RpR one
     relevance_pivot_source: bool = False   # where relevance starts (the motor pools): RpR = 1
     relevance_pivot_decay: float = 0.999   # per step: trace and rate
     relevance_pivot_learn: bool = False    # spike_event step size x 2 R / (R + half)

@@ -1307,7 +1307,7 @@ StepRec[srI + 2] = PrevVal;
             self._refuse_rewiring_into_dual(c, "relevance rewiring")
             rule = self.rule_for(c.source())
             model = CustomConnectivityUpdateModel(
-                {"params": [("P", "scalar"), ("Init", "scalar"), ("Sign", "scalar")],
+                {"params": [("P", "scalar"), ("Init", "scalar"), ("Sign", "scalar"), ("Rand", "scalar")],
                  "var_refs": [("g", "scalar")],
                  "post_var_refs": [("Rp", "scalar")],
                  "row_update_code": """
@@ -1320,7 +1320,8 @@ StepRec[srI + 2] = PrevVal;
         for_each_synapse {
             sumG += fabs(g);
             nSyn++;
-            if (Rp < minR) { minR = Rp; tgt = id_post; found = true; }
+            const scalar key = (Rand > 0.5) ? gennrand_uniform() : Rp;
+            if (key < minR) { minR = key; tgt = id_post; found = true; }
         }
         if (found) {
             unsigned int nt = 0;
@@ -1344,7 +1345,8 @@ StepRec[srI + 2] = PrevVal;
     }
     """},
                 param_vals={"P": float(rule.relevance_rewire_p), "Init": float(rule.relevance_rewire_init),
-                            "Sign": float(c.exc_inh_sign or 0)},
+                            "Sign": float(c.exc_inh_sign or 0),
+                            "Rand": 1.0 if rule.relevance_rewire_random else 0.0},
                 var_refs={"g": create_wu_var_ref(genn_pop, "g")},
                 post_var_refs={"Rp": create_var_ref(neuron_populations[tgt], "RpR")})
             self.add_custom_connectivity_update(genn_model, model, genn_pop, "RelRewire", "RelRewire_" + genn_pop.name)
