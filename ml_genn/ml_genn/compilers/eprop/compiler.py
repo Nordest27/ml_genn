@@ -891,6 +891,7 @@ StepRec[srI + 2] = PrevVal;
 
         if self.gamma_lambda is not None:
             any_backprop = any(r.backprop != 0 or r.event_credit != 0 or r.prop_back or r.relevance_rank
+                               or r.relevance_pivot
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
             pop_rule = self.rule_for(pop)
@@ -990,6 +991,13 @@ StepRec[srI + 2] = PrevVal;
                                             rule.relevance_prop_max,
                                             learn=((rule.relevance_prop_half, rule.relevance_prop_power)
                                                    if rule.relevance_prop_learn else None))
+        if self.gamma_lambda is not None and (self.rule_for(pop).relevance_pivot
+                                              or self.rule_for(pop).relevance_pivot_source):
+            rule = self.rule_for(pop)   # pivotal-spike relevance (the motor pools: the source, R 1)
+            if not isinstance(pop.neuron, AdaptiveLeakyIntegrateFire):
+                raise NotImplementedError("relevance_pivot supports ALIF neurons only")
+            neuron_logic.add_relevance_pivot(model_copy, rule.relevance_pivot_decay, source=rule.relevance_pivot_source,
+                                             learn_half=rule.relevance_pivot_half if rule.relevance_pivot_learn else None)
         if self.gamma_lambda is not None and (self.rule_for(pop).relevance_rank
                                               or self.rule_for(pop).relevance_rank_source):
             rule = self.rule_for(pop)   # local ranking relevance (the motor pools: the source, R~ 1)

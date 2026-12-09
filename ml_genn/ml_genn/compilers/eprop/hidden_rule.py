@@ -142,6 +142,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
     write_back = send_back and use_write and cfg.latch_write_back      # route this latch's switches to the inputs
     spike_back = send_back and latch is None and cfg.spike_back           # route this neuron's spikes to the inputs
     rank_send = send_back and latch is None and (cfg.relevance_rank or cfg.relevance_rank_source)   # relevance traces
+    pivot_send = send_back and latch is None and (cfg.relevance_pivot or cfg.relevance_pivot_source)
     prop_back = send_back and cfg.prop_back                            # pass on the learning signal it absorbs
     prop_hold = prop_back or (cfg.event_credit != 0 and cfg.event_credit_signal == "held")   # PropL: held, bounded
     prop_terms = cfg.prop_inject_terms if prop_back else []
@@ -453,6 +454,10 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_refs["RelLG_post"] = "RelLG"
     if rank_send:
         post_refs["RkPR_post"] = "RkPR"
+    if pivot_send:
+        post_refs["RpR_post"] = "RpR"
+    if cfg.relevance_pivot_learn:
+        post_refs["RpLG_post"] = "RpLG"
     if cfg.relevance_rank_learn:
         post_refs["RkR_post"] = "RkR"
     if local is not None and local.learned_reward != 0 and use_local_post:
@@ -686,6 +691,9 @@ else {
             pre_spike_syn += "\nLatchFresh += eps;"
     else:
         pre_spike_syn = "addToPost(g);"
+    if pivot_send:   # could this spike flip the target? (not refractory, its threshold within |g| above its noisy V)
+        pre_spike_syn += ("\naddToPre((RefracTime_post <= 0.0 && (Vthresh_post + Beta_post * A_post - V_post) < fabs(g))"
+                          " ? RpR_post : 0.0);")
     if rank_send:   # this spike reached the target: its relevance x sensitivity, through |g|, into the sender's trace
         pre_spike_syn += "\naddToPre(fabs(g) * RkPR_post);"
 
@@ -1219,6 +1227,8 @@ g -= SWAlpha * SwM / (sqrt(SwV) + SWEps);"""
         step += "g -= SWAlpha * grad;"
     if cfg.relevance_prop_learn:   # relevance-gated step size (the neuron's propagated relevance)
         step = step.replace("SWAlpha *", "SWAlpha * RelLG_post *")
+    if cfg.relevance_pivot_learn:   # relevance-gated step size, 2 R / (R + half)
+        step = step.replace("SWAlpha *", "SWAlpha * RpLG_post *")
     if cfg.relevance_rank_learn:   # rank-gated step size (R~ in [0, 2), 1 = average)
         step = step.replace("SWAlpha *", "SWAlpha * RkR_post *")
     if spike_back:   # the routed one-step hop: this spike through each incoming weight (before this update)

@@ -204,7 +204,6 @@
  ],
  "_meta": {
   "local_config": false,
-  "note": "2L local arm, motor pools frozen: relprop + learning rate gated by 2R^4/(R^4+1); half = observed layer median R (L1 0.5, L2 0.3)"
- },
- "note": "2L local arm, motor pools frozen: relprop + learn gate with receiver-centred Back (back_centre 0.999)"
+  "note": "2L local arm, motor pools frozen: relprop + learn gate with receiver-centred Back (back_centre 0.999)"
+ }
 }

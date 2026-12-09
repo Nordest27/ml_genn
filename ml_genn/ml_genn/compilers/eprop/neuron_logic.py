@@ -488,6 +488,30 @@ def add_relevance_rank(model_copy, decay, k, source):
     model_copy.append_reset_code("RkZ = 1.0;")
 
 
+def add_relevance_pivot(model_copy, decay, source, learn_half=None):
+    """Pivotal-spike relevance (rule.relevance_pivot). RpRate <- slow mean of the neuron's spikes. Not source: RpT <-
+    slow mean of Back (at its spikes, the sum of R_k over the targets its spike could have flipped), RpR = 1 -
+    exp(-RpT / rate) (noisy-OR of the per-spike sum). Source (motor pools): RpR = 1. learn_half: RpLG = 2 R / (R + half)."""
+    d = float(decay)
+    for n, v in (("RpRate", 0.02), ("RpZ", 0.0), ("RpR", 1.0)):
+        model_copy.add_var(n, "scalar", v)
+    code = f"""
+        RpRate = {d!r} * RpRate + {1.0 - d!r} * RpZ;
+        RpZ = 0.0;
+        """
+    if not source:
+        model_copy.add_var("RpT", "scalar", 0.0)
+        code += f"""
+        RpT = {d!r} * RpT + {1.0 - d!r} * Back;
+        RpR = 1.0 - exp(-RpT / fmax(RpRate, 1e-3));
+        """
+    if learn_half is not None:
+        model_copy.add_var("RpLG", "scalar", 1.0)
+        code += f"RpLG = 2.0 * RpR / (RpR + {float(learn_half)!r});\n"
+    model_copy.append_sim_code(code)
+    model_copy.append_reset_code("RpZ = 1.0;")
+
+
 def add_frustration_noise(model_copy, k, tau, dt):
     """Global frustration gain on the credited noise: Frust <- d Frust + (1 - d) max(0, -(TdE + PRew)) and the
     sample just drawn becomes Noise1 * (1 + k Frust). Appended after the RL input refs, so TdE/PRew are this

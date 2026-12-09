@@ -597,6 +597,15 @@ class HiddenRuleConfig:
     relevance_rank_decay: float = 0.999   # per step: trace, partner mean, psibar and rate
     relevance_rank_k: int = 8             # random partners per neuron (must match network.rank.k)
     relevance_rank_learn: bool = False    # spike_event step size x R~ (relevant neurons learn faster)
+    relevance_pivot: bool = False    # pivotal-spike relevance (2026-12-09, user: "could my spike have changed yours"):
+                                     # at this neuron's spike each outgoing synapse sends the target's RpR back (ISynBack)
+                                     # if the spike could flip the target (not refractory, threshold within |g| above its
+                                     # noisy V); RpR = 1 - exp(-slow trace / rate) in [0, 1] = P(my spike reaches the
+                                     # output), noisy-OR over paths, bounded with loops. No surrogate, no partners.
+    relevance_pivot_source: bool = False   # where relevance starts (the motor pools): RpR = 1
+    relevance_pivot_decay: float = 0.999   # per step: trace and rate
+    relevance_pivot_learn: bool = False    # spike_event step size x 2 R / (R + half)
+    relevance_pivot_half: float = 0.5
     back_centre: Optional[float] = None    # receiver: centre the arriving backward signal on its running mean,
                                      # Back <- Back - BackMean, BackMean <- d BackMean + (1 - d) Back (d this decay per
                                      # step; None: raw). Equals each sender sending g (z - its rate) when the weights move
@@ -916,6 +925,20 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.relevance_pivot or self.relevance_pivot_source:
+            if (self.backprop != 0 or self.prop_back or self.latch_write_back or self.relevance_prop or self.spike_back
+                    or self.relevance_rank or self.relevance_rank_source):
+                raise ValueError("relevance_pivot uses the backward channel (ISynBack): not with backprop, prop_back, "
+                                 "latch_write_back, relevance_prop, spike_back or relevance_rank")
+            if self.back_centre is not None:
+                raise ValueError("relevance_pivot: back_centre would centre the relevance trace")
+            if not 0.0 < self.relevance_pivot_decay < 1.0:
+                raise ValueError("relevance_pivot_decay in (0, 1)")
+        if self.relevance_pivot and self.relevance_pivot_source:
+            raise ValueError("relevance_pivot_source is the fixed R 1 end: not also relevance_pivot")
+        if self.relevance_pivot_learn and not (self.relevance_pivot and self.spike_event and self.relevance_pivot_half > 0):
+            raise ValueError("relevance_pivot_learn gates the spike_event step size: needs relevance_pivot, spike_event "
+                             "and relevance_pivot_half > 0")
         if self.relevance_rank or self.relevance_rank_source:
             if self.backprop != 0 or self.prop_back or self.latch_write_back or self.relevance_prop:
                 raise ValueError("relevance_rank uses the backward channel (ISynBack): not with backprop, prop_back, "

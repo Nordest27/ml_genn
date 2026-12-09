@@ -76,3 +76,22 @@ def test_rank_partners_exactly_k():
             assert not np.any(pre == post), "a neuron is its own partner"
     assert all((v == 5).all() for v in indeg.values())
     assert {b.labels[c.source()] for c in conns} == {"A", "B"}      # partners from the whole ranked set
+
+
+def test_pivot_send_and_gate():
+    kw, code = _code(_rule({**BASE, "relevance_pivot": True, "relevance_pivot_learn": True}), send_back=True)
+    pre = kw["model"]["pre_spike_syn_code"]
+    assert "(Vthresh_post + Beta_post * A_post - V_post) < fabs(g)" in pre and "RefracTime_post <= 0.0" in pre
+    assert "? RpR_post : 0.0" in pre
+    assert "SWAlpha * RpLG_post *" in code
+    kw, code = _code(_rule({**BASE, "relevance_pivot_source": True}), send_back=True)
+    assert "RpR_post" in kw["model"]["pre_spike_syn_code"] and "RpLG_post" not in code
+
+
+@pytest.mark.parametrize("bad", [{"relevance_pivot": True, "spike_back": True},
+                                 {"relevance_pivot": True, "relevance_rank": True},
+                                 {"relevance_pivot": True, "relevance_pivot_source": True},
+                                 {"relevance_pivot_learn": True}])
+def test_pivot_validation(bad):
+    with pytest.raises(ValueError):
+        _rule({**BASE, **bad})

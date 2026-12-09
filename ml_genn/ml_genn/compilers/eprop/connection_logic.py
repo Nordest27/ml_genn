@@ -277,6 +277,11 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
             and type(conn.source().neuron).__name__ in ("AdaptiveLeakyIntegrateFire", "LatchLIF")
             and compiler.rule_for(conn.source()).event_credit != 0):   # the decayed learning signal, one step back
         send_back = True
+    if (compiler.gamma_lambda is not None and (rule.relevance_pivot or rule.relevance_pivot_source)
+            and isinstance(target_neuron, AdaptiveLeakyIntegrateFire)
+            and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire)
+            and compiler.rule_for(conn.source()).relevance_pivot):   # pivotal-spike relevance, at the source's spikes
+        send_back = True
     if (compiler.gamma_lambda is not None and (rule.relevance_rank or rule.relevance_rank_source)
             and isinstance(target_neuron, AdaptiveLeakyIntegrateFire)
             and isinstance(conn.source().neuron, AdaptiveLeakyIntegrateFire)

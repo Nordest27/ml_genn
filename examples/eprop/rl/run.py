@@ -1199,6 +1199,7 @@ def _layer_stats_update():
 RELEVANCE_SNAPS = {}          # per population with the relevance gate: lists of per-neuron snapshots
 RELPROP_SNAPS = {}            # per population with propagated relevance (RelR, RelMS)
 RANK_SNAPS = {}               # per population with local ranking relevance
+PIVOT_SNAPS = {}              # per population with pivotal-spike relevance
 
 
 def _relevance_snapshot(ep):
@@ -1206,6 +1207,15 @@ def _relevance_snapshot(ep):
     the placebo level K-free (RelZp), F, V of the relevance target, and whether the membrane V is finite. Saved to
     outputs/<csv_prefix>(<repetition>)_relevance.npz (overwritten each time; arrays [snapshot, neuron])."""
     for pop, gp in compiled_net.neuron_populations.items():
+        if "RpT" in gp.vars:          # pivotal-spike relevance (rule.relevance_pivot): R, trace, rate
+            names = ("RpR", "RpT", "RpRate")
+            d = PIVOT_SNAPS.setdefault(built.labels.get(pop, pop.name), {"ep": [], **{n: [] for n in names}})
+            d["ep"].append(ep)
+            for n in names:
+                gp.vars[n].pull_from_device()
+                d[n].append(np.array(gp.vars[n].view, dtype=np.float32).ravel())
+            np.savez_compressed(f"outputs/{CSV_PREFIX}({REPETITION})_pivot.npz",
+                                **{f"{k}__{n}": np.array(v) for k, dd in PIVOT_SNAPS.items() for n, v in dd.items()})
         if "RkTr" in gp.vars:         # local ranking relevance (rule.relevance_rank): R~, trace, partner mean, rate, psibar
             names = ("RkR", "RkTr", "RkNb", "RkRate", "RkPsi")
             d = RANK_SNAPS.setdefault(built.labels.get(pop, pop.name), {"ep": [], **{n: [] for n in names}})

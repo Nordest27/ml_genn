@@ -200,7 +200,6 @@
  ],
  "_meta": {
   "local_config": false,
-  "note": "2L local arm, motor pools frozen: hop scaled by online propagated relevance (slow RMS of received hop, scale 0.3 -> mean R ~1)"
- },
- "note": "2L local arm, motor pools frozen: relprop with receiver-centred Back (back_centre 0.999)"
+  "note": "2L local arm, motor pools frozen: relprop with receiver-centred Back (back_centre 0.999)"
+ }
 }
