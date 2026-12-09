@@ -920,6 +920,9 @@ class HiddenRuleConfig:
                 raise ValueError("spike_event: the spike cost must be absolute (spike_cost_det_tau None)")
             if self.fire_rate_gradient:
                 raise ValueError("spike_event: fire_rate_gradient needs per-step synapse code")
+            if self.prop_back or self.latch_write_back:
+                raise ValueError("spike_event: prop_back / latch_write_back send every step (per-step synapse code); "
+                                 "the event-driven form supports only spike_back (sent at the spike)")
         if self.spike_write_lambda is not None and not 0.0 <= self.spike_write_lambda <= 1.0:
             raise ValueError("spike_write_lambda is a per-step decay in [0, 1]")
         if self.latch_split and self.latch_trace != "wipe":

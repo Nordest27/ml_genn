@@ -308,6 +308,8 @@ def test_spike_event_routed_hop_guards():
         _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_lambda": 0.9})
     with pytest.raises(ValueError):
         _build_event({**EV_BASE, "event_credit": 0.5, "event_credit_mod": "none"})
+    with pytest.raises(ValueError):                                 # the relay would be dropped silently
+        _rule({**EV_BASE, "prop_back": True})
 
 
 def test_spike_event_routed_hop_equals_per_step_trace():
