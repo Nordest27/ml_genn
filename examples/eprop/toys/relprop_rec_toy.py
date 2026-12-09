@@ -51,7 +51,7 @@ class Net:
 
 
 VARIANTS = ("an_g1", "an_g.9", "an_g.5", "an_glob", "an_loc", "cons", "local", "nor", "piv_p", "piv_i",
-            "piv_i_lin", "piv_i_syn")
+            "piv_i_lin", "piv_i_syn", "piv_t_lin", "piv_c", "piv_cs")
 
 
 def episode(net, rng_ep, bits, silence=None, st=None):
@@ -104,7 +104,7 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         st["rate"][l] = d * st["rate"][l] + (1 - d) * z[l].mean(0)
         st["psi"][l] = d * st["psi"][l] + (1 - d) * psi[l].mean(0)
     # analytic links, event-sampled: arrivals_j = sum_k z_k |w_kj| (psibar_k / rate_k) R_k(t-1), every synapse alike
-    for name in VARIANTS[:-7]:
+    for name in VARIANTS[:-10]:
         s = st[name]
         old = [r.copy() for r in s["R"]]
         for l in range(L):
@@ -144,26 +144,39 @@ def relevance_step(net, st, z, zprev, zo, psi, pso, zin, zrec, zbo):
         nr["m"][l] = nr["R"][l]     # per-spike reach probability; reported x rate = total
     # pivotal-spike noisy-OR: at j's spike, a_kj = chance it changed k's spike this step - "p": the exact
     # |p_k(eff) - p_k(eff - w_kj)|; "i": did it flip k's decision for k's realised noise (GPU: the noise is in V)
-    for mode in ("p", "i", "i_lin", "i_syn"):
+    for mode in ("p", "i", "i_lin", "i_syn", "t_lin", "c", "cs"):
         pv = st["piv_" + mode]
         for l in range(L - 1, -1, -1):
             tot = np.zeros((B, H))
             # (receiver population, its eff, its u, weights k<-j, sender spikes z_j that reached it this step, R_k)
             if l == L - 1:
-                recv = [(st["_effo"], st["_uo"], Wo, z[l], np.ones(2))]
+                recv = [(st["_effo"], st["_uo"], Wo, z[l], np.ones(2), zbo, zo)]
             else:
-                recv = [(st["_eff"][l + 1], st["_u"][l + 1], W[l + 1], z[l], pv["R"][l + 1])]
-            recv.append((st["_eff"][l], st["_u"][l], Wr[l], zprev[l], pv["R"][l]))
-            for ri, (eff, u, Wk, zj, Rk) in enumerate(recv):
+                recv = [(st["_eff"][l + 1], st["_u"][l + 1], W[l + 1], z[l], pv["R"][l + 1], zin[l + 1], z[l + 1])]
+            recv.append((st["_eff"][l], st["_u"][l], Wr[l], zprev[l], pv["R"][l], zrec[l], z[l]))
+            for ri, (eff, u, Wk, zj, Rk, ztr, zk) in enumerate(recv):
+                if mode in ("c", "cs"):   # causal: j's residual charge w zbar_j in k now - would k's decision differ?
+                    thr = NOISE * np.log(u / (1 - u))[:, :, None]
+                    e_with = eff[:, :, None]
+                    e_wo = e_with - Wk[None] * ztr[:, None, :]
+                    flip = ((e_with > thr) != (e_wo > thr)).astype(float) * (Wk[None] != 0)
+                    if mode == "cs":      # only spikes that happened (k fired, would not have without j)
+                        flip = flip * zk[:, :, None]
+                    tot += (flip * Rk[None, :, None]).sum(1)     # credit lands every step, not only at j's spikes
+                    continue
                 e_with = eff[:, :, None]                          # (B, K, 1): this step's drive incl. j's input
                 e_wo = e_with - Wk[None] * zj[:, None, :]          # without j's spike
                 if mode == "p":
                     a = np.abs(sig(e_with / NOISE) - sig(e_wo / NOISE))
+                elif mode == "t_lin":     # total possible effect: the input's whole charge w / (1 - alpha) over its decay
+                    thr = NOISE * np.log(u / (1 - u))[:, :, None]
+                    e_tot = e_wo + (Wk[None] * zj[:, None, :]) / (1.0 - ALPHA)
+                    a = ((e_tot > thr) != (e_wo > thr)).astype(float)
                 else:
                     thr = NOISE * np.log(u / (1 - u))[:, :, None]  # spike iff eff > NOISE logit(u)
                     a = ((e_with > thr) != (e_wo > thr)).astype(float)
                 a = a * (Wk[None] != 0)
-                if mode == "i_lin":       # first order: the sender's 1 - exp(-S) does the combining
+                if mode in ("i_lin", "t_lin"):       # first order: the sender's 1 - exp(-S) does the combining
                     tot += (zj[:, None, :] * a * Rk[None, :, None]).sum(1)
                     continue
                 if mode == "i_syn":       # per-synapse slow mean of its pivot flags (updated at the sender's spikes)
@@ -234,7 +247,9 @@ def ablation_truth(net, rng, n_batches=3):
 
 
 def run(args):
+    global ALPHA
     rec, seed, batches, opts = args
+    ALPHA = opts.get("alpha", 0.8)
     L = 3
     rng = np.random.default_rng(seed)
     net = Net(rng, L, rec, opts.get("dead", 0.4), opts.get("spread", 0.7))
@@ -248,7 +263,7 @@ def run(args):
                     "num": [np.zeros(H) for _ in range(L)], "den": [np.zeros(H) for _ in range(L)],
                     "learn": {"an_glob": "glob", "an_loc": "loc"}.get(name)}
     st["nor"].update({"S": [np.zeros(H) for _ in range(L)]})
-    for m in ("piv_p", "piv_i", "piv_i_lin", "piv_i_syn"):
+    for m in ("piv_p", "piv_i", "piv_i_lin", "piv_i_syn", "piv_t_lin", "piv_c", "piv_cs"):
         st[m].update({"T": [np.zeros(H) for _ in range(L)], "A": {}})
     st.update({"_eff": [None] * L, "_u": [None] * L, "_effo": None, "_uo": None})
     C = np.zeros((L * H, L * H))
@@ -270,6 +285,12 @@ def run(args):
     # loop gain of |A| = |Wr| psibar (per layer: the diagonal blocks decide convergence)
     rho = max(np.abs(np.linalg.eigvals(np.abs(net.Wr[l]) * st["psi"][l][:, None])).max() for l in range(L))
     out = {"rho": rho}
+    for name in VARIANTS:   # pivot variants: also the raw trace (rate x per-spike sum S), before 1 - exp(-S)
+        if name.startswith("piv_"):
+            T = st[name]["T"]
+            out[name + "_T"] = ([spearman(T[l], tr[l]) for l in range(L)],
+                                [spearman(T[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)],
+                                float(max(x.max() for x in T)), 1.0)
     rel = st["local"]["rel"]
     out["local_rel"] = ([spearman(rel[l], tr[l]) for l in range(L)],
                         [spearman(rel[l][net.live[l]], tr[l][net.live[l]]) for l in range(L)],
@@ -288,14 +309,15 @@ if __name__ == "__main__":
     recs = (0.0, 2.0, 4.0, 8.0)
     import sys
     opts = {} if len(sys.argv) < 2 else {"nbr": sys.argv[1], "k": int(sys.argv[2]) if len(sys.argv) > 2 else 8,
-                                     "bounded": len(sys.argv) > 3 and sys.argv[3] == "bounded"}
+                                     "bounded": len(sys.argv) > 3 and sys.argv[3] == "bounded",
+                                     "alpha": float(sys.argv[4]) if len(sys.argv) > 4 else 0.8}
     jobs = [(r, s, 400, opts) for r in recs for s in seeds]
     with Pool(22) as pool:
         res = pool.map(run, jobs)
     for i, r in enumerate(recs):
         ch = res[i * len(seeds):(i + 1) * len(seeds)]
         print(f"rec {r}: loop gain rho(|Wr| psibar) {np.mean([c['rho'] for c in ch]):.2f}", flush=True)
-        for name in VARIANTS + ("local_rel",):
+        for name in VARIANTS + ("local_rel",) + tuple(n + "_T" for n in VARIANTS if n.startswith("piv_")):
             a = np.array([c[name][0] for c in ch]); b = np.array([c[name][1] for c in ch])
             mx = np.max([c[name][2] for c in ch]); g = np.mean([c[name][3] for c in ch])
             print(f"  {name:8s} all {np.round(a.mean(0), 2)} live {np.round(b.mean(0), 2)} "
