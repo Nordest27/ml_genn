@@ -330,7 +330,8 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
     if (compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0) or conn in compiler.frozen_connections:
         # a zero learning rate: the weights never change, so only the forward transmission is built
         why = ("activity rewiring changes the connectivity" if compiler.activity_rewiring is not None
-               else "deep rewiring changes the connectivity" if conn in compiler.deep_r_conns else None)
+               else "deep rewiring changes the connectivity" if conn in compiler.deep_r_conns
+               else "it sends the backward signal (addToPre)" if send_back else None)
         frozen, why = (None, why) if why else freeze_hidden_wum(kw, connect_snippet.weight)
         if frozen is not None:
             return frozen
