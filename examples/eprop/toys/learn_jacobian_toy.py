@@ -9,9 +9,16 @@ Credit C (n, M) per E layer, scaled to unit rms per layer each step (arms differ
    b  fa      fixed random feedback per neuron (feedback alignment)
    c  jac+fa  unit(jac) + unit(fa)
    d  frozen  no hidden learning (control)
+Online arms (what a device would do; user 2026-12-10: "S as a quantity injected by all motor neurons"): every step each
+synapse sends Delta_kj(t) x S_k back (exact flip effect, dense); S_j <- S_j + (msg_j - S_j) / tau (slow mean of what
+arrives); credit = msg_j (the first hop into the neighbours' slow S); the outputs inject at the top through Delta_out.
+   vec          S has one channel per output (outputs inject unit vectors); credit . (y - p_out)       (K channels)
+   sc_err       scalar S; every output injects its own learning signal (y_m - p_out_m); credit is the signal itself
+   sc_err_fast  sc_err with tau 50 (tracks within a context block of 400 steps)
+   sc_one       scalar S; every output injects 1 (all equally important); credit x sum_m (y_m - p_out_m)
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
 jac and of the random feedback, per E layer (alignment: does the network come to match its feedback?).
-Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_eval]
+Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_eval] [arm,arm,...]
 """
 import sys
 import numpy as np
@@ -23,6 +30,8 @@ TAU = 2000        # EMA horizon of the measured links (network is changing)
 SB_EVERY = 20     # recompute Sbar every SB_EVERY steps
 WMAX = 4.0
 WIN = 400         # loss window (one context block)
+TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
+ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 
 
 def delta(W, zj, ak):
@@ -71,6 +80,11 @@ def run(args):
     layers = T.eval_layers(L)
     eval_steps = set(np.linspace(T.WARM, steps - 2, n_eval).astype(int))
     Sbar = None
+    if arm in ONLINE:
+        K = T.M if arm == "vec" else 1
+        tau_s = 50 if arm == "sc_err_fast" else TAU_S
+        Son = {q: np.zeros((B, net["size"][q], K)) for q in net["pops"][1:]}
+        EL = f"E{L}"
     loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
@@ -88,6 +102,21 @@ def run(args):
         if t % SB_EVERY == 0:
             ml, mo = mean.links(np.ones(1))
             Sbar = T.sweep(net, ml, mo, L + 4)
+        if arm in ONLINE:
+            if arm == "vec":
+                inj = np.broadcast_to(np.eye(T.M), (B, T.M, T.M))
+            elif arm == "sc_one":
+                inj = np.ones((B, T.M, 1))
+            else:
+                inj = err[:, :, None]
+            msg = {q: np.zeros_like(v) for q, v in Son.items()}
+            for (src, tgt, W, _) in net["conns"]:
+                if src != "IN":
+                    msg[src] += np.einsum("bkj,bkc->bjc", delta(W, z[src], a[tgt]), Son[tgt])
+            ao = z[EL] @ net["Wo"].T
+            msg[EL] += np.einsum("bmj,bmc->bjc", delta(net["Wo"], z[EL], ao), inj)
+            for q in Son:
+                Son[q] += (msg[q] - Son[q]) / tau_s
         if t in eval_steps:
             z0 = {q: z[q][:1] for q in net["pops"]}
             a0 = {q: a[q][:1] for q in a}
@@ -96,18 +125,26 @@ def run(args):
                 J = T.truth(net, {q: z0[q][0] for q in z0}, ctx, f"E{l}", L - l + 5, rng)
                 align.setdefault("jac", {}).setdefault(l, []).append(T.cos(Cj[f"E{l}"][0], J))
                 align.setdefault("fa", {}).setdefault(l, []).append(T.cos(R[f"E{l}"], J))
+                if arm in ONLINE:
+                    Jp = J if arm == "vec" else (J @ (np.ones(T.M) if arm == "sc_one" else err[0]))[:, None]
+                    align.setdefault("online", {}).setdefault(l, []).append(T.cos(msg[f"E{l}"][0], Jp))
         if arm != "frozen" and t >= T.WARM:
             if arm in ("jac", "jac+fa"):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
-                if arm == "jac":
+                if arm in ONLINE:
+                    Cu = unit(msg[tgt])
+                    Ls = (np.einsum("bkc,bc->bk", Cu, err) if arm == "vec" else
+                          Cu[..., 0] * (err.sum(1)[:, None] if arm == "sc_one" else 1.0))
+                elif arm == "jac":
                     C = unit(Cj[tgt])
                 elif arm == "fa":
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 else:
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
-                Ls = np.einsum("bkm,bm->bk", C, err)
+                if arm not in ONLINE:
+                    Ls = np.einsum("bkm,bm->bk", C, err)
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
                 dW = (Ls * psi).T @ zprev[src] / B
                 W += eta * dW * m
@@ -133,6 +170,8 @@ if __name__ == "__main__":
     eta = float(sys.argv[4]) if len(sys.argv) > 4 else 0.01
     plastic = sys.argv[5] if len(sys.argv) > 5 else "all"
     n_eval = int(sys.argv[6]) if len(sys.argv) > 6 else 6
+    if len(sys.argv) > 7:
+        ARMS = tuple(sys.argv[7].split(","))
     jobs = [(s, L, steps, eta, plastic, n_eval, arm) for L in Ls for arm in ARMS for s in range(NS)]
     with Pool(min(len(jobs), 22)) as pool:
         out = pool.map(run, jobs)
@@ -150,7 +189,9 @@ if __name__ == "__main__":
         layers = T.eval_layers(L)
         print(f"cosine with the truth, first third of evals -> last third, per E layer " + " ".join(f"L{l}" for l in layers))
         for arm in ARMS:
-            for k in ("jac", "fa"):
+            for k in ("jac", "fa", "online"):
+                if k not in res[(L, arm, 0)]["align"]:
+                    continue
                 row = []
                 for l in layers:
                     kk = max(1, n_eval // 3)
