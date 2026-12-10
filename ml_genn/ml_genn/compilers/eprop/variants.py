@@ -633,6 +633,21 @@ class HiddenRuleConfig:
                                      # Back <- Back - BackMean, BackMean <- d BackMean + (1 - d) Back (d this decay per
                                      # step; None: raw). Equals each sender sending g (z - its rate) when the weights move
                                      # slowly, but stays event-driven (toy: own-rate centring 0.87-0.93 vs raw 0.57-0.77)
+    jacobian: int = 0                # learned mean Jacobian (2026-12-10, user; toys deep_jacobian_toy / learn_jacobian_toy):
+                                     # K channels, one per motor pool (0: off). Each neuron holds Jac_c, the slow mean of
+                                     # how its spikes move pool c, propagated through the forward connectivity only:
+                                     # every step each synapse j -> k sends Delta_kj Jac_c(k) back to j (K weightless
+                                     # dense shadows per forward connection, weights synced from the host, ISynJ_c),
+                                     # Delta_kj = P(k fires | z_j = 1) - P(k fires | z_j = 0) from k's pre-noise margin
+                                     # (exact flip effect, dense: spikes and silences; one step late, as the score hop).
+                                     # Jac_c <- d Jac_c + (1 - d) ISynJ_c. Hidden credit = the current first hop into
+                                     # the neighbours' Jac: PG = sum_c ISynJ_c ISynAct_c, ISynAct_c = the pool's action
+                                     # score sent to every neuron with weight 1 (the device arm's PG_c); the e-prop term
+                                     # (eprop) then learns with RLTrace += eFiltered PG, w += lr delta RLTrace.
+                                     # Needs noise_site soma and ALIF neurons
+    jacobian_source: bool = False    # the motor pools: Jac = the unit vector of the neuron's own pool (JacPool, set by
+                                     # the device arm); their own learning is unchanged
+    jacobian_decay: float = 0.9995   # per step: the slow mean Jac
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
@@ -948,6 +963,16 @@ class HiddenRuleConfig:
             raise ValueError("latch_write_back routes the latch_write switches back: set latch_write")
         if self.event_credit != 0 and self.backprop != 0:
             raise ValueError("event_credit and backprop share the backward input (ISynBack): use one")
+        if self.jacobian < 0:
+            raise ValueError("jacobian: the number of channels (motor pools), >= 0")
+        if (self.jacobian or self.jacobian_source) and self.noise_site != "soma":
+            raise ValueError("jacobian needs noise_site 'soma' (the flip effect uses the pre-noise margin)")
+        if self.jacobian_source and not self.jacobian:
+            raise ValueError("jacobian_source: set jacobian (the number of pools) too")
+        if self.jacobian and not self.jacobian_source and self.eprop == 0:
+            raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
+        if not 0.0 <= self.jacobian_decay < 1.0:
+            raise ValueError("jacobian_decay must be in [0, 1)")
         if self.spike_back_signal not in ("spike", "score"):
             raise ValueError("spike_back_signal: 'spike' or 'score'")
         if self.spike_back_signal == "score" and not (self.spike_back and self.noise_site == "soma"):

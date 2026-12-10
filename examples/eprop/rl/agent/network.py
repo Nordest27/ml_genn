@@ -1157,7 +1157,7 @@ def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
     special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_shadow")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1229,7 +1229,7 @@ def add_reward_links(built, cfg, spec=None):
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
         special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_shadow")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1801,7 +1801,7 @@ def add_threshold_twins(built, spec, seed=12345):
     from ml_genn.connectivity import Explicit
     rng = np.random.default_rng(seed)
     skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold",
-            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow")
+            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_shadow")
     with built.network:
         for k, ls in enumerate(spec.layers):
             if ls.dual is None:

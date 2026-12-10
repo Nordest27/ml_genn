@@ -552,6 +552,43 @@ def add_bernoulli_score(model_copy):
         """)
 
 
+def add_jacobian(model_copy, K, decay, source):
+    """rule.jacobian (2026-12-10): the learned mean Jacobian, K channels (one per motor pool).
+    Every neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A) (very
+    negative while refractory: no flip possible), its noise amplitude JacSig and whether it spiked last step (JacZ, for
+    its outgoing shadows). The shadows compute Delta_kj = Phi((JacM + g (1 - z_j)) / JacSig) - Phi((JacM - g z_j) / JacSig)
+    and send Delta_kj Jac_c(k) back into ISynJ_c of j.
+    source (the motor pools): Jac_c = [JacPool == c] (JacPool set by the device arm); nothing else changes.
+    otherwise: Jac_c <- decay Jac_c + (1 - decay) ISynJ_c (the slow mean of what arrives) and the e-prop learning
+    signal is replaced by the current first hop into the neighbours' Jac times the broadcast action scores,
+    PG = sum_c ISynJ_c ISynAct_c. Needs add_bernoulli_score first (BernNz)."""
+    if not model_copy.has_var("BernNz"):
+        raise RuntimeError("jacobian: add_bernoulli_score must run first (pre-noise margin)")
+    for c in range(K):
+        model_copy.add_var(f"Jac{c}", "scalar", 0.0)
+    model_copy.add_var("JacM", "scalar", -1e9)
+    model_copy.add_var("JacSig", "scalar", 1.0)
+    model_copy.add_var("JacZ", "scalar", 0.0)
+    refr = "RefracTime > 0.0" if model_copy.has_var("RefracTime") else "false"
+    model_copy.prepend_sim_code("JacZ = 0.0;")
+    model_copy.append_reset_code("JacZ = 1.0;")
+    code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;"]
+    if source:
+        model_copy.add_var("JacPool", "scalar", -1.0)
+        code += [f"Jac{c} = (fabs(JacPool - {float(c)!r}) < 0.5) ? 1.0 : 0.0;" for c in range(K)]
+    else:
+        pg = []
+        for c in range(K):
+            model_copy.add_additional_input_var(f"ISynJ{c}", "scalar", 0.0)
+            model_copy.add_additional_input_var(f"ISynAct{c}", "scalar", 0.0)
+            code.append(f"Jac{c} = {decay!r} * Jac{c} + {1.0 - decay!r} * ISynJ{c};")
+            pg.append(f"ISynJ{c} * ISynAct{c}")
+        if not model_copy.has_var("PG"):
+            raise RuntimeError("jacobian: the hidden RL inputs (PG) must be added first")
+        code.append("PG = " + " + ".join(pg) + ";")
+    model_copy.append_sim_code("\n".join(code))
+
+
 def add_input_noise_code(model_copy):
     """Per-timestep noise samples for an Input-neuron population (needed
     so that downstream distributed/perturbation rules have noise to draw

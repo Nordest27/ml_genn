@@ -343,6 +343,9 @@ _REWARD_WUM = create_weight_update_model("arm_reward", pre_neuron_var_refs=[("R"
                                          synapse_dynamics_code="addToPost(R);")
 
 
+_ACT_WUM = create_weight_update_model(   # rule.jacobian: pool k's action score to every neuron, weight 1
+    "arm_act", pre_neuron_var_refs=[("G", "scalar")], synapse_dynamics_code="addToPost(G);")
+
 _PG_WUM = create_weight_update_model(
     "arm_pg", pre_neuron_var_refs=[(f"G{k}", "scalar") for k in range(4)],
     synapse_dynamics_code="addToPost((id_post == 0) ? G0 : ((id_post == 1) ? G1 : ((id_post == 2) ? G2 : G3)));")
@@ -424,7 +427,8 @@ class DeviceArm:
     """Builds the device arm into a GeNN model (EPropCompiler model_extension) and reads it back."""
 
     def __init__(self, arm_cfg, headless, wait_inc, input_shape, rate_scale, reward_scale, pools=None,
-                 motor_pop=None, input_pop=None, value_pop=None, seed=None, debug=False, policy_pop=None):
+                 motor_pop=None, input_pop=None, value_pop=None, seed=None, debug=False, policy_pop=None,
+                 jac_pops=()):
         from .arm import ArmEnv
         cfg = {k: v for k, v in dict(arm_cfg).items() if k not in ("device", "frame_every")}
         check_supported(cfg, headless if not debug else {"decoder": "joints"})
@@ -437,6 +441,7 @@ class DeviceArm:
         self.pools, self.motor_pop, self.input_pop, self.value_pop = pools, motor_pop, input_pop, value_pop
         self.debug = debug
         self.policy_pop = policy_pop
+        self.jac_pops = list(jac_pops)     # rule.jacobian (not source): receive the K = 4 pool action scores
         self.rec_steps = int(self.env.segment_steps)
         self.pop = None
         self.hb = np.zeros(4)
@@ -473,7 +478,7 @@ class DeviceArm:
         image = self.env.view == "hand_image"
         render_wum = (_render_image_wum(self.env, self.rate_scale) if image
                       else _render_wum(self.shape, self.env.joint_sigma, self.rate_scale))
-        self._models = [model, render_wum, _POOL_WUM, _REWARD_WUM, _PG_WUM]   # GeNN keeps pointers: the models must stay alive
+        self._models = [model, render_wum, _POOL_WUM, _REWARD_WUM, _PG_WUM, _ACT_WUM]   # GeNN keeps pointers: the models must stay alive
         self.pop = genn_model.add_neuron_population("ArmDevice", 1, model, {}, self.initial_vars())
         self.pop.extra_global_params["Rec"].set_init_values(np.zeros(self.rec_steps * REC_FIELDS, np.float32))
         inp = neuron_populations[self.input_pop]
@@ -500,6 +505,18 @@ class DeviceArm:
                                                                   for k in range(4)}),
                 init_postsynaptic("DeltaCurr"))
             pg.post_target_var = "PGIn"
+        if self.jac_pops:
+            if beta is None and net is None and beta_net is None:
+                raise ValueError("rule.jacobian on the device arm needs a pool score (joints_dist beta / network / "
+                                 "beta_net): it is the action signal sent to every jacobian neuron")
+            for jp in self.jac_pops:
+                gp = neuron_populations[jp]
+                for k in range(4):
+                    sg = genn_model.add_synapse_population(
+                        f"ArmAct{k}_{gp.name}", "DENSE", self.pop, gp,
+                        init_weight_update(_ACT_WUM, {}, {}, pre_var_refs={"G": create_var_ref(self.pop, f"PG{k}")}),
+                        init_postsynaptic("DeltaCurr"))
+                    sg.post_target_var = f"ISynAct{k}"
         if self.motor_pop is not None:
             mp = neuron_populations[self.motor_pop]
             pools = np.asarray(self.pools)

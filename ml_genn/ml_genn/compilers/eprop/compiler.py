@@ -516,8 +516,10 @@ class EPropCompiler(Compiler):
                     if p.neuron.readout is not None]
         self._add_shadow_relays(network)
         self._add_pivot_shadows(network)
+        self._add_jac_shadows(network)
         compile_state = CompileState(self.losses, readouts)
         compile_state.pivot_shadow_connections = []
+        compile_state.jac_shadow_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
@@ -572,6 +574,7 @@ class EPropCompiler(Compiler):
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
+                    or getattr(c, "is_jac_shadow", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -630,6 +633,41 @@ class EPropCompiler(Compiler):
                     sh.is_pivot_shadow = True
                     self.pivot_shadow_pairs.append((c, sh))
                     print(f"[pivot_shadow] {c.name}")
+
+    def _add_jac_shadows(self, network: Network):
+        """rule.jacobian: K weightless DENSE copies of every forward connection from a jacobian population (not a
+        source) into a jacobian population (hidden or the motor pools), one per channel c. Every step each synapse
+        sends Delta_kj Jac_c(k) to its presynaptic neuron's ISynJ_c (synapse dynamics; Delta from the target's
+        pre-noise margin JacM and the source's last spike JacZ). g is a copy of the real weights (absent synapses 0),
+        refreshed by sync_pivot_shadows (the pairs are added to self.pivot_shadow_pairs)."""
+        from ...connectivity import Dense
+        self.pivot_shadow_pairs = getattr(self, "pivot_shadow_pairs", [])
+        made = {c.name for c in network.connections if getattr(c, "is_jac_shadow", False)}
+        new = []
+        for c in list(network.connections):
+            if (self.gamma_lambda is None or c.is_feedback
+                    or any(getattr(c, a, False) for a in self._SPECIAL_CONNS)):
+                continue
+            src, tgt = c.source(), c.target()
+            rs, rt = self.rule_for(src), self.rule_for(tgt)
+            if (rs is None or rt is None or not rs.jacobian or rs.jacobian_source or not rt.jacobian
+                    or type(src.neuron) is not AdaptiveLeakyIntegrateFire
+                    or type(tgt.neuron) is not AdaptiveLeakyIntegrateFire):
+                continue
+            if rt.jacobian != rs.jacobian:
+                raise ValueError(f"{c.name}: jacobian channel counts differ ({rs.jacobian} vs {rt.jacobian})")
+            for k in range(rs.jacobian):
+                name = f"{c.name}_jac{k}"
+                if name not in made:
+                    new.append((c, name, k))
+        if new:
+            with network:
+                for c, name, k in new:
+                    sh = Connection(c.source(), c.target(), Dense(weight=0.0), name=name)
+                    sh.is_jac_shadow = True
+                    sh.jac_channel = k
+                    self.pivot_shadow_pairs.append((c, sh))
+            print(f"[jac_shadow] {len(new)} shadows ({len(new) // max(1, len({c.name for c, _, _ in new}))} channels)")
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -826,6 +864,25 @@ StepRec[srI + 2] = PrevVal;
                 var_vals={"g": 0.0},
                 post_neuron_var_refs={"RefracTime_post": "RefracTime", "V_post": "V", "A_post": "A",
                                       "Beta_post": "Beta", "RpR_post": "RpR"})
+        if getattr(conn, "is_jac_shadow", False):
+            # Jacobian shadow, channel c: every step, the exact flip effect of the source's last spike on the target
+            # (pre-noise margin, Gaussian noise) times the target's Jac_c, back into the source's ISynJ_c
+            compile_state.jac_shadow_connections.append(conn)
+            c = int(conn.jac_channel)
+            return WeightUpdateModel(
+                model={"vars": [("g", "scalar")],
+                       "pre_neuron_var_refs": [("JacZ_pre", "scalar")],
+                       "post_neuron_var_refs": [("JacM_post", "scalar"), ("JacSig_post", "scalar"),
+                                                ("Jac_post", "scalar")],
+                       "synapse_dynamics_code": (
+                           "if (g != 0.0) {\n"
+                           "const scalar jr = 0.70710678f / JacSig_post;\n"
+                           "const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr)"
+                           " - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);\n"
+                           "addToPre(jd * Jac_post);\n}")},
+                var_vals={"g": 0.0},
+                pre_neuron_var_refs={"JacZ_pre": "JacZ"},
+                post_neuron_var_refs={"JacM_post": "JacM", "JacSig_post": "JacSig", "Jac_post": f"Jac{c}"})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -965,9 +1022,14 @@ StepRec[srI + 2] = PrevVal;
                     raise NotImplementedError("back links: the source must be ALIF")
                 neuron_logic.add_activity_deviation(model_copy)
             if (((pop_rule.spike_write != 0 and pop_rule.spike_write_score == "bern")
-                 or (pop_rule.spike_back and pop_rule.spike_back_signal == "score"))
+                 or (pop_rule.spike_back and pop_rule.spike_back_signal == "score") or pop_rule.jacobian)
                     and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
                 neuron_logic.add_bernoulli_score(model_copy)
+            if pop_rule.jacobian:
+                if type(pop.neuron) is not AdaptiveLeakyIntegrateFire:
+                    raise NotImplementedError("jacobian supports ALIF neurons only")
+                neuron_logic.add_jacobian(model_copy, pop_rule.jacobian, pop_rule.jacobian_decay,
+                                          source=pop_rule.jacobian_source)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
@@ -1238,6 +1300,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynRank"
         for c in getattr(compile_state, "pivot_shadow_connections", []):
             connection_populations[c].pre_target_var = "ISynRp"
+        for c in getattr(compile_state, "jac_shadow_connections", []):
+            connection_populations[c].pre_target_var = f"ISynJ{int(c.jac_channel)}"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):
@@ -1337,7 +1401,8 @@ StepRec[srI + 2] = PrevVal;
         return dale_rewiring_required
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-                      "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow")
+                      "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
+                      "is_jac_shadow")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection

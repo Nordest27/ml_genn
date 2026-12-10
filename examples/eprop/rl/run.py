@@ -418,9 +418,18 @@ def build_compiled_network(connectivity_type="fixed"):
         mpop = built.fields[0] if built.fields is not None else built.layers[-1][0]
         pools = netspec.motor_pools(int(np.prod(mpop.shape)), NUM_OUTPUT, int(HP["headless"]["seed"]),
                                     HP["headless"].get("pools", "random"), tuple(mpop.shape))
+        from ml_genn.compilers.eprop.variants import get_hidden_rule as _ghr
+        _glob = _ghr(HP["hidden_rule"]) if HP.get("hidden_rule") is not None else None
+        _cands = [p for lay in built.layers for p in lay if p is not None] + list(built.population_rules)
+        jac_pops = []                                        # rule.jacobian: the pools' action scores go to these
+        for p in dict.fromkeys(_cands):
+            r = built.population_rules.get(p)
+            r = _ghr(r) if r is not None else _glob
+            if r is not None and r.jacobian and not r.jacobian_source:
+                jac_pops.append(p)
         DEVICE_ARM = DeviceArm(HP["arm"], HP["headless"], WAIT_INC, INPUT_SHAPE, INPUT_RATE_SCALE, reward_scale,
                                pools=pools, motor_pop=mpop, input_pop=input_pop, value_pop=value, seed=HP["seed"],
-                               policy_pop=policy)
+                               policy_pop=policy, jac_pops=jac_pops)
     extensions, pg_input = [], False
     if ARM_DEVICE:
         extensions.append(DEVICE_ARM.install)
@@ -2151,6 +2160,16 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
         s_read = compiled_net.genn_model.timestep
         frame_every = max(1, int(HP["arm"].get("frame_every", 20)))
         loop_t0, loop_ts0 = time.perf_counter(), compiled_net.genn_model.timestep
+        for gp in compiled_net.neuron_populations.values():     # rule.jacobian_source: each motor neuron's pool
+            if "JacPool" in gp.vars:
+                v = gp.vars["JacPool"]
+                v.pull_from_device()
+                v.values = np.broadcast_to(np.asarray(DEVICE_ARM.pools, dtype=np.float32).ravel(),
+                                           np.shape(v.values)).copy()
+                v.push_to_device()
+        if compiled_net.pivot_shadow_pairs:     # the shadows start with the real weights (else empty until episode 1)
+            from ml_genn.compilers.eprop.compiler import sync_pivot_shadows
+            sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
         while ep < HP["min_episodes"] or compiled_net.genn_model.timestep < HP["max_timesteps"]:   # both, as the host loop
             ep += 1
             if (ep + 1) % 1000 == 0:
@@ -2226,6 +2245,14 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
             if compiled_net.pivot_shadow_pairs and (ep == 1 or ep % int(HP["pivot_shadow_sync_every"]) == 0):
                 from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
                 sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
+            if os.environ.get("RL_JAC_DEBUG"):    # rule.jacobian: mean |Jac_c| and |PG| per jacobian population
+                for gp in compiled_net.neuron_populations.values():
+                    if "Jac0" in gp.vars:
+                        row = []
+                        for v in [k for k in gp.vars if k.startswith("Jac") and k[3:].isdigit()] + ["PG"]:
+                            gp.vars[v].pull_from_device()
+                            row.append(f"{v} {np.abs(np.asarray(gp.vars[v].values)).mean():.3g}")
+                        print(f"[jac] ep {ep} {gp.name}: " + "  ".join(row), flush=True)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")
