@@ -25,6 +25,8 @@ Delta_kj(t) = expected effect of z_j(t) = 1 vs 0 on latch k's switch at t + 1 in
              the writers' Jacobian to that action is the flip effect Delta_kj (exact here, learned on the device);
              credit_j(t) = sum_k sc_k(t) Delta_kj(t) is written into a trial-long trace (lambda 1) and judged by the
              end-of-trial delta = r - rbar, r = -L^2/2: dWin_ji = delta sum_t credit_j psi_j x_i (no readout Jacobian)
+   actg      act with the score's division dropped, sc = s' - P (the decision's own uncertainty P(1-P) gates it:
+             near-certain hold steps write ~nothing; biased like spike_write_kappa)
    actev     act with only the switch steps written (s' != s): the event-only form, biased like spike_write
    {arm}+L   the latch input weights Wl learn too, by their own switch tag: dWl_kj = C_k sum_t dP_k(t)/da_k z_j(t)
              (dP/da the switch probability's slope in the latch's current state), same eta, unit rms per batch
@@ -36,7 +38,10 @@ import numpy as np
 from multiprocessing import Pool
 
 NIN, HW, HL = 8, 32, 16
-TC, NOISE, NOISE_O, TH_ON, TH_OFF = 5, 0.4, 0.3, 1.5, 2.5
+TC, NOISE, NOISE_O, TH_ON = 5, 0.4, 0.3, 1.5
+TH_OFF = float(os.environ.get("TOY_TH_OFF", 2.5))   # larger: stickier latches (fewer hold-time losses)
+R_KIND = os.environ.get("TOY_R", "l2")             # act reward: "l2" -L^2/2 | "logp" log p(correct)
+RBAR = os.environ.get("TOY_RBAR", "global")        # act baseline: "global" | "cue" (one running mean per cue)
 B = 16
 ARMS = ("frozen", "out", "tag", "mix0.3", "noise")
 
@@ -89,6 +94,7 @@ def run(args):
     T = TC + D
     pout = lambda s: sig(s @ Wo / NOISE_O)
     rbar = 0.0
+    rbc = [0.0, 0.0]
     acc, curve = [], []
     for it in range(batches):
         c = rng.integers(0, 2, B)
@@ -104,11 +110,11 @@ def run(args):
             a = zw @ Wl.T + bl
             if arm in ("tag", "tagsep", "tagsepg", "out") or arm.startswith("mix"):
                 dl.append(flip_effect(s, a, zw, Wl))
-            if arm in ("act", "actev"):
+            if arm in ("act", "actev", "actg"):
                 P = np.where(s == 0, sig((a - TH_ON) / NOISE), 1 - sig((-a - TH_OFF) / NOISE))
                 dk = flip_effect(s, a, zw, Wl)                   # (B, HW, HL)
                 s_new = latch_step(s, a, rng.random((B, HL)))
-                sc = (s_new - P) / np.maximum(P * (1 - P), 1e-3)
+                sc = (s_new - P) if arm == "actg" else (s_new - P) / np.maximum(P * (1 - P), 1e-3)
                 if arm == "actev":
                     sc = np.where(s_new != s, sc, 0.0)
                 acred.append(np.einsum("bjk,bk->bj", dk, sc))
@@ -132,10 +138,17 @@ def run(args):
                 cred = (r - rbar)[:, None, None] * (zs - ps) / np.maximum(psi * NOISE, 1e-3) * NOISE
                 rbar += (float(r.mean()) - rbar) / 20.0
                 G = {"noise": np.einsum("btj,btj,bti->ji", cred, psi, x)}
-            if arm in ("act", "actev"):
-                r = -0.5 * L ** 2
-                dlt = r - rbar
-                rbar += (float(r.mean()) - rbar) / 20.0
+            if arm in ("act", "actev", "actg"):
+                r = np.log(np.where(c == 1, po, 1 - po) + 1e-6) if R_KIND == "logp" else -0.5 * L ** 2
+                if RBAR == "cue":
+                    rb = np.array([rbc[ci] for ci in c])
+                    dlt = r - rb
+                    for ci in (0, 1):
+                        if (c == ci).any():
+                            rbc[ci] += (float(r[c == ci].mean()) - rbc[ci]) / 20.0
+                else:
+                    dlt = r - rbar
+                    rbar += (float(r.mean()) - rbar) / 20.0
                 G = {arm: np.einsum("b,btj,btj,bti->ji", dlt, np.stack(acred, 1), psi, x)}
                 if learn_l:
                     Wl += eta * unit(np.einsum("b,bkj->kj", dlt, sl)) * (Wl != 0)
@@ -146,7 +159,7 @@ def run(args):
                     s1[:, k], s0[:, k] = 1.0, 0.0
                     Ck[:, k] = (pout(s1) - pout(s0)) * L
                     s1[:, k], s0[:, k] = s[:, k], s[:, k]
-            if arm not in ("noise", "act", "actev"):
+            if arm not in ("noise", "act", "actev", "actg"):
                 dl = np.stack(dl, 1)                             # (B, T, HW, HL)
                 c_out = np.einsum("bjk,bk->bj", dl[:, -1], Ck)[:, None, :] * np.ones((1, T, 1))
                 c_tag = np.einsum("btjk,bk->btj", dl, Ck)
@@ -162,7 +175,7 @@ def run(args):
             else:
                 dW = G[arm]
             Win += eta * unit(dW)
-            if learn_l and arm not in ("act", "actev"):
+            if learn_l and arm not in ("act", "actev", "actg"):
                 Wl += eta * unit(np.einsum("bk,bkj->kj", Ck, sl)) * (Wl != 0)
         if (it + 1) % 50 == 0:
             curve.append(float(np.mean(acc[-50:])))
