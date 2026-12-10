@@ -30,6 +30,7 @@ P = dict(ee=1.9, ee_sigma=0.6, ee_r=1.5, ei=1.2, ei_sigma=1.2, ei_r=2.5, ie=2.2,
 GATE = 0.0
 B, BLOCK, REPS, WARM = 16, 400, 32, 600
 LW = 4   # coarse link lag window beyond the forward distance
+TDW = None   # window of the bootstrapped counterfactual backward pass (None: 2 L)
 DSET = np.array([2, 3, 4, 5, 6])   # coarse feedback link lengths in layers (mean 4)
 DT = np.float32
 
@@ -150,6 +151,43 @@ def truth(net, z0, ctx, pop, HZ, rng):
     return acc[0] - acc[1]
 
 
+def first_order(net, z0, ctx, HZ, rng, reps=REPS):
+    """first-order expected effect per state: REPS unflipped rollouts from z0; along each, the counterfactual return
+    G_j(t) = [j in E_L] e_out_j(t) + sum_k e_kj(t) G_k(t+1) (exact single-flip effects under the realised draws),
+    zero beyond the horizon; averaged over rollouts. Returns {pop: (n, M)}"""
+    z = {q: np.broadcast_to(z0[q], (reps, net["size"][q])).copy() for q in net["pops"]}
+    rin = in_rate(ctx)
+    steps = []
+    EL = f"E{net['L']}"
+    for tau in range(HZ):
+        a = preact(net, z, ctx)
+        u = {q: rng.random((reps, net["size"][q])) for q in net["pops"][1:]}
+        es = []
+        for (src, tgt, W, _) in net["conns"]:
+            if src == "IN":
+                es.append(None); continue
+            zj = z[src]
+            th = (NOISE * np.log(u[tgt] / (1 - u[tgt])))[:, :, None]
+            ak = a[tgt][:, :, None]
+            es.append((ak + W[None] * (1 - zj[:, None, :]) > th).astype(DT) - (ak - W[None] * zj[:, None, :] > th))
+        zj, Wo = z[EL], net["Wo"]
+        ao = (zj @ Wo.T)[:, :, None]
+        eo = sig((ao + Wo[None] * (1 - zj[:, None, :])) / NOISE) - sig((ao - Wo[None] * zj[:, None, :]) / NOISE)
+        steps.append((es, eo))
+        znew = {q: (u[q] < sig(a[q] / NOISE)).astype(DT) for q in net["pops"][1:]}
+        znew["IN"] = (rng.random((reps, S * S)) < rin).astype(DT)
+        z = znew
+    G = {q: np.zeros((reps, net["size"][q], M)) for q in net["pops"][1:]}
+    for es, eo in reversed(steps):
+        Gn = {q: np.zeros_like(v) for q, v in G.items()}
+        Gn[EL] += eo.transpose(0, 2, 1)
+        for (src, tgt, _, _), e in zip(net["conns"], es):
+            if src != "IN":
+                Gn[src] += np.einsum("bkj,bkm->bjm", e, G[tgt])
+        G = Gn
+    return {q: v.mean(0) for q, v in G.items()}
+
+
 class Stats:
     def __init__(self, net, R):
         self.net, self.R, self.n = net, R, 0
@@ -189,28 +227,58 @@ class CF:
     spike: e_kj = [a_k + w_kj (1 - z_j) > th_k] - [a_k - w_kj z_j > th_k] (th_k = NOISE logit(u_k)). Dense: every spike
     and every silence counts every step (each is an exact, unbiased answer). The link is the running mean of e
     (no regression on noise)."""
-    def __init__(self, net):
+    def __init__(self, net, window=None):
         self.net, self.n = net, 0
         self.b = [np.zeros(W.shape) for (_, _, W, _) in net["conns"]]
         self.bo = np.zeros((M, S * S))
+        # bootstrapped version: per-neuron slow estimate Sb = running mean of the counterfactual return
+        # G_j(t) = [j in E_L] e_out_j(t) + sum_k e_kj(t) G_k(t+1), computed backwards over windows of `window` steps
+        # (= one-hop messages arriving with a delay) and bootstrapped with Sb at the window end
+        self.window, self.buf, self.nb = window, [], 0
+        self.Sb = {p: np.zeros((net["size"][p], M)) for p in net["pops"][1:]}
+
+    def backward(self):
+        net = self.net
+        EL = f"E{net['L']}"
+        Bn = self.buf[0][1].shape[0]
+        G = {p: np.broadcast_to(v, (Bn,) + v.shape).copy() for p, v in self.Sb.items()}
+        for es, eo in reversed(self.buf):
+            Gn = {p: np.zeros_like(v) for p, v in G.items()}
+            Gn[EL] += eo.transpose(0, 2, 1)
+            for (src, tgt, _, _), e in zip(net["conns"], es):
+                if src != "IN":
+                    Gn[src] += np.einsum("bkj,bkm->bjm", e, G[tgt])
+            G = Gn
+            self.nb += 1
+            r = 1.0 / self.nb
+            for p in self.Sb:
+                self.Sb[p] += r * (G[p].mean(0) - self.Sb[p])
+        self.buf = []
 
     def update(self, z, a, rng):
         self.n += 1
         r = 1.0 / self.n
         u = self.net["_u"]
+        es = []
         for i, (src, tgt, W, m) in enumerate(self.net["conns"]):
             if src == "IN":
+                es.append(None)
                 continue
             zj = z[src]
             th = (NOISE * np.log(u[tgt] / (1 - u[tgt])))[:, :, None]
             ak = a[tgt][:, :, None]
             e = ((ak + W[None] * (1 - zj[:, None, :]) > th).astype(DT) - (ak - W[None] * zj[:, None, :] > th))
             self.b[i] += r * (e.mean(0) - self.b[i])
+            es.append(e)
         EL = f"E{self.net['L']}"
         zj, Wo = z[EL], self.net["Wo"]
         ao = (zj @ Wo.T)[:, :, None]
         e = sig((ao + Wo[None] * (1 - zj[:, None, :])) / NOISE) - sig((ao - Wo[None] * zj[:, None, :]) / NOISE)
         self.bo += r * (e.mean(0) - self.bo)
+        if self.window:
+            self.buf.append((es, e))
+            if len(self.buf) >= self.window:
+                self.backward()
 
 
 def sweep(net, links, lo, HZ):
@@ -253,7 +321,7 @@ def run(args):
     net = make_net(rng, L)
     HZ = L + 4   # the S sweeps; truth per layer uses its own horizon L - l + 5
     mean, cst = Stats(net, 1), Stats(net, 2)
-    cf = CF(net)
+    cf = CF(net, window=TDW if TDW else 2 * L)
     z = {p: (rng.random((B, net["size"][p])) < 0.1).astype(DT) for p in net["pops"]}
     p = {q: np.full((B, net["size"][q]), 0.1) for q in net["pops"]}
     layers = eval_layers(L)
@@ -355,7 +423,9 @@ def run(args):
                        "fh_exact": first_hop(net, pop, D, Do, Sbar),
                        "fh_psi": first_hop(net, pop, Dpsi, mo * (po0 * (1 - po0) / mean.psibo)[:, None], Sbar),
                        "ctx_full+fh_exact": first_hop(net, pop, D, Do, sw("c", hz - 1)),
-                       "cf_mean": sw("f", hz)[pop], "fh+cf": first_hop(net, pop, D, Do, sw("f", hz - 1))}
+                       "cf_mean": sw("f", hz)[pop], "fh+cf": first_hop(net, pop, D, Do, sw("f", hz - 1)),
+                       "td_cf": cf.Sb[pop], "fh+td_cf": first_hop(net, pop, D, Do, cf.Sb),
+                       "first_order_ref": first_order(net, z0, ctx, hz, rng)[pop]}
                 for K, name in ((4, "4"), (16, "16"), (None, "_all")):
                     if not top:
                         continue
@@ -376,6 +446,11 @@ def run(args):
         om[l] = float(np.mean([cos(Jm, T[l]) for T in truths]))
         oc[l] = float(np.mean([cos(Jc[c], T[l]) for T, c in zip(truths, ctxs)]))
     out["oracle_mean"], out["oracle_ctx_mean"] = om, oc
+    # state-free check: each learned average against the mean of the true J over the evaluated states
+    ml, mo = mean.links(np.ones(1))
+    Sm, Sf = sweep(net, ml, mo, L + 4), sweep(net, cf.b, cf.bo, L + 4)
+    for name, Sx in (("vs_mean:noise_chain", Sm), ("vs_mean:cf_chain", Sf), ("vs_mean:td_cf", cf.Sb)):
+        out[name] = {l: cos(Sx[f"E{l}"], np.mean([T_[l] for T_ in truths], 0)) for l in layers}
     out["_rates"] = np.mean(rates, 0).tolist()
     return out
 
@@ -410,7 +485,7 @@ if __name__ == "__main__":
     steps = int(sys.argv[3]) if len(sys.argv) > 3 else 4000
     if len(sys.argv) > 4:
         GATE = float(sys.argv[4])
-    n_eval = 30
+    n_eval = int(sys.argv[5]) if len(sys.argv) > 5 else 30
     for L in Ls:
         with Pool(min(NS, 16)) as pool:
             res = pool.map(run, [(s, L, steps, n_eval) for s in range(NS)])
@@ -419,9 +494,9 @@ if __name__ == "__main__":
               f"HZ L-l+5  params {P}")
         print("E rates per layer", np.round(np.mean([r["_rates"] for r in res], 0), 3).tolist())
         print("cosine with the truth per E layer " + " ".join(f"L{l}" for l in layers))
-        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "cf_mean", "fh+cf", "coarse4", "coarse16", "coarse_all",
+        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "cf_mean", "fh+cf", "td_cf", "fh+td_cf", "first_order_ref", "coarse4", "coarse16", "coarse_all",
                   "fh+coarse4", "fh+coarse16", "fh+coarse_all", "oracle_mean",
-                  "oracle_ctx_mean", "_normJ"):
+                  "oracle_ctx_mean", "vs_mean:noise_chain", "vs_mean:cf_chain", "vs_mean:td_cf", "_normJ"):
             if k not in res[0]:
                 continue
             a = np.array([[r[k][l] for l in layers] for r in res])
