@@ -681,12 +681,13 @@ class EPropCompiler(Compiler):
                 "const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr)"
                 " - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);\n")
         if lam > 0.0:
-            # held flip effect (rule.jacobian_tag_decay on the target): T <- lam T + Delta, and T C goes back - credit
+            # held flip effect (rule.jacobian_tag_decay on the target): T <- lam T + (1 - lam) Delta (a running mean: the
+            # instantaneous rule's scale - a plain sum is 1 / (1 - lam) larger and blew up), and T C goes back - credit
             # for how the source's recent activity moved the target (the latch toy's held write tag)
             wum.var_vals = dict(wum.var_vals)
             wum.add_var("JacT", "scalar", 0.0)
             wum.append_synapse_dynamics(
-                "\n{\n" + (f"JacT *= {lam!r};\n" "if (g != 0.0) {\n" + flip + "JacT += jd;\n}\n")
+                "\n{\n" + (f"JacT *= {lam!r};\n" "if (g != 0.0) {\n" + flip + f"JacT += {1.0 - lam!r} * jd;\n}}\n")
                 + "addToPre(JacT * JacC_post);\n}\n")
         else:
             wum.append_synapse_dynamics("\nif (g != 0.0) {\n" + flip + "addToPre(jd * JacC_post);\n}\n")

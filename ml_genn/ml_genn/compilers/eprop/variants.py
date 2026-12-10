@@ -657,7 +657,7 @@ class HiddenRuleConfig:
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
     jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward
-                                     # synapses INTO it hold their flip effect, T <- d T + Delta (per synapse), and send
+                                     # synapses INTO it hold their flip effect, T <- d T + (1 - d) Delta (per synapse), and send
                                      # T C back instead of Delta C: credit for how the source's recent activity moved
                                      # this population (latches / slow neurons: d ~ their hold). 0: the instantaneous
                                      # rule

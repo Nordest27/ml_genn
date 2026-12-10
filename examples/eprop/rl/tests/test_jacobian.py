@@ -143,7 +143,7 @@ def test_forward_synapse_backward_code(lam):
     assert wum.pre_neuron_var_refs == {"JacZ_pre": "JacZ"}
     assert set(wum.post_neuron_var_refs) == {"JacM_post", "JacSig_post", "JacC_post"}
     if lam:
-        assert "JacT *= 0.9;" in code and "JacT += jd;" in code and "addToPre(JacT * JacC_post);" in code
+        assert "JacT *= 0.9;" in code and "JacT += 0.09999999999999998 * jd;" in code and "addToPre(JacT * JacC_post);" in code
         assert ("JacT", "scalar", 0) in [tuple(v) for v in wum.model["vars"]] or "JacT" in wum.var_vals
     else:
         assert "addToPre(jd * JacC_post);" in code and "JacT" not in code
