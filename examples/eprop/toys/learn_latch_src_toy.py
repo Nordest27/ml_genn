@@ -17,6 +17,9 @@ Delta_kj(t) = expected effect of z_j(t) = 1 vs 0 on latch k's switch at t + 1 in
    tagsep    the device form of tag (product of sums): a tag on each writer -> latch synapse, tag_kj = sum_t
              Delta_kj(t), times the writer's own e-prop trace e_ji = sum_t psi_j(t) x_i(t):
              dWin_ji = (sum_k tag_kj C_k) e_ji  (state: one number per writer->latch synapse, none per (i, j, k))
+   tagsepg   tagsep whose writer trace is gated by the writer's current reach into the latches, g_j(t) = sum_k
+             |Delta_kj(t)| (one scalar per writer, sent back over the same synapses): e_ji = sum_t g_j psi_j x_i
+             (the hold-time noise in the writer's trace stops diluting the write-time terms)
    {arm}+L   the latch input weights Wl learn too, by their own switch tag: dWl_kj = C_k sum_t dP_k(t)/da_k z_j(t)
              (dP/da the switch probability's slope in the latch's current state), same eta, unit rms per batch
 Usage: python learn_latch_src_toy.py seeds D[,D...] [batches] [eta] [arms]
@@ -93,7 +96,7 @@ def run(args):
             pw = sig((x[:, t] @ Win.T + bw) / NOISE)
             zw = (rng.random((B, HW)) < pw).astype(float)
             a = zw @ Wl.T + bl
-            if arm in ("tag", "tagsep", "out") or arm.startswith("mix"):
+            if arm in ("tag", "tagsep", "tagsepg", "out") or arm.startswith("mix"):
                 dl.append(flip_effect(s, a, zw, Wl))
             if learn_l:
                 sl += switch_slope(s, a)[:, :, None] * zw[:, None, :]
@@ -123,9 +126,10 @@ def run(args):
                 c_tag = np.einsum("btjk,bk->btj", dl, Ck)
                 G = {"out": np.einsum("btj,btj,bti->ji", c_out, psi, x),
                      "tag": np.einsum("btj,btj,bti->ji", c_tag, psi, x)}
-                if arm == "tagsep":
+                if arm in ("tagsep", "tagsepg"):
                     tagc = np.einsum("bjk,bk->bj", dl.sum(1), Ck)            # sum_k tag_kj C_k
-                    G["tagsep"] = np.einsum("bj,btj,bti->ji", tagc, psi, x)
+                    gate = np.abs(dl).sum(3) if arm == "tagsepg" else 1.0   # (B, T, HW): reach into the latches
+                    G[arm] = np.einsum("bj,btj,bti->ji", tagc, psi * gate, x)
             if arm.startswith("mix"):
                 al = float(arm[3:])
                 dW = unit(G["out"]) + al * (unit(G["tag"]) - unit(G["out"]))
