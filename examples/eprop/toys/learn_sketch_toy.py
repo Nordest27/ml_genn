@@ -12,6 +12,13 @@ Arms:
    full          one column, P = identity (every output its own channel: the ideal broadcast)
    gsk{k}        one column (global sketch): every neuron carries the same k channels
    col{s}k{k}    columns of s x s cells through all layers, each with its own random k channels
+   fbl{r}        learned sparse feedback (user 2026-12-10: e-prop's feedback weights, learned as the mean Jacobian):
+                 every hidden neuron has r feedback synapses from r random output neurons, weights B_jm (learned);
+                 C_j = sum_{m in R_j} B_jm L_m (L = y - p_out); ONE scalar per synapse travels back,
+                 Back_j = sum_k Delta_kj C_k (+ the exact output link at the top); B_jm += ETA_B (Back_j - C_j) L_m /
+                 sum_R L^2 (LMS; fixed point: the mean Jacobian over the sampled outputs, bootstrapped). Credit = Back_j
+                 (the first hop: neighbours cover the outputs j does not see). fbl16 = every output.
+   fblc{r}       the same, credit = C_j (the stored feedback alone)
    reinforce     own-noise REINFORCE: dW = d * trace[(z - p) z_pre / NOISE], d = -(loss - running mean), no Jacobian
    frozen        no hidden learning
 Each step's update is scaled to rms STEP x eta over the existing synapses of each connection (arms differ in direction only).
@@ -30,6 +37,7 @@ TAU = 2000
 WMAX = 4.0
 WIN = 400
 LAM = 0.8         # reinforce eligibility trace decay
+ETA_B = 0.002     # fbl: LMS rate of the feedback weights
 STEP = 4e-4       # per-step rms change of the plastic weights (x eta), the same for every arm
 
 
@@ -68,7 +76,17 @@ def run(args):
     B = T.B
     pops = net["pops"][1:]
     EL = f"E{L}"
-    online = arm not in ("reinforce", "frozen")
+    fbl = arm.startswith("fbl")
+    online = arm not in ("reinforce", "frozen") and not fbl
+    if fbl:
+        r = int(arm[4:] if arm.startswith("fblc") else arm[3:])
+        Rm, Bfb = {}, {}
+        for q in pops:
+            n_q = net["size"][q]
+            mk = np.zeros((n_q, M))
+            for j in range(n_q):
+                mk[j, rng_p.choice(M, r, replace=False)] = 1.0
+            Rm[q], Bfb[q] = mk, np.zeros((n_q, M))
     # columns and per-neuron channel maps
     if online:
         s, k = parse(arm)
@@ -125,7 +143,19 @@ def run(args):
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / TAU
             credit = {q: np.einsum("bjc,jcm,bm->bj", msg[q], Pn[q], err) for q in lpops + [f"E{l}" for l in layers]}
-        if t in eval_steps and online:
+        if fbl:
+            Cf = {q: np.einsum("jm,bm->bj", Bfb[q], err) for q in pops}
+            back = {q: np.zeros_like(v) for q, v in Cf.items()}
+            for (src, tgt, W, _) in net["conns"]:
+                if src != "IN":
+                    back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), Cf[tgt])
+            ao = z[EL] @ net["Wo"].T
+            back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err)
+            for q in pops:
+                nl = (err ** 2) @ Rm[q].T + 1e-6                              # (B, n): sum over j's own outputs
+                Bfb[q] += ETA_B * np.mean(((back[q] - Cf[q]) / nl)[:, :, None] * err[:, None, :], 0) * Rm[q]
+            credit = back if not arm.startswith("fblc") else Cf
+        if t in eval_steps and (online or fbl):
             z0 = {q: z[q][0] for q in net["pops"]}
             for l in layers:
                 J = T.truth(net, z0, ctx, f"E{l}", L - l + 5, rng)
