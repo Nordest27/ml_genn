@@ -517,9 +517,11 @@ class EPropCompiler(Compiler):
         self._add_shadow_relays(network)
         self._add_pivot_shadows(network)
         self._add_jac_shadows(network)
+        self._add_jac_actions(network)
         compile_state = CompileState(self.losses, readouts)
         compile_state.pivot_shadow_connections = []
         compile_state.jac_shadow_connections = []
+        compile_state.jac_act_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
@@ -574,7 +576,7 @@ class EPropCompiler(Compiler):
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
-                    or getattr(c, "is_jac_shadow", False)
+                    or getattr(c, "is_jac_shadow", False) or getattr(c, "is_jac_act", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -640,7 +642,7 @@ class EPropCompiler(Compiler):
         sends Delta_kj Jac_c(k) to its presynaptic neuron's ISynJ_c (synapse dynamics; Delta from the target's
         pre-noise margin JacM and the source's last spike JacZ). g is a copy of the real weights (absent synapses 0),
         refreshed by sync_pivot_shadows (the pairs are added to self.pivot_shadow_pairs)."""
-        from ...connectivity import Dense
+        from ...connectivity import Dense, Explicit
         self.pivot_shadow_pairs = getattr(self, "pivot_shadow_pairs", [])
         made = {c.name for c in network.connections if getattr(c, "is_jac_shadow", False)}
         new = []
@@ -663,11 +665,47 @@ class EPropCompiler(Compiler):
         if new:
             with network:
                 for c, name, k in new:
-                    sh = Connection(c.source(), c.target(), Dense(weight=0.0), name=name)
+                    pre_i = getattr(c.connectivity, "pre_ind", None)   # host-built sparse: the same synapses
+                    post_i = getattr(c.connectivity, "post_ind", None)
+                    conn = (Explicit(pre_i, post_i, 0.0) if pre_i is not None and post_i is not None
+                            else Dense(weight=0.0))
+                    sh = Connection(c.source(), c.target(), conn, name=name)
                     sh.is_jac_shadow = True
                     sh.jac_channel = k
                     self.pivot_shadow_pairs.append((c, sh))
             print(f"[jac_shadow] {len(new)} shadows ({len(new) // max(1, len({c.name for c, _, _ in new}))} channels)")
+
+    def _add_jac_actions(self, network: Network):
+        """rule.jacobian: the action signal. Each policy-head neuron k (one per motor pool) sends its PG - the score of
+        the action taken (snake's softmax surrogate p - onehot, the arm's device surrogate via PGIn) - to every neuron
+        of every jacobian population (not the source) with weight 1, into ISynAct_k (one sparse connection per k)."""
+        from ...connectivity import Explicit
+        made = {c.name for c in network.connections if getattr(c, "is_jac_act", False)}
+        pops = [p for p in network.populations if self.gamma_lambda is not None
+                and type(p.neuron) is AdaptiveLeakyIntegrateFire and p.neuron.readout is None
+                and self.rule_for(p) is not None and self.rule_for(p).jacobian and not self.rule_for(p).jacobian_source]
+        if not pops:
+            return
+        heads = list(self.policy_heads)
+        if len(heads) != 1:
+            raise ValueError(f"jacobian: the action comes from the policy head's PG (found {len(heads)} policy heads)")
+        head = heads[0]
+        n_act = int(np.prod(head.shape))
+        new = []
+        for p in pops:
+            K = self.rule_for(p).jacobian
+            if K != n_act:
+                raise ValueError(f"jacobian {K} channels but the policy head has {n_act} neurons (one per pool)")
+            n = int(np.prod(p.shape))
+            for k in range(K):
+                name = f"JacAct{k}_{p.name}"
+                if name not in made:
+                    new.append((p, k, n, name))
+        with network:
+            for p, k, n, name in new:
+                c = Connection(head, p, Explicit(np.full(n, k), np.arange(n), 1.0), name=name)
+                c.is_jac_act = True
+                c.jac_channel = k
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -864,6 +902,12 @@ StepRec[srI + 2] = PrevVal;
                 var_vals={"g": 0.0},
                 post_neuron_var_refs={"RefracTime_post": "RefracTime", "V_post": "V", "A_post": "A",
                                       "Beta_post": "Beta", "RpR_post": "RpR"})
+        if getattr(conn, "is_jac_act", False):   # the policy head's PG (the action score) to ISynAct_k, weight 1
+            compile_state.jac_act_connections.append(conn)
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                            "synapse_dynamics_code": "addToPost(PG_pre);"},
+                                     var_vals={"g": 1.0}, pre_neuron_var_refs={"PG_pre": "PG"})
         if getattr(conn, "is_jac_shadow", False):
             # Jacobian shadow, channel c: every step, the exact flip effect of the source's last spike on the target
             # (pre-noise margin, Gaussian noise) times the target's Jac_c, back into the source's ISynJ_c
@@ -1300,6 +1344,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynRank"
         for c in getattr(compile_state, "pivot_shadow_connections", []):
             connection_populations[c].pre_target_var = "ISynRp"
+        for c in getattr(compile_state, "jac_act_connections", []):
+            connection_populations[c].post_target_var = f"ISynAct{int(c.jac_channel)}"
         for c in getattr(compile_state, "jac_shadow_connections", []):
             connection_populations[c].pre_target_var = f"ISynJ{int(c.jac_channel)}"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
@@ -1402,7 +1448,7 @@ StepRec[srI + 2] = PrevVal;
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
                       "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
-                      "is_jac_shadow")
+                      "is_jac_shadow", "is_jac_act")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection
@@ -1581,7 +1627,15 @@ StepRec[srI + 2] = PrevVal;
 
 
 def sync_pivot_shadows(compiled_net, pairs):
-    """Copy the real weights into their dense pivot shadows (absent synapses 0). pairs: [(real, shadow)] Connections."""
+    """Copy the real weights into their shadows (dense shadows: absent synapses 0; sparse shadows - rule.jacobian on
+    host-built connectivity - the same synapses, matched by (pre, post)). pairs: [(real, shadow)] Connections."""
+    def dense_of(group, n_pre, n_post, values):
+        try:
+            group.pull_connectivity_from_device()
+            pre = np.asarray(group.get_sparse_pre_inds()); post = np.asarray(group.get_sparse_post_inds())
+            return pre * n_post + post, values[:len(pre)]
+        except Exception:      # dense connection: row-major layout
+            return None, values[:n_pre * n_post]
     for real, sh in pairs:
         rg, sg = compiled_net.connection_populations[real], compiled_net.connection_populations[sh]
         n_post = int(np.prod(real.target().shape))
@@ -1589,11 +1643,12 @@ def sync_pivot_shadows(compiled_net, pairs):
         rg.vars["g"].pull_from_device()
         w = np.asarray(rg.vars["g"].values).ravel()
         dense = np.zeros(n_pre * n_post, dtype=np.float32)
-        try:
-            rg.pull_connectivity_from_device()
-            pre = np.asarray(rg.get_sparse_pre_inds()); post = np.asarray(rg.get_sparse_post_inds())
-            dense[pre * n_post + post] = w[:len(pre)]
-        except Exception:      # dense real connection: same layout
-            dense[:] = w[:n_pre * n_post]
-        sg.vars["g"].values = dense
+        keys, vals = dense_of(rg, n_pre, n_post, w)
+        if keys is None:
+            dense[:] = vals
+        else:
+            dense[keys] = vals
+        sg.vars["g"].pull_from_device()
+        skeys, _ = dense_of(sg, n_pre, n_post, np.asarray(sg.vars["g"].values).ravel())
+        sg.vars["g"].values = dense if skeys is None else dense[skeys]
         sg.vars["g"].push_to_device()
