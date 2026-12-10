@@ -346,6 +346,7 @@ def run(args):
                 jj, kk = np.nonzero(pick_t == lt)
                 m[pick_k[jj, kk], jj] = True
                 masks[(K, l, lt)] = m
+    pending = None
     hist = []   # per step: dict E layer -> noise score (B, n)
     nlong = 0
     for t in range(steps):
@@ -370,6 +371,26 @@ def run(args):
         mean.update(z, p, znew, pnew, po_new, np.ones((B, 1)))
         cf.update(z, a, rng)
         cst.update(z, p, znew, pnew, po_new, np.hstack([np.ones((B, 1)), np.full((B, 1), float(ctx))]))
+        if pending is not None:
+            # two hops in the current state (user 2026-12-10): each target k computes its own first-hop estimate at t+1
+            # from the realised state (its targets' membranes), sends it back one hop; j combines with its D(t)
+            D_t, Do_t, Js, ml_p, mo_p = pending
+            z1 = {q: z[q][0] for q in net["pops"]}
+            a1 = {q: a[q][0] for q in a}
+            D1 = []
+            for (src, tgt, W, _) in net["conns"]:
+                zj, ak = z1[src], a1[tgt]
+                D1.append(sig((ak[:, None] + W * (1 - zj[None, :])) / NOISE) - sig((ak[:, None] - W * zj[None, :]) / NOISE))
+            ao1 = z1[f"E{L}"] @ net["Wo"].T
+            Do1 = (sig((ao1[:, None] + net["Wo"] * (1 - z1[f"E{L}"][None, :])) / NOISE)
+                   - sig((ao1[:, None] - net["Wo"] * z1[f"E{L}"][None, :]) / NOISE))
+            for l, J in Js.items():
+                hz = L - l + 5
+                Sb2 = sweep(net, ml_p, mo_p, max(hz - 2, 1))
+                S1 = {q: first_hop(net, q, D1, Do1, Sb2) for q in net["pops"][1:]}
+                est2 = first_hop(net, f"E{l}", D_t, Do_t, S1)
+                rec.setdefault("fh2", {}).setdefault(l, []).append(cos(est2, J))
+            pending = None
         if t in eval_steps:
             z0 = {q: z[q][0] for q in net["pops"]}
             a0 = {q: a[q][0] for q in a}
@@ -436,6 +457,7 @@ def run(args):
                     rec.setdefault(k, {}).setdefault(l, []).append(cos(v, J))
                 rec.setdefault("_normJ", {}).setdefault(l, []).append(float(np.linalg.norm(J)))
             truths.append(Tr); ctxs.append(ctx)
+            pending = (D, Do, dict(Tr), ml, mo)
         z, p = znew, pnew
     out = {k: {l: float(np.mean(v)) for l, v in d.items()} for k, d in rec.items()}
     ctxs = np.array(ctxs)
@@ -494,7 +516,7 @@ if __name__ == "__main__":
               f"HZ L-l+5  params {P}")
         print("E rates per layer", np.round(np.mean([r["_rates"] for r in res], 0), 3).tolist())
         print("cosine with the truth per E layer " + " ".join(f"L{l}" for l in layers))
-        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "cf_mean", "fh+cf", "td_cf", "fh+td_cf", "first_order_ref", "coarse4", "coarse16", "coarse_all",
+        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "cf_mean", "fh+cf", "td_cf", "fh+td_cf", "fh2", "first_order_ref", "coarse4", "coarse16", "coarse_all",
                   "fh+coarse4", "fh+coarse16", "fh+coarse_all", "oracle_mean",
                   "oracle_ctx_mean", "vs_mean:noise_chain", "vs_mean:cf_chain", "vs_mean:td_cf", "_normJ"):
             if k not in res[0]:

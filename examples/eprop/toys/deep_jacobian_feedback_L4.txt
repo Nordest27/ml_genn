@@ -1,0 +1,20 @@
+feedback links  L 4  seeds 8  steps 8000  evals 15  radii (2, 3, 4)  cone 1.5/step
+cosine with the truth per E layer L1 L2 L3 L4
+fh_exact         0.439+-0.024  0.540+-0.031  0.711+-0.013  0.958+-0.005
+fh2              0.459+-0.017  0.565+-0.028  0.715+-0.014  0.967+-0.004
+/mnt/c/Users/norde/Projects/ml_genn/examples/eprop/toys/deep_jacobian_feedback.py:137: RuntimeWarning: Mean of empty slice
+  mu, se = np.nanmean(a, 0), np.nanstd(a, 0, ddof=1) / np.sqrt(NS)
+/home/nordest/anaconda3/envs/srnn/lib/python3.12/site-packages/numpy/lib/_nanfunctions_impl.py:2019: RuntimeWarning: Degrees of freedom <= 0 for slice.
+  var = nanvar(a, axis=axis, dtype=dtype, out=out, ddof=ddof,
+front2_mean      0.211+-0.037  0.223+-0.034     -            -       
+front2_psi       0.021+-0.023  0.045+-0.022     -            -       
+front3_mean      0.209+-0.038     -            -            -       
+front3_psi       0.134+-0.023     -            -            -       
+front4_mean         -            -            -            -       
+front4_psi          -            -            -            -       
+blend2_mean      0.344+-0.030  0.414+-0.032  0.711+-0.013  0.958+-0.005
+blend2_psi       0.291+-0.024  0.371+-0.029  0.711+-0.013  0.958+-0.005
+blend23_mean     0.290+-0.034  0.414+-0.032  0.711+-0.013  0.958+-0.005
+blend23_psi      0.264+-0.025  0.371+-0.029  0.711+-0.013  0.958+-0.005
+blend234_mean    0.290+-0.034  0.414+-0.032  0.711+-0.013  0.958+-0.005
+blend234_psi     0.264+-0.025  0.371+-0.029  0.711+-0.013  0.958+-0.005
