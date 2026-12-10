@@ -19,6 +19,9 @@ Arms:
                  sum_R L^2 (LMS; fixed point: the mean Jacobian over the sampled outputs, bootstrapped). Credit = Back_j
                  (the first hop: neighbours cover the outputs j does not see). fbl16 = every output.
    fblc{r}       the same, credit = C_j (the stored feedback alone)
+   eprop_ad      e-prop's adaptive feedback, no propagation: every hidden neuron has a feedback weight B_jm from every
+                 output (random init), learned like a readout weight from j: B_jm += ETA_E zbar_j L_m (zbar the
+                 low-pass of j's spikes, decay ALPHA_E; as feedback_type "adaptive" in the repo); credit = B_j . L
    reinforce     own-noise REINFORCE: dW = d * trace[(z - p) z_pre / NOISE], d = -(loss - running mean), no Jacobian
    frozen        no hidden learning
 Each step's update is scaled to rms STEP x eta over the existing synapses of each connection (arms differ in direction only).
@@ -37,6 +40,8 @@ TAU = 2000
 WMAX = 4.0
 WIN = 400
 LAM = 0.8         # reinforce eligibility trace decay
+ETA_E = 0.002     # eprop_ad: feedback learning rate
+ALPHA_E = 0.8     # eprop_ad: spike low-pass decay
 ETA_B = 0.002     # fbl: LMS rate of the feedback weights
 STEP = 4e-4       # per-step rms change of the plastic weights (x eta), the same for every arm
 
@@ -77,7 +82,11 @@ def run(args):
     pops = net["pops"][1:]
     EL = f"E{L}"
     fbl = arm.startswith("fbl")
-    online = arm not in ("reinforce", "frozen") and not fbl
+    ead = arm == "eprop_ad"
+    online = arm not in ("reinforce", "frozen") and not fbl and not ead
+    if ead:
+        Bad = {q: rng_p.normal(0, 1.0 / np.sqrt(M), (net["size"][q], M)) for q in pops}
+        zbar = {q: np.zeros((B, net["size"][q])) for q in pops}
     if fbl:
         r = int(arm[4:] if arm.startswith("fblc") else arm[3:])
         Rm, Bfb = {}, {}
@@ -155,7 +164,12 @@ def run(args):
                 nl = (err ** 2) @ Rm[q].T + 1e-6                              # (B, n): sum over j's own outputs
                 Bfb[q] += ETA_B * np.mean(((back[q] - Cf[q]) / nl)[:, :, None] * err[:, None, :], 0) * Rm[q]
             credit = back if not arm.startswith("fblc") else Cf
-        if t in eval_steps and (online or fbl):
+        if ead:
+            for q in pops:
+                zbar[q] = ALPHA_E * zbar[q] + z[q]
+                Bad[q] += ETA_E * np.einsum("bj,bm->jm", zbar[q], err) / B
+            credit = {q: np.einsum("jm,bm->bj", Bad[q], err) for q in pops}
+        if t in eval_steps and (online or fbl or ead):
             z0 = {q: z[q][0] for q in net["pops"]}
             for l in layers:
                 J = T.truth(net, z0, ctx, f"E{l}", L - l + 5, rng)
