@@ -14,6 +14,11 @@ Delta_kj(t) = expected effect of z_j(t) = 1 vs 0 on latch k's switch at t + 1 in
              write, held by the synapse until the latch's credit arrives at T)
    mix{a}    unit(out) + a (unit(tag) - unit(out)) per batch (the C + a (L - C) blend; mix0 = out, mix1 = tag)
    noise     REINFORCE: (r - rbar) (z_j(t) - p_j(t)) / psi_j(t), r = -L^2 / 2 (Bernoulli credit, no Jacobian)
+   tagsep    the device form of tag (product of sums): a tag on each writer -> latch synapse, tag_kj = sum_t
+             Delta_kj(t), times the writer's own e-prop trace e_ji = sum_t psi_j(t) x_i(t):
+             dWin_ji = (sum_k tag_kj C_k) e_ji  (state: one number per writer->latch synapse, none per (i, j, k))
+   {arm}+L   the latch input weights Wl learn too, by their own switch tag: dWl_kj = C_k sum_t dP_k(t)/da_k z_j(t)
+             (dP/da the switch probability's slope in the latch's current state), same eta, unit rms per batch
 Usage: python learn_latch_src_toy.py seeds D[,D...] [batches] [eta] [arms]
 """
 import os
@@ -58,8 +63,17 @@ def unit(G):
     return G / (np.sqrt((G ** 2).mean()) + 1e-12)
 
 
+def switch_slope(s, a):
+    """(B, HL): d P(latch on after the step) / d a, in the latch's current state"""
+    son = sig((a - TH_ON) / NOISE)
+    soff = sig((-a - TH_OFF) / NOISE)
+    return np.where(s == 0, son * (1 - son), soff * (1 - soff)) / NOISE
+
+
 def run(args):
     seed, D, batches, eta, arm = args
+    learn_l = arm.endswith("+L")
+    arm = arm[:-2] if learn_l else arm
     rng = np.random.default_rng(seed)
     Win, bw, Wl, bl, Wo = make(rng)
     rng = np.random.default_rng(10_000 + seed)
@@ -74,13 +88,15 @@ def run(args):
             r_in[b, :TC, 4 * c[b]: 4 * c[b] + 4] = 0.6
         x = (rng.random((B, T, NIN)) < r_in).astype(float)
         s = np.zeros((B, HL))
-        zs, ps, dl = [], [], []
+        zs, ps, dl, sl = [], [], [], np.zeros((B, HL, HW))
         for t in range(T):
             pw = sig((x[:, t] @ Win.T + bw) / NOISE)
             zw = (rng.random((B, HW)) < pw).astype(float)
             a = zw @ Wl.T + bl
-            if arm in ("tag",) or arm.startswith("mix") or arm == "out":
+            if arm in ("tag", "tagsep", "out") or arm.startswith("mix"):
                 dl.append(flip_effect(s, a, zw, Wl))
+            if learn_l:
+                sl += switch_slope(s, a)[:, :, None] * zw[:, None, :]
             s = latch_step(s, a, rng.random((B, HL)))
             zs.append(zw); ps.append(pw)
         po = pout(s)
@@ -94,24 +110,30 @@ def run(args):
                 cred = (r - rbar)[:, None, None] * (zs - ps) / np.maximum(psi * NOISE, 1e-3) * NOISE
                 rbar += (float(r.mean()) - rbar) / 20.0
                 G = {"noise": np.einsum("btj,btj,bti->ji", cred, psi, x)}
-            else:
+            if arm != "noise" or learn_l:
                 s1, s0 = s.copy(), s.copy()
                 Ck = np.zeros((B, HL))
                 for k in range(HL):
                     s1[:, k], s0[:, k] = 1.0, 0.0
                     Ck[:, k] = (pout(s1) - pout(s0)) * L
                     s1[:, k], s0[:, k] = s[:, k], s[:, k]
+            if arm != "noise":
                 dl = np.stack(dl, 1)                             # (B, T, HW, HL)
                 c_out = np.einsum("bjk,bk->bj", dl[:, -1], Ck)[:, None, :] * np.ones((1, T, 1))
                 c_tag = np.einsum("btjk,bk->btj", dl, Ck)
                 G = {"out": np.einsum("btj,btj,bti->ji", c_out, psi, x),
                      "tag": np.einsum("btj,btj,bti->ji", c_tag, psi, x)}
+                if arm == "tagsep":
+                    tagc = np.einsum("bjk,bk->bj", dl.sum(1), Ck)            # sum_k tag_kj C_k
+                    G["tagsep"] = np.einsum("bj,btj,bti->ji", tagc, psi, x)
             if arm.startswith("mix"):
                 al = float(arm[3:])
                 dW = unit(G["out"]) + al * (unit(G["tag"]) - unit(G["out"]))
             else:
                 dW = G[arm]
             Win += eta * unit(dW)
+            if learn_l:
+                Wl += eta * unit(np.einsum("bk,bkj->kj", Ck, sl)) * (Wl != 0)
         if (it + 1) % 50 == 0:
             curve.append(float(np.mean(acc[-50:])))
     return dict(curve=curve)
