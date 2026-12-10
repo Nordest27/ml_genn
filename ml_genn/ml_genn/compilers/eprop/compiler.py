@@ -71,6 +71,10 @@ def _has_feedback_from_output(pop):
 
 
 
+# neurons the learned Jacobian supports: the flip effect needs V, the soma noise and the adaptive threshold (a
+# PlateauALIF's persistent current is part of its V)
+_JAC_NEURONS = (AdaptiveLeakyIntegrateFire, PlateauALIF)
+
 class CompileState:
     def __init__(self, losses, readouts):
         self.losses = get_object_mapping(losses, readouts,
@@ -647,8 +651,7 @@ class EPropCompiler(Compiler):
             src, tgt = c.source(), c.target()
             rs, rt = self.rule_for(src), self.rule_for(tgt)
             if (rs is not None and rt is not None and rs.jacobian and (rt.jacobian or rt.jacobian_source)
-                    and type(src.neuron) is AdaptiveLeakyIntegrateFire
-                    and type(tgt.neuron) is AdaptiveLeakyIntegrateFire):
+                    and type(src.neuron) in _JAC_NEURONS and type(tgt.neuron) in _JAC_NEURONS):
                 c.jac_back = True
                 n += 1
         if n:
@@ -700,7 +703,7 @@ class EPropCompiler(Compiler):
         sends L_pre^2 into ISynNL (the NLMS normaliser)."""
         from ...connectivity import Explicit
         made = {c.name for c in network.connections if getattr(c, "is_jac_fb", False)}
-        rule = lambda p: self.rule_for(p) if type(p.neuron) is AdaptiveLeakyIntegrateFire else None
+        rule = lambda p: self.rule_for(p) if type(p.neuron) in _JAC_NEURONS else None
         sources = [p for p in network.populations if rule(p) is not None and rule(p).jacobian_source]
         hidden = [p for p in network.populations if rule(p) is not None and rule(p).jacobian]
         if hidden and not sources:
@@ -1091,8 +1094,8 @@ StepRec[srI + 2] = PrevVal;
                     and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
                 neuron_logic.add_bernoulli_score(model_copy)
             if pop_rule.jacobian or pop_rule.jacobian_source:
-                if type(pop.neuron) is not AdaptiveLeakyIntegrateFire:
-                    raise NotImplementedError("jacobian supports ALIF neurons only")
+                if type(pop.neuron) not in _JAC_NEURONS:
+                    raise NotImplementedError("jacobian supports ALIF and PlateauALIF neurons only")
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay)
