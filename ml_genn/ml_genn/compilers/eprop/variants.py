@@ -656,6 +656,11 @@ class HiddenRuleConfig:
                                      # mean (jacobian_source_decay)
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
+    jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward
+                                     # synapses INTO it hold their flip effect, T <- d T + Delta (per synapse), and send
+                                     # T C back instead of Delta C: credit for how the source's recent activity moved
+                                     # this population (latches / slow neurons: d ~ their hold). 0: the instantaneous
+                                     # rule
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
@@ -986,6 +991,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_source_signal: 'pg', 'bern', 'contrast' or 'hebb'")
         if not 0.0 <= self.jacobian_source_decay < 1.0:
             raise ValueError("jacobian_source_decay must be in [0, 1)")
+        if not 0.0 <= self.jacobian_tag_decay < 1.0:
+            raise ValueError("jacobian_tag_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
         if self.spike_back_signal not in ("spike", "score"):

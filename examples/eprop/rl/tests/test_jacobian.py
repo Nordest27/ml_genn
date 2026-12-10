@@ -122,3 +122,34 @@ def test_shadow_flip_effect(margin, g, z):
     jd = 0.5 * erfc(-(margin + g * (1.0 - z)) * jr) - 0.5 * erfc(-(margin - g * z) * jr)
     base = margin - g * z                      # the margin without j's input
     assert abs(jd - (_phi((base + g) / sig) - _phi(base / sig))) < 1e-6
+
+
+@pytest.mark.parametrize("lam", [0.0, 0.9])
+def test_forward_synapse_backward_code(lam):
+    """the real forward synapse sends Delta C (lam 0) or its held flip effect T C, T <- lam T + Delta (tag decay)"""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.compiler import EPropCompiler
+    from ml_genn.utils.model import WeightUpdateModel
+    wum = WeightUpdateModel(model={"vars": [("g", "scalar")], "synapse_dynamics_code": "g += 0.0;"},
+                            var_vals={"g": 0.1})
+    tgt = object()
+    conn = SimpleNamespace(name="c", exc_inh_sign=1, target=lambda: tgt)
+    stub = SimpleNamespace(inhibitory_reversal=None,
+                           rule_for=lambda p: SimpleNamespace(jacobian_tag_decay=lam))
+    cs = SimpleNamespace(jac_back_connections=[])
+    EPropCompiler._add_jac_back(stub, conn, wum, cs)
+    code = wum.model["synapse_dynamics_code"]
+    assert cs.jac_back_connections == [conn] and code.startswith("g += 0.0;")
+    assert wum.pre_neuron_var_refs == {"JacZ_pre": "JacZ"}
+    assert set(wum.post_neuron_var_refs) == {"JacM_post", "JacSig_post", "JacC_post"}
+    if lam:
+        assert "JacT *= 0.9;" in code and "JacT += jd;" in code and "addToPre(JacT * JacC_post);" in code
+        assert ("JacT", "scalar", 0) in [tuple(v) for v in wum.model["vars"]] or "JacT" in wum.var_vals
+    else:
+        assert "addToPre(jd * JacC_post);" in code and "JacT" not in code
+
+
+def test_tag_decay_validation():
+    _rule({**BASE, "jacobian_tag_decay": 0.95})
+    with pytest.raises(ValueError):
+        _rule({**BASE, "jacobian_tag_decay": 1.0})
