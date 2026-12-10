@@ -22,6 +22,11 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 output link at the top). B_j learns by LMS on it: B_j += ETA_B (Back_j - C_j) L (fixed point: the mean
                 Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
    fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
+   src{a}       fbl with the middle E layer (E_{L//2}) as a partial source (user 2026-12-10, "sources beyond the
+                outputs"): its neurons send back C_k + a (L_k - C_k) instead of C_k, L_k = their own Bernoulli credit
+                (r - rbar)(z_k - p_k) / (p_k (1 - p_k)) on the state that reached the readout now (L - mid steps ago),
+                r = -|err|^2 / 2 (an unbiased estimate of dE[r]/dp_k, the units of C). src0 = fbl; src1 = a pure
+                REINFORCE source. Tests what a noisy source costs where it carries no extra (temporal) information
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
 jac and of the random feedback, per E layer (alignment: does the network come to match its feedback?).
 Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_eval] [arm,arm,...]
@@ -88,9 +93,16 @@ def run(args):
     layers = T.eval_layers(L)
     eval_steps = set(np.linspace(T.WARM, steps - 2, n_eval).astype(int))
     Sbar = None
-    if arm in FBL:
+    src_a = float(arm[3:]) if arm.startswith("src") else None
+    fbl = arm in FBL or src_a is not None
+    if fbl:
         Bfb = {q: np.zeros((net["size"][q], T.M)) for q in net["pops"][1:]}
         EL = f"E{L}"
+    if src_a is not None:
+        mid_l = max(1, L // 2)
+        mid, lag = f"E{mid_l}", L - mid_l             # z_mid(t) reaches the readout at t + lag
+        hist = []                                     # (z_mid, p_mid) of the last lag + 1 steps
+        rbar = np.zeros(B)
     if arm in ONLINE:
         K = T.M if arm == "vec" else 1
         tau_s = 50 if arm == "sc_err_fast" else TAU_S
@@ -128,12 +140,24 @@ def run(args):
             msg[EL] += np.einsum("bmj,bmc->bjc", delta(net["Wo"], z[EL], ao), inj)
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / tau_s
-        if arm in FBL:
+        if fbl:
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], err) for q in Bfb}          # C_j = B_j . L (fast)
+            send = Cf
+            if src_a is not None:
+                hist.append((z[mid], p[mid]))
+                if len(hist) > lag + 1:
+                    hist.pop(0)
+                r = -0.5 * (err ** 2).sum(1)
+                if len(hist) == lag + 1 and src_a != 0.0:
+                    zo, po_ = hist[0]
+                    Lsrc = (r - rbar)[:, None] * (zo - po_) / (po_ * (1 - po_) + 1e-3)
+                    send = dict(Cf)
+                    send[mid] = Cf[mid] + src_a * (Lsrc - Cf[mid])
+                rbar += (r - rbar) / 20.0
             back = {q: np.zeros_like(v) for q, v in Cf.items()}
             for (src, tgt, W, _) in net["conns"]:
                 if src != "IN":
-                    back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), Cf[tgt])
+                    back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), send[tgt])
             ao = z[EL] @ net["Wo"].T
             back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err)
             nl = (err ** 2).sum(1)[:, None, None] + 1e-6
@@ -147,7 +171,7 @@ def run(args):
                 J = T.truth(net, {q: z0[q][0] for q in z0}, ctx, f"E{l}", L - l + 5, rng)
                 align.setdefault("jac", {}).setdefault(l, []).append(T.cos(Cj[f"E{l}"][0], J))
                 align.setdefault("fa", {}).setdefault(l, []).append(T.cos(R[f"E{l}"], J))
-                if arm in FBL:
+                if fbl:
                     align.setdefault("online", {}).setdefault(l, []).append(T.cos(Bfb[f"E{l}"], J))
                 if arm in ONLINE:
                     Jp = J if arm == "vec" else (J @ (np.ones(T.M) if arm == "sc_one" else err[0]))[:, None]
@@ -157,8 +181,8 @@ def run(args):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
-                if arm in FBL:
-                    Ls = unit(back[tgt] if arm == "fbl" else Cf[tgt])
+                if fbl:
+                    Ls = unit(Cf[tgt] if arm == "fbl_c" else back[tgt])
                 elif arm in ONLINE:
                     Cu = unit(msg[tgt])
                     Ls = (np.einsum("bkc,bc->bk", Cu, err) if arm == "vec" else
@@ -169,7 +193,7 @@ def run(args):
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 else:
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
-                if arm not in ONLINE and arm not in FBL:
+                if arm not in ONLINE and not fbl:
                     Ls = np.einsum("bkm,bm->bk", C, err)
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
                 dW = (Ls * psi).T @ zprev[src] / B
@@ -199,7 +223,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 7:
         ARMS = tuple(sys.argv[7].split(","))
     jobs = [(s, L, steps, eta, plastic, n_eval, arm) for L in Ls for arm in ARMS for s in range(NS)]
-    with Pool(min(len(jobs), 22)) as pool:
+    with Pool(min(len(jobs), int(__import__("os").environ.get("TOY_POOL", 22)))) as pool:
         out = pool.map(run, jobs)
     res = {(j[1], j[6], j[0]): o for j, o in zip(jobs, out)}
     print(f"learning toy  seeds {NS}  steps {steps}  eta {eta}  plastic {plastic}  evals {n_eval}  TAU {TAU}")
