@@ -1,0 +1,17 @@
+hop c 3.0  dead 0.5  signal score  batches 1500  seeds 48
+none      last fifth 0.636 +- 0.012  paired vs none +0.000 +- 0.000   mean acc 0.585   L1 low-half mean R 0.010  L1->live L2 0.50  R1 mean 0.030  Gini 0.499
+rel       last fifth 0.713 +- 0.014  paired vs none +0.076 +- 0.007   mean acc 0.632   L1 low-half mean R 0.011  L1->live L2 0.50  R1 mean 0.034  Gini 0.491
+direct_low last fifth 0.723 +- 0.013  paired vs none +0.086 +- 0.012   mean acc 0.636   L1 low-half mean R 0.024  L1->live L2 0.50  R1 mean 0.065  Gini 0.470
+          paired vs all +0.010 +- 0.012
+direct_random last fifth 0.690 +- 0.016  paired vs none +0.054 +- 0.011   mean acc 0.613   L1 low-half mean R 0.015  L1->live L2 0.50  R1 mean 0.061  Gini 0.554
+          paired vs all -0.023 +- 0.012
+direct_high last fifth 0.676 +- 0.013  paired vs none +0.039 +- 0.010   mean acc 0.609   L1 low-half mean R 0.010  L1->live L2 0.50  R1 mean 0.061  Gini 0.643
+          paired vs all -0.037 +- 0.013
+rel_rw    last fifth 0.731 +- 0.015  paired vs none +0.094 +- 0.008   mean acc 0.640   L1 low-half mean R 0.021  L1->live L2 0.89  R1 mean 0.045  Gini 0.376
+          paired vs all +0.018 +- 0.005
+direct_low_rw last fifth 0.736 +- 0.014  paired vs none +0.100 +- 0.011   mean acc 0.645   L1 low-half mean R 0.031  L1->live L2 0.89  R1 mean 0.076  Gini 0.439
+          paired vs all +0.023 +- 0.011
+paired direct_low - direct_random: +0.033 +- 0.015
+paired direct_low - direct_high: +0.047 +- 0.013
+paired direct_low_rw - rel_rw: +0.005 +- 0.011
+paired rel_rw - rel: +0.018 +- 0.005

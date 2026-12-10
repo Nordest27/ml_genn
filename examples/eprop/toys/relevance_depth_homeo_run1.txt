@@ -1,0 +1,19 @@
+depth 2  rewire True  batches 1500  seeds 16   last fifth 0.679 +- 0.023
+   layer 1 (top = 2):  R active 0.063 +- 0.005   active frac 0.96   R x rate 0.00587 +- 0.00046   Gini 0.34
+   layer 2 (top = 2):  R active 0.138 +- 0.010   active frac 0.95   R x rate 0.00825 +- 0.00065   Gini 0.30
+depth 3  rewire True  batches 1500  seeds 16   last fifth 0.601 +- 0.013
+   layer 1 (top = 3):  R active 0.026 +- 0.003   active frac 0.96   R x rate 0.00249 +- 0.00029   Gini 0.34
+   layer 2 (top = 3):  R active 0.051 +- 0.005   active frac 0.95   R x rate 0.00327 +- 0.00039   Gini 0.36
+   layer 3 (top = 3):  R active 0.108 +- 0.011   active frac 0.97   R x rate 0.00564 +- 0.00061   Gini 0.33
+depth 4  rewire True  batches 1500  seeds 16   last fifth 0.552 +- 0.014
+   layer 1 (top = 4):  R active 0.013 +- 0.001   active frac 0.96   R x rate 0.00119 +- 0.00013   Gini 0.35
+   layer 2 (top = 4):  R active 0.027 +- 0.002   active frac 0.96   R x rate 0.00160 +- 0.00016   Gini 0.37
+   layer 3 (top = 4):  R active 0.053 +- 0.003   active frac 0.97   R x rate 0.00276 +- 0.00024   Gini 0.36
+   layer 4 (top = 4):  R active 0.112 +- 0.006   active frac 0.98   R x rate 0.00527 +- 0.00037   Gini 0.33
+depth 6  rewire True  batches 1500  seeds 16   last fifth 0.546 +- 0.013
+   layer 1 (top = 6):  R active 0.003 +- 0.000   active frac 0.94   R x rate 0.00026 +- 0.00004   Gini 0.36
+   layer 2 (top = 6):  R active 0.006 +- 0.001   active frac 0.95   R x rate 0.00034 +- 0.00005   Gini 0.39
+   layer 3 (top = 6):  R active 0.012 +- 0.001   active frac 0.98   R x rate 0.00060 +- 0.00008   Gini 0.39
+   layer 4 (top = 6):  R active 0.026 +- 0.003   active frac 0.98   R x rate 0.00118 +- 0.00014   Gini 0.38
+   layer 5 (top = 6):  R active 0.053 +- 0.005   active frac 0.99   R x rate 0.00239 +- 0.00027   Gini 0.37
+   layer 6 (top = 6):  R active 0.106 +- 0.009   active frac 0.99   R x rate 0.00497 +- 0.00050   Gini 0.33

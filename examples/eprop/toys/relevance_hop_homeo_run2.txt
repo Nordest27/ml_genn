@@ -1,0 +1,17 @@
+hop c 3.0  dead 0.5  signal score  batches 1500  seeds 48
+none      last fifth 0.636 +- 0.012  paired vs none +0.000 +- 0.000   mean acc 0.585   L1 low-half mean R 0.010  L1->live L2 0.50  R1 mean 0.030  Gini 0.499
+rel       last fifth 0.713 +- 0.014  paired vs none +0.076 +- 0.007   mean acc 0.632   L1 low-half mean R 0.011  L1->live L2 0.50  R1 mean 0.034  Gini 0.491
+rel_rw    last fifth 0.731 +- 0.015  paired vs none +0.094 +- 0.008   mean acc 0.640   L1 low-half mean R 0.021  L1->live L2 0.89  R1 mean 0.045  Gini 0.376
+          paired vs all +0.018 +- 0.005
+homeo_rw  last fifth 0.725 +- 0.015  paired vs none +0.088 +- 0.007   mean acc 0.637   L1 low-half mean R 0.023  L1->live L2 0.78  R1 mean 0.045  Gini 0.346
+          paired vs all +0.012 +- 0.005
+homeo_rw_random last fifth 0.701 +- 0.015  paired vs none +0.064 +- 0.007   mean acc 0.627   L1 low-half mean R 0.010  L1->live L2 0.55  R1 mean 0.036  Gini 0.499
+          paired vs all -0.012 +- 0.006
+homeo_fix_rw last fifth 0.731 +- 0.016  paired vs none +0.095 +- 0.009   mean acc 0.644   L1 low-half mean R 0.024  L1->live L2 0.85  R1 mean 0.046  Gini 0.341
+          paired vs all +0.019 +- 0.008
+homeo_norel_rw last fifth 0.704 +- 0.014  paired vs none +0.067 +- 0.007   mean acc 0.625   L1 low-half mean R 0.022  L1->live L2 0.79  R1 mean 0.042  Gini 0.350
+          paired vs all -0.009 +- 0.007
+paired homeo_rw - rel_rw: -0.006 +- 0.005
+paired homeo_rw - homeo_rw_random: +0.024 +- 0.005
+paired homeo_norel_rw - homeo_rw: -0.021 +- 0.005
+paired rel_rw - rel: +0.018 +- 0.005
