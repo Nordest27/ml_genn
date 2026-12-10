@@ -6,7 +6,9 @@ spike-REINFORCE only (no hop). Per layer at the end: mean R of active units (per
 Optional rewiring (third arg "homeo"): every 25 batches unit j rewires one outgoing synapse with prob
 0.4 max(0, 1 - R_j / mean R of its layer) (least relevant target dropped, random one added) - does it flatten the
 depth profile?
-Usage: python relevance_depth_toy.py batches seeds [homeo]
+Optional hop (fourth arg none|all|rel|chain|chain_rel; chain forwards the received hop x psi up the sweep): every layer below the top also gets the one-step score hop from the layer above
+(c 3), gated by the sender's R normalised per layer for rel.
+Usage: python relevance_depth_toy.py batches seeds [homeo|plain] [none|all|rel]
 """
 import sys
 import numpy as np
@@ -38,7 +40,9 @@ def gini(x):
 
 
 def run(args):
-    L, seed, batches, rewire = args
+    L, seed, batches, rewire = args[:4]
+    hop = args[4] if len(args) > 4 else "none"   # one-step score hop from layer l+1 to l: none | all | rel
+    chop = 3.0
     rng = np.random.default_rng(seed)
     W = [rng.normal(0, 1.5 / np.sqrt(NIN), (H, NIN))]
     C = [np.ones((H, NIN), bool)]
@@ -65,10 +69,12 @@ def run(args):
         z = [np.zeros((B, H)) for _ in range(L)]
         zin = [np.zeros((B, NIN))] + [np.zeros((B, H)) for _ in range(L - 1)]
         el = [np.zeros((B,) + w.shape) for w in W]
+        elh = [np.zeros((B,) + w.shape) for w in W]
+        gates = [R[l + 1] / (R[l + 1].mean() + 1e-12) if hop in ("rel", "chain_rel") else np.ones(H) for l in range(L - 1)]
         vo, zo, count = np.zeros((B, 2)), np.zeros((B, 2)), np.zeros((B, 2))
         for t in range(T):
             inp = (rng.random((B, NIN)) < rin).astype(float)
-            effs, us = [], []
+            effs, us, prs = [], [], []
             for l in range(L):
                 zin[l] = ALPHA * zin[l] + inp
                 v[l] = ALPHA * v[l] + inp @ W[l].T - z[l] * THR
@@ -78,8 +84,17 @@ def run(args):
                 z[l] = (u < pr).astype(float)
                 el[l] += ((z[l] - pr) / NOISE)[:, :, None] * zin[l][:, None, :]
                 a[l] = RHO * a[l] + z[l]
-                effs.append(eff); us.append(u)
+                effs.append(eff); us.append(u); prs.append(pr)
                 inp = z[l]
+            if hop != "none":   # each layer l < L gets layer l+1's noise scores through the (sender-gated) weights
+                Hup = np.zeros((B, H))   # chain: the hop received by layer l+1 is forwarded with its own score
+                for l in range(L - 2, -1, -1):
+                    s_up = (z[l + 1] - prs[l + 1]) / NOISE
+                    if hop.startswith("chain"):
+                        s_up = s_up + Hup * prs[l + 1] * (1 - prs[l + 1]) / NOISE
+                    Hj = s_up @ (W[l + 1] * gates[l][:, None])
+                    Hup = Hj
+                    elh[l] += (Hj * prs[l] * (1 - prs[l]) / NOISE)[:, :, None] * zin[l][:, None, :]
             vo = ALPHA * vo + inp @ Wo.T - zo * THR
             effo = vo - THR
             uo = rng.random((B, 2))
@@ -101,7 +116,7 @@ def run(args):
         delta = r - base
         base = 0.99 * base + 0.01 * r.mean()
         for l in range(L):
-            opt[l].step(W[l], (delta[:, None, None] * el[l]).mean(0))
+            opt[l].step(W[l], (delta[:, None, None] * (el[l] + chop * elh[l])).mean(0))
             W[l] *= C[l]
         if rewire and bi > 0 and bi % 25 == 0:
             for l in range(L - 1):          # unit j of layer l rewires its synapses onto layer l + 1
@@ -128,11 +143,13 @@ def run(args):
 if __name__ == "__main__":
     batches, NS = int(sys.argv[1]), int(sys.argv[2])
     rewire = len(sys.argv) > 3 and sys.argv[3] == "homeo"
+    hop = sys.argv[4] if len(sys.argv) > 4 else "none"
     for L in DEPTHS:
         with Pool(22) as pool:
-            res = np.array(pool.map(run, [(L, s, batches, rewire) for s in range(NS)]))
+            res = np.array(pool.map(run, [(L, s, batches, rewire, hop) for s in range(NS)]))
+        np.save(f"relevance_depth_L{L}_{hop}_rw{int(rewire)}_n{NS}.npy", res)
         mu, se = res.mean(0), res.std(0, ddof=1) / np.sqrt(NS)
-        print(f"depth {L}  rewire {rewire}  batches {batches}  seeds {NS}   last fifth {mu[0]:.3f} +- {se[0]:.3f}")
+        print(f"depth {L}  hop {hop}  rewire {rewire}  batches {batches}  seeds {NS}   last fifth {mu[0]:.3f} +- {se[0]:.3f}")
         for l in range(L):
             i = 1 + 4 * l
             print(f"   layer {l + 1} (top = {L}):  R active {mu[i]:.3f} +- {se[i]:.3f}   active frac {mu[i + 1]:.2f}   "
