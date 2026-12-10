@@ -29,6 +29,8 @@ P = dict(ee=1.9, ee_sigma=0.6, ee_r=1.5, ei=1.2, ei_sigma=1.2, ei_r=2.5, ie=2.2,
          inp=2.0, lat=0.6, lat_sigma=0.8, lat_r=1.5, inp_sigma=0.6, inp_r=1.5, bE=-1.3, bI=-1.0, out=1.5)
 GATE = 0.0
 B, BLOCK, REPS, WARM = 16, 400, 32, 600
+LW = 4   # coarse link lag window beyond the forward distance
+DSET = np.array([2, 3, 4, 5, 6])   # coarse feedback link lengths in layers (mean 4)
 DT = np.float32
 
 
@@ -100,6 +102,7 @@ def step(net, z, ctx, rng, u=None):
         pnew[p] = sig(a[p] / NOISE)
         uu = rng.random(pnew[p].shape) if u is None else u[p]
         znew[p] = (uu < pnew[p]).astype(DT)
+        net.setdefault("_u", {})[p] = uu          # the realised noise draws (for the counterfactual links)
     return a, pnew, znew
 
 
@@ -180,6 +183,36 @@ class Stats:
         return [b @ v for b in self.b], self.bo @ v
 
 
+class CF:
+    """Deterministic counterfactual links (user 2026-12-10): spiking or not is the action; each step the synapse computes
+    exactly, under the realised noise draw of its target, whether flipping its own action would flip the target's next
+    spike: e_kj = [a_k + w_kj (1 - z_j) > th_k] - [a_k - w_kj z_j > th_k] (th_k = NOISE logit(u_k)). Dense: every spike
+    and every silence counts every step (each is an exact, unbiased answer). The link is the running mean of e
+    (no regression on noise)."""
+    def __init__(self, net):
+        self.net, self.n = net, 0
+        self.b = [np.zeros(W.shape) for (_, _, W, _) in net["conns"]]
+        self.bo = np.zeros((M, S * S))
+
+    def update(self, z, a, rng):
+        self.n += 1
+        r = 1.0 / self.n
+        u = self.net["_u"]
+        for i, (src, tgt, W, m) in enumerate(self.net["conns"]):
+            if src == "IN":
+                continue
+            zj = z[src]
+            th = (NOISE * np.log(u[tgt] / (1 - u[tgt])))[:, :, None]
+            ak = a[tgt][:, :, None]
+            e = ((ak + W[None] * (1 - zj[:, None, :]) > th).astype(DT) - (ak - W[None] * zj[:, None, :] > th))
+            self.b[i] += r * (e.mean(0) - self.b[i])
+        EL = f"E{self.net['L']}"
+        zj, Wo = z[EL], self.net["Wo"]
+        ao = (zj @ Wo.T)[:, :, None]
+        e = sig((ao + Wo[None] * (1 - zj[:, None, :])) / NOISE) - sig((ao - Wo[None] * zj[:, None, :]) / NOISE)
+        self.bo += r * (e.mean(0) - self.bo)
+
+
 def sweep(net, links, lo, HZ):
     """S over paths up to HZ hops: S_src = sum_conn s^T S_tgt (+ output link for E_L)"""
     EL = f"E{net['L']}"
@@ -220,12 +253,33 @@ def run(args):
     net = make_net(rng, L)
     HZ = L + 4   # the S sweeps; truth per layer uses its own horizon L - l + 5
     mean, cst = Stats(net, 1), Stats(net, 2)
+    cf = CF(net)
     z = {p: (rng.random((B, net["size"][p])) < 0.1).astype(DT) for p in net["pops"]}
     p = {q: np.full((B, net["size"][q]), 0.1) for q in net["pops"]}
     layers = eval_layers(L)
     eval_steps = set(np.linspace(WARM, steps - 1, n_eval).astype(int))
     rec, truths, ctxs, rates = {}, [], [], []
     Rnd = {l: rng.normal(size=(S * S, M)) for l in layers}
+    # coarse feedback network (user 2026-12-10): feedback-only links of length d (DSET, mean 4 layers) from E_{l+d} to E_l;
+    # each link learns the lag-d block of the Jacobian (noise regression of the sender's spikes over tau in [d, d + LW]
+    # on the receiver's noise score); the coarse S is chained over these long hops (L / 4 jumps instead of L hops),
+    # the two layers next to the output use the exact first hop; fh+coarse = exact first hop into the coarse S
+    n = S * S
+    top = [L - 1, L] if L >= 4 else []
+    low = list(range(1, L - 1)) if top else []
+    Cl = {(l, min(l + d, L)): np.zeros((n, n)) for l in low for d in DSET}
+    masks = {}
+    for K in (4, 16):
+        for l in low:
+            pick_t = np.minimum(l + rng.choice(DSET, (n, K)), L)
+            pick_k = rng.integers(0, n, (n, K))
+            for lt in sorted(set(pick_t.ravel())):
+                m = np.zeros((n, n), bool)
+                jj, kk = np.nonzero(pick_t == lt)
+                m[pick_k[jj, kk], jj] = True
+                masks[(K, l, lt)] = m
+    hist = []   # per step: dict E layer -> noise score (B, n)
+    nlong = 0
     for t in range(steps):
         ctx = (t // BLOCK) % 2
         a, pnew, znew = step(net, z, ctx, rng)
@@ -233,7 +287,20 @@ def run(args):
         pnew["IN"] = np.broadcast_to(rin, (B, S * S))
         znew["IN"] = (rng.random((B, S * S)) < rin).astype(DT)
         po_new = p_out(net, z)
+        if top:
+            hist.append({l: (z[f"E{l}"] - p[f"E{l}"]) / np.maximum(p[f"E{l}"] * (1 - p[f"E{l}"]), 0.02) for l in low})
+            if len(hist) > L + LW + 1:
+                hist.pop(0)
+            nlong += 1
+            for (l, lt), Cm in Cl.items():
+                d = lt - l
+                if len(hist) <= d + LW:
+                    continue
+                nzs = sum(hist[-1 - tau][l] for tau in range(d, d + LW + 1))
+                tc = z[f"E{lt}"] - mean.tb[f"E{lt}"]
+                Cm += (tc.T @ nzs / B - Cm) / nlong
         mean.update(z, p, znew, pnew, po_new, np.ones((B, 1)))
+        cf.update(z, a, rng)
         cst.update(z, p, znew, pnew, po_new, np.hstack([np.ones((B, 1)), np.full((B, 1), float(ctx))]))
         if t in eval_steps:
             z0 = {q: z[q][0] for q in net["pops"]}
@@ -245,7 +312,8 @@ def run(args):
 
             def sw(kind, hops):   # S over paths up to `hops` hops (matched to each layer's truth horizon)
                 if (kind, hops) not in cache:
-                    cache[(kind, hops)] = sweep(net, ml, mo, hops) if kind == "m" else sweep(net, cl, co, hops)
+                    cache[(kind, hops)] = (sweep(net, ml, mo, hops) if kind == "m" else sweep(net, cl, co, hops)
+                                           if kind == "c" else sweep(net, cf.b, cf.bo, hops))
                 return cache[(kind, hops)]
             # exact local flip effects for every connection, in the current state
             D, Dpsi = [], []
@@ -259,6 +327,23 @@ def run(args):
             ao = z0[EL] @ net["Wo"].T
             Do = sig((ao[:, None] + net["Wo"] * (1 - z0[EL][None, :])) / NOISE) - sig((ao[:, None] - net["Wo"] * z0[EL][None, :]) / NOISE)
             po0 = sig(ao / NOISE)
+            Stop = {lt: first_hop(net, f"E{lt}", D, Do, sw("m", L - lt + 4)) for lt in top}
+            Slong = {}
+            for K in (4, 16, None):
+                Sc = {f"E{lt}": Stop[lt] for lt in top}
+                for l in sorted(low, reverse=True):     # coarse sweep, top down over the long links
+                    acc, wsum = np.zeros((n, M)), np.zeros(n)
+                    for (l_, lt), Cm in Cl.items():
+                        if l_ != l:
+                            continue
+                        m = np.ones((n, n), bool) if K is None else masks.get((K, l, lt), np.zeros((n, n), bool))
+                        cnt = m.sum(0)
+                        if not cnt.any():
+                            continue
+                        acc += ((Cm * m).T @ Sc[f"E{lt}"]) * (n / np.maximum(cnt, 1))[:, None] * (cnt > 0)[:, None]
+                        wsum += (cnt > 0)
+                    Sc[f"E{l}"] = acc / np.maximum(wsum, 1)[:, None]
+                Slong[K] = Sc
             Tr = {}
             for l in layers:
                 pop = f"E{l}"
@@ -269,7 +354,14 @@ def run(args):
                 est = {"random": Rnd[l], "mean": sw("m", hz)[pop], "ctx_full": sw("c", hz)[pop],
                        "fh_exact": first_hop(net, pop, D, Do, Sbar),
                        "fh_psi": first_hop(net, pop, Dpsi, mo * (po0 * (1 - po0) / mean.psibo)[:, None], Sbar),
-                       "ctx_full+fh_exact": first_hop(net, pop, D, Do, sw("c", hz - 1))}
+                       "ctx_full+fh_exact": first_hop(net, pop, D, Do, sw("c", hz - 1)),
+                       "cf_mean": sw("f", hz)[pop], "fh+cf": first_hop(net, pop, D, Do, sw("f", hz - 1))}
+                for K, name in ((4, "4"), (16, "16"), (None, "_all")):
+                    if not top:
+                        continue
+                    est["coarse" + name] = Slong[K][pop]
+                    Sh = dict(Sbar); Sh.update(Slong[K])
+                    est["fh+coarse" + name] = first_hop(net, pop, D, Do, Sh)
                 for k, v in est.items():
                     rec.setdefault(k, {}).setdefault(l, []).append(cos(v, J))
                 rec.setdefault("_normJ", {}).setdefault(l, []).append(float(np.linalg.norm(J)))
@@ -327,8 +419,11 @@ if __name__ == "__main__":
               f"HZ L-l+5  params {P}")
         print("E rates per layer", np.round(np.mean([r["_rates"] for r in res], 0), 3).tolist())
         print("cosine with the truth per E layer " + " ".join(f"L{l}" for l in layers))
-        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "oracle_mean",
+        for k in ("random", "mean", "fh_psi", "fh_exact", "ctx_full", "ctx_full+fh_exact", "cf_mean", "fh+cf", "coarse4", "coarse16", "coarse_all",
+                  "fh+coarse4", "fh+coarse16", "fh+coarse_all", "oracle_mean",
                   "oracle_ctx_mean", "_normJ"):
+            if k not in res[0]:
+                continue
             a = np.array([[r[k][l] for l in layers] for r in res])
             mu, se = a.mean(0), a.std(0, ddof=1) / np.sqrt(NS)
             print(f"{k:18s} " + "  ".join(f"{m:.3f}+-{e:.3f}" for m, e in zip(mu, se)), flush=True)
