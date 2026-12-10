@@ -16,6 +16,12 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
    sc_err       scalar S; every output injects its own learning signal (y_m - p_out_m); credit is the signal itself
    sc_err_fast  sc_err with tau 50 (tracks within a context block of 400 steps)
    sc_one       scalar S; every output injects 1 (all equally important); credit x sum_m (y_m - p_out_m)
+   fbl          learned feedback weights (user 2026-12-10, "how is collapsing different"): each neuron stores B_j (M
+                numbers, like e-prop's feedback weights) and receives the outputs' signal L = (y - p_out) through them,
+                C_j = B_j . L (fast, one number). ONE scalar travels per synapse: Back_j = sum_k Delta_kj C_k (+ the
+                output link at the top). B_j learns by LMS on it: B_j += ETA_B (Back_j - C_j) L (fixed point: the mean
+                Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
+   fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
 jac and of the random feedback, per E layer (alignment: does the network come to match its feedback?).
 Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_eval] [arm,arm,...]
@@ -32,6 +38,8 @@ WMAX = 4.0
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
+FBL = ("fbl", "fbl_c")
+ETA_B = 0.002     # fbl: LMS rate of the feedback weights (per step, normalised by |L|^2)
 
 
 def delta(W, zj, ak):
@@ -80,6 +88,9 @@ def run(args):
     layers = T.eval_layers(L)
     eval_steps = set(np.linspace(T.WARM, steps - 2, n_eval).astype(int))
     Sbar = None
+    if arm in FBL:
+        Bfb = {q: np.zeros((net["size"][q], T.M)) for q in net["pops"][1:]}
+        EL = f"E{L}"
     if arm in ONLINE:
         K = T.M if arm == "vec" else 1
         tau_s = 50 if arm == "sc_err_fast" else TAU_S
@@ -117,6 +128,17 @@ def run(args):
             msg[EL] += np.einsum("bmj,bmc->bjc", delta(net["Wo"], z[EL], ao), inj)
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / tau_s
+        if arm in FBL:
+            Cf = {q: np.einsum("jm,bm->bj", Bfb[q], err) for q in Bfb}          # C_j = B_j . L (fast)
+            back = {q: np.zeros_like(v) for q, v in Cf.items()}
+            for (src, tgt, W, _) in net["conns"]:
+                if src != "IN":
+                    back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), Cf[tgt])
+            ao = z[EL] @ net["Wo"].T
+            back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err)
+            nl = (err ** 2).sum(1)[:, None, None] + 1e-6
+            for q in Bfb:
+                Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * err[:, None, :] / nl, 0)
         if t in eval_steps:
             z0 = {q: z[q][:1] for q in net["pops"]}
             a0 = {q: a[q][:1] for q in a}
@@ -125,6 +147,8 @@ def run(args):
                 J = T.truth(net, {q: z0[q][0] for q in z0}, ctx, f"E{l}", L - l + 5, rng)
                 align.setdefault("jac", {}).setdefault(l, []).append(T.cos(Cj[f"E{l}"][0], J))
                 align.setdefault("fa", {}).setdefault(l, []).append(T.cos(R[f"E{l}"], J))
+                if arm in FBL:
+                    align.setdefault("online", {}).setdefault(l, []).append(T.cos(Bfb[f"E{l}"], J))
                 if arm in ONLINE:
                     Jp = J if arm == "vec" else (J @ (np.ones(T.M) if arm == "sc_one" else err[0]))[:, None]
                     align.setdefault("online", {}).setdefault(l, []).append(T.cos(msg[f"E{l}"][0], Jp))
@@ -133,7 +157,9 @@ def run(args):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
-                if arm in ONLINE:
+                if arm in FBL:
+                    Ls = unit(back[tgt] if arm == "fbl" else Cf[tgt])
+                elif arm in ONLINE:
                     Cu = unit(msg[tgt])
                     Ls = (np.einsum("bkc,bc->bk", Cu, err) if arm == "vec" else
                           Cu[..., 0] * (err.sum(1)[:, None] if arm == "sc_one" else 1.0))
@@ -143,7 +169,7 @@ def run(args):
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 else:
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
-                if arm not in ONLINE:
+                if arm not in ONLINE and arm not in FBL:
                     Ls = np.einsum("bkm,bm->bk", C, err)
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
                 dW = (Ls * psi).T @ zprev[src] / B
