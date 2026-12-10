@@ -38,7 +38,8 @@ def test_validation():
     _rule({**BASE, "jacobian_credit": "c"})
     for bad in ({**BASE, "noise_site": "synapse"}, {**BASE, "eprop": 0.0}, {**BASE, "jacobian": -1},
                 {**BASE, "jacobian_source": True}, {**BASE, "jacobian_eta": -1.0}, {**BASE, "jacobian_credit": "x"},
-                {**BASE, "jacobian": 0, "jacobian_source": True, "noise_site": "synapse"}):
+                {**BASE, "jacobian": 0, "jacobian_source": True, "noise_site": "synapse"},
+                {**BASE, "jacobian_source_signal": "x"}, {**BASE, "jacobian_source_decay": 1.0}):
         with pytest.raises(ValueError):
             _rule(bad)
 
@@ -66,8 +67,23 @@ def test_source_neuron_code():
     add_jacobian(m, source=True)
     assert not m.inputs and "PG =" not in m.code
     code = m.code.split("\n")
-    # JacC = PG one step late, JacCPrev two steps late (the L a hidden neuron's Back and previous C were built on)
-    assert code.index("JacCPrev = JacC;") < code.index("JacC = JacPGOld;") < code.index("JacPGOld = PG;")
+    # JacL = PG (read by the links), JacC = the previous step's JacL, JacCPrev two steps late
+    assert (code.index("JacCPrev = JacC;") < code.index("JacC = JacLOld;") < code.index("JacL = PG;")
+            < code.index("JacLOld = JacL;"))
+    assert m.pre == "JacZ = 0.0;"
+
+
+@pytest.mark.parametrize("signal,expr", [("bern", "TdE * (jz - JacBP)"), ("contrast", "TdE * (jz - JacZBar)"),
+                                         ("hebb", "JacL = (jz - JacZBar)")])
+def test_source_signals(signal, expr):
+    """non-PG source signals: built at the start of the step from the previous step's spike (before JacZ is zeroed)"""
+    from ml_genn.compilers.eprop.neuron_logic import add_jacobian
+    m = _M()
+    add_jacobian(m, source=True, signal=signal, decay=0.9)
+    assert expr in m.pre and m.pre.index("const scalar jz = JacZ;") < m.pre.index("JacZ = 0.0;")
+    assert "JacL = PG;" not in m.code and "JacLOld = JacL;" in m.code
+    assert ("JacBP = BernP;" in m.code) == (signal == "bern")
+    assert ("JacZBar = 0.9 * JacZBar" in m.pre) == (signal != "bern")
 
 
 def test_needs_bernoulli_margin_and_pg():

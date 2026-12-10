@@ -552,12 +552,14 @@ def add_bernoulli_score(model_copy):
         """)
 
 
-def add_jacobian(model_copy, source, credit="back"):
+def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
     Every jacobian neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A)
     (very negative while refractory: no flip possible), its noise amplitude JacSig, whether it spiked last step (JacZ,
     for its outgoing shadows) and JacC, the value its shadows send back (Delta_kj JacC_k into ISynJ of j).
-    source (an output): JacC = its own learning signal PG one step late (JacCPrev two steps late, for the links' NLMS).
+    source (an output): JacL = its learning signal (signal: "pg" PG; "bern" TdE (z - p) / (p (1 - p)); "contrast"
+    TdE (z - zbar); "hebb" z - zbar; z, p the previous step's, zbar = decay zbar + (1 - decay) z), read by its feedback
+    links; JacC = JacL one step late (JacCPrev two steps late, for the links' NLMS).
     otherwise: JacC = ISynC = sum_m B_jm L_m (its feedback links, L one step late), JacBack = ISynJ (the first hop
     into the neighbours' C, L two steps late), JacNL = ISynNL = sum_m L_m^2 over its links; JacCPrev / JacNLPrev the
     previous step's (same L as JacBack, for the NLMS). JacSCC / JacSBB / JacSCB: running sums of C^2, Back^2 and C Back
@@ -570,13 +572,30 @@ def add_jacobian(model_copy, source, credit="back"):
     for v, init in (("JacM", -1e9), ("JacSig", 1.0), ("JacZ", 0.0), ("JacC", 0.0), ("JacCPrev", 0.0)):
         model_copy.add_var(v, "scalar", init)
     refr = "RefracTime > 0.0" if model_copy.has_var("RefracTime") else "false"
-    model_copy.prepend_sim_code("JacZ = 0.0;")
+    pre = "JacZ = 0.0;"
+    if source:
+        model_copy.add_var("JacL", "scalar", 0.0)
+        model_copy.add_var("JacLOld", "scalar", 0.0)
+        if signal != "pg":
+            if signal == "bern":
+                model_copy.add_var("JacBP", "scalar", 0.5)
+                expr = "TdE * (jz - JacBP) / (JacBP * (1.0 - JacBP) + 1e-3)"
+            else:
+                model_copy.add_var("JacZBar", "scalar", 0.0)
+                expr = ("TdE * (jz - JacZBar)" if signal == "contrast" else "(jz - JacZBar)")
+            zbar = (f"JacZBar = {decay!r} * JacZBar + {1.0 - decay!r} * jz;" if signal != "bern" else "")
+            pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr}; {zbar} }}"
+    model_copy.prepend_sim_code(pre)
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
             "JacCPrev = JacC;"]
     if source:
-        model_copy.add_var("JacPGOld", "scalar", 0.0)
-        code += ["JacC = JacPGOld;", "JacPGOld = PG;"]
+        code += ["JacC = JacLOld;"]
+        if signal == "pg":
+            code += ["JacL = PG;"]
+        elif signal == "bern":
+            code += ["JacBP = BernP;"]
+        code += ["JacLOld = JacL;"]
     else:
         for v in ("JacBack", "JacNL", "JacNLPrev", "JacSCC", "JacSBB", "JacSCB"):
             model_copy.add_var(v, "scalar", 0.0)

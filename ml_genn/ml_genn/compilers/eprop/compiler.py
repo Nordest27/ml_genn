@@ -921,7 +921,7 @@ StepRec[srI + 2] = PrevVal;
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": "addToPost(PG_pre * PG_pre);"},
-                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "PG"})
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
             # learned feedback link: C_j += B L_m (L one step late); NLMS on the first hop, both sides on the L of
             # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
             return WeightUpdateModel(
@@ -933,7 +933,7 @@ StepRec[srI + 2] = PrevVal;
                            "addToPost(g * PG_pre);\n"
                            "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")},
                 param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                pre_neuron_var_refs={"PG_pre": "PG", "JacCPrev_pre": "JacCPrev"},
+                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": "JacCPrev"},
                 post_neuron_var_refs={"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev",
                                       "JacNLPrev_post": "JacNLPrev"})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
@@ -1084,7 +1084,8 @@ StepRec[srI + 2] = PrevVal;
                 if type(pop.neuron) is not AdaptiveLeakyIntegrateFire:
                     raise NotImplementedError("jacobian supports ALIF neurons only")
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
-                                          credit=pop_rule.jacobian_credit)
+                                          credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
+                                          decay=pop_rule.jacobian_source_decay)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)

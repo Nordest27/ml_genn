@@ -648,6 +648,13 @@ class HiddenRuleConfig:
                                      # it. Needs noise_site soma and ALIF neurons
     jacobian_source: bool = False    # a feedback source (the motor pools): sends its own PG back and into the links;
                                      # its own learning is unchanged
+    jacobian_source_signal: str = "pg"   # a source's learning signal L (what it sends back and into the links):
+                                     # "pg" its PG (snake: the pool's softmax surrogate score); "bern" its own Bernoulli
+                                     # credit TdE (z - p) / (p (1 - p)) (no policy definition: dynamics + the TD error);
+                                     # "contrast" TdE (z - zbar) (the contrast reward's expected update); "hebb"
+                                     # z - zbar (no TD error: selection only). z, p of the previous step, zbar a running
+                                     # mean (jacobian_source_decay)
+    jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
@@ -975,6 +982,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
         if self.jacobian_eta < 0:
             raise ValueError("jacobian_eta must be >= 0")
+        if self.jacobian_source_signal not in ("pg", "bern", "contrast", "hebb"):
+            raise ValueError("jacobian_source_signal: 'pg', 'bern', 'contrast' or 'hebb'")
+        if not 0.0 <= self.jacobian_source_decay < 1.0:
+            raise ValueError("jacobian_source_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
         if self.spike_back_signal not in ("spike", "score"):
