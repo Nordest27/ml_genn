@@ -126,7 +126,7 @@
   "local_config": false,
   "note": "Snake memory (hidden_radius 3: the apple vanishes within 3 cells of the head) with the user's fast motor-frozen run of 2026-12-10 (snake_jac_motorfrozen + jacobian_credit c + intrinsic_plasticity off; lr 1e-5), seed 2"
  },
- "max_timesteps": null,
+ "max_timesteps": 2000000.0,
  "memory": {
   "hidden_radius": 3
  }
