@@ -28,7 +28,7 @@
    "hebb_gate": "psi",
    "explore_noise": 0.03138305199160917,
    "noise_site": "soma",
-   "jacobian": 4,
+   "jacobian": 0,
    "jacobian_source": true
   },
   "motor_optimiser": {
@@ -186,6 +186,6 @@
  ],
  "_meta": {
   "local_config": false,
-  "note": "2L device arm, motor pools frozen (lr 0): hidden e-prop whose learning signal is the learned mean Jacobian (hidden_rule.jacobian 4; motor pools the source) x the network surrogate's per-pool scores (joints_dist network), sent to every hidden neuron with weight 1"
+  "note": "2L device arm, motor pools frozen (lr 0) and the feedback source (jacobian_source: their PG, the network surrogate's per-pool score, is L): hidden e-prop whose learning signal is the learned sparse feedback (hidden_rule.jacobian 4 = 4 random links per neuron from the motor neurons, NLMS on the propagated first hop; credit Back)"
  }
 }

@@ -108,7 +108,7 @@
    "noise_site": "soma",
    "log_syn_sigma": -5.134998281213169,
    "trace_lambda": 0.854549775515421,
-   "jacobian": 4,
+   "jacobian": 0,
    "jacobian_source": true
   },
   "motor_optimiser": {
@@ -127,6 +127,6 @@
  "seed": 0,
  "_meta": {
   "local_config": false,
-  "note": "Snake, headless 2L (from snake_2L_headless): the softmax surrogate (surrogate_tau auto: softmax(pool activity / tau) - onehot per pool, the action score) is the action signal. Motor pools: e-prop on that score, soma noise, the Jacobian source (jacobian 4, jacobian_source). Hidden: e-prop whose learning signal is the learned mean Jacobian (hidden_rule.jacobian 4: dense flip-effect shadows, slow mean) x the policy head's per-pool score sent to every hidden neuron with weight 1. Hebb / drift / gradient / contrast off. For the exact score set headless.surrogate_sample true (the action drawn from the softmax). The value field keeps the base config's rule (network.fields.value_rule): it does not drive the pools, so its Jacobian credit would be 0."
+  "note": "Snake, headless 2L (from snake_2L_headless). Motor pools: e-prop on the softmax surrogate's score (surrogate_tau auto), soma noise, the feedback source (jacobian_source: its PG is its learning signal L). Hidden: e-prop whose learning signal is the learned sparse feedback (hidden_rule.jacobian 4 = 4 random links per neuron from the motor neurons, weights B learned by NLMS on the one scalar propagated over every forward synapse, Back = sum_k Delta_kj C_k; credit Back). Hebb / drift / gradient / contrast off. The value field keeps the base config's rule (network.fields.value_rule). RL_JAC_DEBUG=1 prints |C|, |Back|, cos(C, Back), |B|."
  }
 }

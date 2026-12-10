@@ -404,32 +404,28 @@ def layer_ip(spec, built, global_ip):
     return out
 
 
-JAC_POOLS = None   # headless: the motor pools (one index per motor neuron), for rule.jacobian_source
-
-
-def init_jacobian_pools(compiled_net):
-    """rule.jacobian_source: write each motor neuron's pool index (its unit Jacobian channel) to the device."""
-    for gp in compiled_net.neuron_populations.values():
-        if "JacPool" in gp.vars:
-            if JAC_POOLS is None:
-                raise ValueError("jacobian_source needs headless motor pools")
-            v = gp.vars["JacPool"]
-            v.pull_from_device()
-            v.values = np.broadcast_to(np.asarray(JAC_POOLS, dtype=np.float32).ravel(), np.shape(v.values)).copy()
-            v.push_to_device()
-
-
 def jacobian_debug(compiled_net, ep, every=10):
-    """RL_JAC_DEBUG: mean |Jac_c| and |PG| per jacobian population (every `every` episodes)."""
+    """RL_JAC_DEBUG (every `every` episodes): per jacobian population, rms C and rms Back since the last print and their
+    cosine (summed over neurons and steps, both on the same L: how well the learned links predict the propagated first
+    hop), plus mean |B| of its feedback links. The device sums are zeroed after reading."""
     if not os.environ.get("RL_JAC_DEBUG") or ep % every:
         return
     for gp in compiled_net.neuron_populations.values():
-        if "Jac0" in gp.vars:
-            row = []
-            for v in [k for k in gp.vars if k.startswith("Jac") and k[3:].isdigit()] + ["PG"]:
-                gp.vars[v].pull_from_device()
-                row.append(f"{v} {np.abs(np.asarray(gp.vars[v].values)).mean():.3g}")
-            print(f"[jac] ep {ep} {gp.name}: " + "  ".join(row), flush=True)
+        if "JacSCB" in gp.vars:
+            v = {}
+            for k in ("JacSCC", "JacSBB", "JacSCB"):
+                gp.vars[k].pull_from_device()
+                v[k] = float(np.sum(gp.vars[k].values))
+                gp.vars[k].values = np.zeros_like(gp.vars[k].values)
+                gp.vars[k].push_to_device()
+            n = max(1, int(np.size(gp.vars["JacSCC"].values)))
+            print(f"[jac] ep {ep} {gp.name}: sum C^2 {v['JacSCC'] / n:.3g}  sum Back^2 {v['JacSBB'] / n:.3g} "
+                  f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}",
+                  flush=True)
+    for c, sg in compiled_net.connection_populations.items():
+        if getattr(c, "is_jac_fb", False) and not c.jac_norm:
+            sg.vars["g"].pull_from_device()
+            print(f"[jac] ep {ep} {c.name}: |B| {np.abs(np.asarray(sg.vars['g'].values)).mean():.3g}", flush=True)
 
 
 def build_compiled_network(connectivity_type="fixed"):
@@ -437,11 +433,7 @@ def build_compiled_network(connectivity_type="fixed"):
     spec = netspec.spec_from_hparams(HP, INPUT_SHAPE, NUM_OUTPUT, channels=INPUT_C)
     built = netspec.build_network(spec, default_params)
     network, input_pop, policy, value = built.network, built.input, built.policy, built.value
-    global DEVICE_ARM, JAC_POOLS
-    if HP["headless"] and (built.fields is not None or built.layers):
-        _mp = built.fields[0] if built.fields is not None else built.layers[-1][0]
-        JAC_POOLS = netspec.motor_pools(int(np.prod(_mp.shape)), NUM_OUTPUT, int(HP["headless"]["seed"]),
-                                        HP["headless"].get("pools", "random"), tuple(_mp.shape))
+    global DEVICE_ARM
     if ARM_DEVICE:
         from rl.envs.arm_gpu import DeviceArm, DeviceInput
         if not HP["device_stats"]:
@@ -2183,7 +2175,6 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
         s_read = compiled_net.genn_model.timestep
         frame_every = max(1, int(HP["arm"].get("frame_every", 20)))
         loop_t0, loop_ts0 = time.perf_counter(), compiled_net.genn_model.timestep
-        init_jacobian_pools(compiled_net)
         if compiled_net.pivot_shadow_pairs:     # the shadows start with the real weights (else empty until episode 1)
             from ml_genn.compilers.eprop.compiler import sync_pivot_shadows
             sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
@@ -2479,7 +2470,6 @@ def train_agent(episodes=10000,
         freq_avg = 0
         gamma_disc_reward = 0
         ep = 0
-        init_jacobian_pools(compiled_net)
         if compiled_net.pivot_shadow_pairs:     # the shadows start with the real weights (else empty until episode 1)
             from ml_genn.compilers.eprop.compiler import sync_pivot_shadows
             sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)

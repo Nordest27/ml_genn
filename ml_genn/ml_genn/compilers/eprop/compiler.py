@@ -516,12 +516,12 @@ class EPropCompiler(Compiler):
                     if p.neuron.readout is not None]
         self._add_shadow_relays(network)
         self._add_pivot_shadows(network)
-        self._add_jac_shadows(network)
-        self._add_jac_actions(network)
+        self._mark_jac_back(network)
+        self._add_jac_feedback(network)
         compile_state = CompileState(self.losses, readouts)
         compile_state.pivot_shadow_connections = []
-        compile_state.jac_shadow_connections = []
-        compile_state.jac_act_connections = []
+        compile_state.jac_back_connections = []
+        compile_state.jac_fb_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
@@ -576,7 +576,7 @@ class EPropCompiler(Compiler):
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
-                    or getattr(c, "is_jac_shadow", False) or getattr(c, "is_jac_act", False)
+                    or getattr(c, "is_jac_fb", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -636,76 +636,89 @@ class EPropCompiler(Compiler):
                     self.pivot_shadow_pairs.append((c, sh))
                     print(f"[pivot_shadow] {c.name}")
 
-    def _add_jac_shadows(self, network: Network):
-        """rule.jacobian: K weightless DENSE copies of every forward connection from a jacobian population (not a
-        source) into a jacobian population (hidden or the motor pools), one per channel c. Every step each synapse
-        sends Delta_kj Jac_c(k) to its presynaptic neuron's ISynJ_c (synapse dynamics; Delta from the target's
-        pre-noise margin JacM and the source's last spike JacZ). g is a copy of the real weights (absent synapses 0),
-        refreshed by sync_pivot_shadows (the pairs are added to self.pivot_shadow_pairs)."""
-        from ...connectivity import Dense, Explicit
-        self.pivot_shadow_pairs = getattr(self, "pivot_shadow_pairs", [])
-        made = {c.name for c in network.connections if getattr(c, "is_jac_shadow", False)}
-        new = []
-        for c in list(network.connections):
+    def _mark_jac_back(self, network: Network):
+        """rule.jacobian: mark every forward connection from a jacobian population (not a source) into a jacobian
+        population (hidden or a source); its own synapses send the backward scalar (_add_jac_back)."""
+        n = 0
+        for c in network.connections:
             if (self.gamma_lambda is None or c.is_feedback
                     or any(getattr(c, a, False) for a in self._SPECIAL_CONNS)):
                 continue
             src, tgt = c.source(), c.target()
             rs, rt = self.rule_for(src), self.rule_for(tgt)
-            if (rs is None or rt is None or not rs.jacobian or rs.jacobian_source or not rt.jacobian
-                    or type(src.neuron) is not AdaptiveLeakyIntegrateFire
-                    or type(tgt.neuron) is not AdaptiveLeakyIntegrateFire):
-                continue
-            if rt.jacobian != rs.jacobian:
-                raise ValueError(f"{c.name}: jacobian channel counts differ ({rs.jacobian} vs {rt.jacobian})")
-            for k in range(rs.jacobian):
-                name = f"{c.name}_jac{k}"
-                if name not in made:
-                    new.append((c, name, k))
+            if (rs is not None and rt is not None and rs.jacobian and (rt.jacobian or rt.jacobian_source)
+                    and type(src.neuron) is AdaptiveLeakyIntegrateFire
+                    and type(tgt.neuron) is AdaptiveLeakyIntegrateFire):
+                c.jac_back = True
+                n += 1
+        if n:
+            print(f"[jac_back] {n} forward connections send the backward scalar")
+
+    def _add_jac_back(self, conn, wum, compile_state):
+        """rule.jacobian on a forward connection: every step its own synapses send Delta_kj C_k to the presynaptic
+        neuron's ISynJ (synapse dynamics, the live weight g; Delta from the target's pre-noise margin JacM and the
+        source's last spike JacZ). A synapse group adds into one presynaptic variable only: a rule that already sends
+        something back over these synapses is refused."""
+        m = wum.model
+        if any("addToPre" in str(m.get(k, "")) for k in ("synapse_dynamics_code", "pre_spike_syn_code",
+                                                         "pre_event_syn_code", "post_spike_syn_code")):
+            raise NotImplementedError(f"{conn.name}: jacobian sends its backward scalar over the forward synapses, "
+                                      "but this hidden rule already sends something back over them (addToPre)")
+        if self.inhibitory_reversal is not None and conn.exc_inh_sign == -1:   # (a plain ISynInh adds g like Isyn)
+            raise NotImplementedError("jacobian with inhibitory_reversal: the flip effect assumes a current synapse")
+        if "g" not in [v[0] for v in m.get("vars", [])]:
+            raise NotImplementedError(f"{conn.name}: jacobian needs the weight variable g")
+        # own copies: the model dict and the reference dicts may be shared templates / defaults
+        wum.model = m = {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()}
+        wum.pre_neuron_var_refs = dict(wum.pre_neuron_var_refs)
+        wum.post_neuron_var_refs = dict(wum.post_neuron_var_refs)
+        wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
+        for v in ("JacM", "JacSig", "JacC"):
+            wum.add_post_neuron_var_ref(f"{v}_post", "scalar", v)
+        wum.append_synapse_dynamics(
+            "\nif (g != 0.0) {\n"
+            "const scalar jr = 0.70710678f / JacSig_post;\n"
+            "const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr)"
+            " - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);\n"
+            "addToPre(jd * JacC_post);\n}\n")
+        compile_state.jac_back_connections.append(conn)
+
+    def _add_jac_feedback(self, network: Network):
+        """rule.jacobian = r: r random links per neuron of every jacobian population from every jacobian_source
+        population (without replacement, at most its size; seeded by the population names). Two groups on the same
+        links: the learned one (weights B, start 0) sends B L_pre into ISynC and learns by NLMS; a weightless twin
+        sends L_pre^2 into ISynNL (the NLMS normaliser)."""
+        from ...connectivity import Explicit
+        made = {c.name for c in network.connections if getattr(c, "is_jac_fb", False)}
+        rule = lambda p: self.rule_for(p) if type(p.neuron) is AdaptiveLeakyIntegrateFire else None
+        sources = [p for p in network.populations if rule(p) is not None and rule(p).jacobian_source]
+        hidden = [p for p in network.populations if rule(p) is not None and rule(p).jacobian]
+        if hidden and not sources:
+            raise ValueError("jacobian: no jacobian_source population (the outputs the feedback links come from)")
+        if hidden and self.full_batch_size != 1 and not self.independent_batch:
+            raise NotImplementedError("jacobian: the feedback links learn per step - batch 1 or independent_batch")
+        new = []
+        for h in hidden:
+            r, n_h = int(rule(h).jacobian), int(np.prod(h.shape))
+            for s in sources:
+                name = f"JacFb_{s.name}_{h.name}"
+                if name in made:
+                    continue
+                n_s = int(np.prod(s.shape))
+                k = min(r, n_s)
+                seed = int.from_bytes(f"{s.name}->{h.name}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+                rng = np.random.default_rng(seed)
+                pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
+                post = np.repeat(np.arange(n_h), k)
+                new.append((s, h, name, pre, post))
         if new:
             with network:
-                for c, name, k in new:
-                    pre_i = getattr(c.connectivity, "pre_ind", None)   # host-built sparse: the same synapses
-                    post_i = getattr(c.connectivity, "post_ind", None)
-                    conn = (Explicit(pre_i, post_i, 0.0) if pre_i is not None and post_i is not None
-                            else Dense(weight=0.0))
-                    sh = Connection(c.source(), c.target(), conn, name=name)
-                    sh.is_jac_shadow = True
-                    sh.jac_channel = k
-                    self.pivot_shadow_pairs.append((c, sh))
-            print(f"[jac_shadow] {len(new)} shadows ({len(new) // max(1, len({c.name for c, _, _ in new}))} channels)")
-
-    def _add_jac_actions(self, network: Network):
-        """rule.jacobian: the action signal. Each policy-head neuron k (one per motor pool) sends its PG - the score of
-        the action taken (snake's softmax surrogate p - onehot, the arm's device surrogate via PGIn) - to every neuron
-        of every jacobian population (not the source) with weight 1, into ISynAct_k (one sparse connection per k)."""
-        from ...connectivity import Explicit
-        made = {c.name for c in network.connections if getattr(c, "is_jac_act", False)}
-        pops = [p for p in network.populations if self.gamma_lambda is not None
-                and type(p.neuron) is AdaptiveLeakyIntegrateFire and p.neuron.readout is None
-                and self.rule_for(p) is not None and self.rule_for(p).jacobian and not self.rule_for(p).jacobian_source]
-        if not pops:
-            return
-        heads = list(self.policy_heads)
-        if len(heads) != 1:
-            raise ValueError(f"jacobian: the action comes from the policy head's PG (found {len(heads)} policy heads)")
-        head = heads[0]
-        n_act = int(np.prod(head.shape))
-        new = []
-        for p in pops:
-            K = self.rule_for(p).jacobian
-            if K != n_act:
-                raise ValueError(f"jacobian {K} channels but the policy head has {n_act} neurons (one per pool)")
-            n = int(np.prod(p.shape))
-            for k in range(K):
-                name = f"JacAct{k}_{p.name}"
-                if name not in made:
-                    new.append((p, k, n, name))
-        with network:
-            for p, k, n, name in new:
-                c = Connection(head, p, Explicit(np.full(n, k), np.arange(n), 1.0), name=name)
-                c.is_jac_act = True
-                c.jac_channel = k
+                for s, h, name, pre, post in new:
+                    for twin in (False, True):
+                        c = Connection(s, h, Explicit(pre, post, 0.0), name=name + ("_n" if twin else ""))
+                        c.is_jac_fb = True
+                        c.jac_norm = twin
+            print(f"[jac_fb] {len(new)} feedback link groups")
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -902,31 +915,27 @@ StepRec[srI + 2] = PrevVal;
                 var_vals={"g": 0.0},
                 post_neuron_var_refs={"RefracTime_post": "RefracTime", "V_post": "V", "A_post": "A",
                                       "Beta_post": "Beta", "RpR_post": "RpR"})
-        if getattr(conn, "is_jac_act", False):   # the policy head's PG (the action score) to ISynAct_k, weight 1
-            compile_state.jac_act_connections.append(conn)
-            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
-                                            "pre_neuron_var_refs": [("PG_pre", "scalar")],
-                                            "synapse_dynamics_code": "addToPost(PG_pre);"},
-                                     var_vals={"g": 1.0}, pre_neuron_var_refs={"PG_pre": "PG"})
-        if getattr(conn, "is_jac_shadow", False):
-            # Jacobian shadow, channel c: every step, the exact flip effect of the source's last spike on the target
-            # (pre-noise margin, Gaussian noise) times the target's Jac_c, back into the source's ISynJ_c
-            compile_state.jac_shadow_connections.append(conn)
-            c = int(conn.jac_channel)
+        if getattr(conn, "is_jac_fb", False):
+            compile_state.jac_fb_connections.append(conn)
+            if conn.jac_norm:   # the NLMS normaliser: sum of the linked sources' L^2 into ISynNL
+                return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                                "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                                "synapse_dynamics_code": "addToPost(PG_pre * PG_pre);"},
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "PG"})
+            # learned feedback link: C_j += B L_m (L one step late); NLMS on the first hop, both sides on the L of
+            # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
             return WeightUpdateModel(
-                model={"vars": [("g", "scalar")],
-                       "pre_neuron_var_refs": [("JacZ_pre", "scalar")],
-                       "post_neuron_var_refs": [("JacM_post", "scalar"), ("JacSig_post", "scalar"),
-                                                ("Jac_post", "scalar")],
+                model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")],
+                       "pre_neuron_var_refs": [("PG_pre", "scalar"), ("JacCPrev_pre", "scalar")],
+                       "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
+                                                ("JacNLPrev_post", "scalar")],
                        "synapse_dynamics_code": (
-                           "if (g != 0.0) {\n"
-                           "const scalar jr = 0.70710678f / JacSig_post;\n"
-                           "const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr)"
-                           " - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);\n"
-                           "addToPre(jd * Jac_post);\n}")},
-                var_vals={"g": 0.0},
-                pre_neuron_var_refs={"JacZ_pre": "JacZ"},
-                post_neuron_var_refs={"JacM_post": "JacM", "JacSig_post": "JacSig", "Jac_post": f"Jac{c}"})
+                           "addToPost(g * PG_pre);\n"
+                           "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")},
+                param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
+                pre_neuron_var_refs={"PG_pre": "PG", "JacCPrev_pre": "JacCPrev"},
+                post_neuron_var_refs={"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev",
+                                      "JacNLPrev_post": "JacNLPrev"})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -985,6 +994,8 @@ StepRec[srI + 2] = PrevVal;
             if "DeltaG" in names:       # plastic: one weight per batch member
                 wum.model["vars"] = [(v[0], v[1], VarAccess.READ_WRITE) if v[0] == "g" else v
                                      for v in wum.model["vars"]]
+        if getattr(conn, "jac_back", False):
+            self._add_jac_back(conn, wum, compile_state)
         return wum
 
     def _try_fuse_optimiser(self, conn, wum, readout_conn) -> bool:
@@ -1066,14 +1077,14 @@ StepRec[srI + 2] = PrevVal;
                     raise NotImplementedError("back links: the source must be ALIF")
                 neuron_logic.add_activity_deviation(model_copy)
             if (((pop_rule.spike_write != 0 and pop_rule.spike_write_score == "bern")
-                 or (pop_rule.spike_back and pop_rule.spike_back_signal == "score") or pop_rule.jacobian)
+                 or (pop_rule.spike_back and pop_rule.spike_back_signal == "score") or pop_rule.jacobian or pop_rule.jacobian_source)
                     and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
                 neuron_logic.add_bernoulli_score(model_copy)
-            if pop_rule.jacobian:
+            if pop_rule.jacobian or pop_rule.jacobian_source:
                 if type(pop.neuron) is not AdaptiveLeakyIntegrateFire:
                     raise NotImplementedError("jacobian supports ALIF neurons only")
-                neuron_logic.add_jacobian(model_copy, pop_rule.jacobian, pop_rule.jacobian_decay,
-                                          source=pop_rule.jacobian_source)
+                neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
+                                          credit=pop_rule.jacobian_credit)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
@@ -1344,10 +1355,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynRank"
         for c in getattr(compile_state, "pivot_shadow_connections", []):
             connection_populations[c].pre_target_var = "ISynRp"
-        for c in getattr(compile_state, "jac_act_connections", []):
-            connection_populations[c].post_target_var = f"ISynAct{int(c.jac_channel)}"
-        for c in getattr(compile_state, "jac_shadow_connections", []):
-            connection_populations[c].pre_target_var = f"ISynJ{int(c.jac_channel)}"
+        for c in getattr(compile_state, "jac_fb_connections", []):
+            connection_populations[c].post_target_var = "ISynNL" if c.jac_norm else "ISynC"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):
@@ -1381,6 +1390,10 @@ StepRec[srI + 2] = PrevVal;
         for conns, attr, target_var in target_map:
             for c in conns:
                 setattr(connection_populations[c], attr, target_var)
+        # last: a forward connection carrying the Jacobian's backward scalar is also on the sigma_eps list, whose
+        # presynaptic target would otherwise win (its rule sends nothing back: _add_jac_back checks for addToPre)
+        for c in getattr(compile_state, "jac_back_connections", []):
+            connection_populations[c].pre_target_var = "ISynJ"
 
     def _add_weight_optimisers(self, genn_model, connection_populations, compile_state,
                                optimiser_custom_updates, readout_custom_updates,
@@ -1448,7 +1461,7 @@ StepRec[srI + 2] = PrevVal;
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
                       "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
-                      "is_jac_shadow", "is_jac_act")
+                      "is_jac_fb")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection

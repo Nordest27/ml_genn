@@ -1,7 +1,7 @@
-"""Learned mean Jacobian (hidden_rule.jacobian; 2026-12-10, user): K channels (one per motor pool) propagated through
-weightless dense shadows of the forward connections (Delta_kj Jac_c(k) back every step), the motor pools as the source
-(unit vector of their pool), hidden credit PG = sum_c ISynJ_c ISynAct_c (the pools' action scores, weight 1).
-Toy evidence: toys/deep_jacobian_toy.py, toys/learn_jacobian_toy.py (online vec arm)."""
+"""Learned sparse feedback = the mean Jacobian (hidden_rule.jacobian; 2026-12-10, user): r random links per hidden
+neuron from the outputs (jacobian_source), weights B learned by NLMS on the one scalar propagated over every forward
+synapse (Back_j = sum_k Delta_kj C_k, C = B L), hidden credit PG = Back (or C).
+Toy evidence: toys/learn_jacobian_toy.py (fbl), toys/learn_sketch_toy.py (fbl{r})."""
 import sys
 from math import erfc, sqrt
 from pathlib import Path
@@ -34,9 +34,11 @@ class _M:
 
 def test_validation():
     _rule(BASE)
-    _rule({**BASE, "jacobian_source": True, "eprop": 0.0})
+    _rule({**BASE, "jacobian": 0, "jacobian_source": True, "eprop": 0.0})
+    _rule({**BASE, "jacobian_credit": "c"})
     for bad in ({**BASE, "noise_site": "synapse"}, {**BASE, "eprop": 0.0}, {**BASE, "jacobian": -1},
-                {**BASE, "jacobian": 0, "jacobian_source": True}, {**BASE, "jacobian_decay": 1.0}):
+                {**BASE, "jacobian_source": True}, {**BASE, "jacobian_eta": -1.0}, {**BASE, "jacobian_credit": "x"},
+                {**BASE, "jacobian": 0, "jacobian_source": True, "noise_site": "synapse"}):
         with pytest.raises(ValueError):
             _rule(bad)
 
@@ -44,26 +46,52 @@ def test_validation():
 def test_hidden_neuron_code():
     from ml_genn.compilers.eprop.neuron_logic import add_jacobian
     m = _M()
-    add_jacobian(m, 4, 0.999, source=False)
-    assert all(f"Jac{c}" in m.vars for c in range(4)) and {"JacM", "JacSig", "JacZ"} <= set(m.vars)
-    assert all(f"ISynJ{c}" in m.inputs and f"ISynAct{c}" in m.inputs for c in range(4))
-    assert "PG = ISynJ0 * ISynAct0 + ISynJ1 * ISynAct1 + ISynJ2 * ISynAct2 + ISynJ3 * ISynAct3;" in m.code
-    assert "Jac2 = 0.999 * Jac2 + " in m.code and "-1e9" in m.code        # refractory: no flip possible
+    add_jacobian(m, source=False)
+    assert {"JacM", "JacSig", "JacZ", "JacC", "JacCPrev", "JacBack", "JacNL", "JacNLPrev"} <= set(m.vars)
+    assert m.inputs == ["ISynJ", "ISynC", "ISynNL"]
+    code = m.code.split("\n")
+    # the previous C / NL are saved before the new ones arrive (the NLMS compares Back with the C of the same L)
+    assert code.index("JacCPrev = JacC;") < code.index("JacC = ISynC;")
+    assert code.index("JacNLPrev = JacNL;") < code.index("JacNL = ISynNL;")
+    assert code[-1] == "PG = JacBack;" and "-1e9" in m.code        # refractory: no flip possible
     assert "JacZ = 0.0;" in m.pre and "JacZ = 1.0;" in m.reset
+    m = _M()
+    add_jacobian(m, source=False, credit="c")
+    assert m.code.split("\n")[-1] == "PG = JacC;"
 
 
 def test_source_neuron_code():
     from ml_genn.compilers.eprop.neuron_logic import add_jacobian
     m = _M()
-    add_jacobian(m, 4, 0.999, source=True)
-    assert "JacPool" in m.vars and not m.inputs and "PG =" not in m.code
-    assert "Jac3 = (fabs(JacPool - 3.0) < 0.5) ? 1.0 : 0.0;" in m.code
+    add_jacobian(m, source=True)
+    assert not m.inputs and "PG =" not in m.code
+    code = m.code.split("\n")
+    # JacC = PG one step late, JacCPrev two steps late (the L a hidden neuron's Back and previous C were built on)
+    assert code.index("JacCPrev = JacC;") < code.index("JacC = JacPGOld;") < code.index("JacPGOld = PG;")
 
 
-def test_needs_bernoulli_margin():
+def test_needs_bernoulli_margin_and_pg():
     from ml_genn.compilers.eprop.neuron_logic import add_jacobian
     with pytest.raises(RuntimeError):
-        add_jacobian(_M(vars_=("PG",)), 2, 0.999, source=False)
+        add_jacobian(_M(vars_=("PG",)), source=False)
+    with pytest.raises(RuntimeError):
+        add_jacobian(_M(vars_=("BernNz",)), source=False)
+
+
+def test_nlms_learns_the_mean_jacobian():
+    """the links' rule (g += eta (Back - C) L / sum L^2 over the neuron's links) with Back = J L + noise converges to
+    B = J on the linked outputs (r = 3 of 8; the unlinked outputs' share stays in the noise)"""
+    import numpy as np
+    rng = np.random.default_rng(0)
+    M, links = 8, np.array([1, 4, 6])
+    J = rng.normal(size=M)
+    B = np.zeros(len(links))
+    for _ in range(20000):
+        L = rng.normal(size=M)
+        back = J @ L + 0.3 * rng.normal()
+        c = B @ L[links]
+        B += 0.01 * (back - c) * L[links] / (L[links] @ L[links] + 1e-6)
+    assert np.allclose(B, J[links], atol=0.15)
 
 
 def _phi(x):
