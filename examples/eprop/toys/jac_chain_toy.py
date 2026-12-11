@@ -273,6 +273,8 @@ def run(method, seed):
             pub = (P_al if method == "alpha" else C) if method in ("chain", "alpha") else car1     # what hidden units publish: their C (chain) or carrier (relay)
             U = xp.concatenate([L, pub.reshape(S, -1)], 1)
             reg = U[:, uidx]                            # (S, DEPTH, N, RL)
+            if E("TOY_NOB"):   # no feedback weights: C = the mean of the linked signals
+                B = xp.full_like(B, 1.0 / B.shape[-1])
             Cn = (B[None] * reg).sum(-1)
             if method == "relay1":
                 car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])

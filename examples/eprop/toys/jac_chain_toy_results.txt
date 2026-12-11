@@ -64,3 +64,4 @@ Snake-like surrogate credit (TOY_POOLS 4: 64 output neurons in 4 pools sharing t
   DEPTH 32, 3 seeds (16 8 4 2 1 below): src R4 -0.12 0.58 0.82 0.80 0.85 | relaypick 0.23 0.77 0.80 0.74 0.78 | ceiling 0.26 0.82 0.97 0.99 0.99
   DEPTH 64, 3 seeds (32 16 8 4 2 1): src R4 0.01 0.18 0.18 0.10 0.50 0.75 | relaypick -0.01 0.20 0.34 0.54 0.58 0.70 | ceiling 0.13 -0.02 0.62 0.88 0.96 0.97
   size vs exact deep: ~0 for both beyond 8 below (0.00-0.04)
+  relaypick, no feedback weights (TOY_NOB, C = mean of carriers), pooled depth 16: 0.34 0.07 0.26 0.28 (vs learned B 0.60 0.67 0.79 0.85)
