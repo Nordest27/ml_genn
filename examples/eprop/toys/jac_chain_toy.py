@@ -432,6 +432,14 @@ def run(method, seed):
     gmn = xp.zeros((S, DEPTH, N, M), f32)              # exact credit per source
     bo_ = [xp.zeros((DEPTH, N), f32), xp.zeros((DEPTH, N), f32)]
     F = xp.zeros((S, DEPTH, N), f32)   # sum_i' >= i ELAM^(i' - i) Back(i'): the eligibility trace, reversed
+    hh = np.maximum(2.0 * hops, 1.0)
+    elx = xp.asarray(np.where(hops == 0, ELAM, np.maximum(ELAM, hh / (hh + 1.0))), dtype=f32)[None, :, None]
+    aa = np.log(2.0) / hh
+    b1, b2 = np.exp(-aa), np.exp(-2 * aa)
+    b1x, b2x = [xp.asarray(v, dtype=f32)[None, :, None] for v in (b1, b2)]
+    bax = xp.asarray(1 / (1 - b1) - 1 / (1 - b2), dtype=f32)[None, :, None]
+    topm = xp.asarray(hops == 0)[None, :, None]
+    F1 = xp.zeros_like(F); F2 = xp.zeros_like(F)
     for i in range(TR - 1, 0, -1):
         a, z = rec_a[i], rec_z[i].astype(f32)
         zl = z[:, :-1, None, :]
@@ -469,7 +477,14 @@ def run(method, seed):
         psi = pz * (1 - pz) / NOISE
         zp = rec_z[i - 1].astype(f32)
         pre = xp.concatenate([rec_x[i - 1].astype(f32)[:, None], zp[:, :-1]], 1)   # (S, DEPTH, N)
-        F = e + ELAM * F
+        emode = E("TOY_ELAM_MODE", "")   # user 2026-12-11: eligibility matched to the credit's delay (2 h steps at h hops)
+        if emode == "depth":
+            F = e + elx * F
+        elif emode == "band":
+            F1 = e + b1x * F1; F2 = e + b2x * F2
+            F = xp.where(topm, e + ELAM * F, (F1 - F2) / bax)
+        else:
+            F = e + ELAM * F
         Ge += xp.einsum("slk,slj->lkj", F * psi, pre)
         be += (F * psi).sum(0); bx[0] += (g * psi)[:h].sum(0); bx[1] += (g * psi)[h:].sum(0)
         bo_[0] += (go * psi)[:h].sum(0); bo_[1] += (go * psi)[h:].sum(0)

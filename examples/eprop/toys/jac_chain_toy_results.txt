@@ -80,3 +80,11 @@ relaybern exp gates, TOY_GNORM 0, pooled (M 64, 4 pools), DEPTH 8, 3 seeds (4 2 
   -> the limit changes neither the per-step correlation nor the accumulated direction; it only shrinks the size.
      Per-step corr is low (0.08 at 4 below) while the accumulated direction is good (0.72): a per-step cos ~0 on the
      device is not by itself a failure.
+
+Eligibility matched to the credit's delay (user 2026-12-11): TOY_ELAM_MODE depth (lam_h = max(ELAM, 2h/(2h+1))) / band (difference
+of two decays peaked at lag 2h), relaybern exp, clip 5, pooled, DEPTH 8, 3 seeds (4 2 1 0 below):
+  HOLD 30: biascos identical for all modes (0.72 0.74 0.85 0.99 - the bias sum is blind to a normalised time filter);
+           gradcos identical too (0.67 0.72 0.83 0.97)
+  HOLD 4:  ELAM 0.9 gradcos 0.67 0.76 0.85 0.97 | ELAM 0.5 0.66 0.76 0.86 0.99 | depth 0.67 0.76 0.85 0.99 | band 0.67 0.76 0.85 0.99
+  -> the hidden layers are insensitive to the eligibility filter here (only the top changes): the toy's gradient is dominated by
+     its slow part (steady rates ~0.3, credit varying slowly), so it cannot test timing. Needs a pulsed-credit task (as snake).
