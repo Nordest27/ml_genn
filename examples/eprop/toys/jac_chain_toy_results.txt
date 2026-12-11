@@ -46,3 +46,8 @@ alpha (user 2026-12-11): publish P = (1 - a) C + a Back, Back = sum T P over for
   a 0.6, trace 0.8                0.30 0.26 0.70 0.77   size 0.02 0.13 0.35 0.61
   a 0.9, no trace                 0.10 0.06 0.54 0.63   size 0.32 0.58 0.78 0.89
   links from ANY neuron: worse at every a (a 0: -0.13 0.14 0.06 0.19)
+
+M 4 outputs (snake has 4 pools), R 4, depth 16, 4 seeds, bias cos (8 4 2 1 below) / size vs exact at 8 below
+  src        0.04+-0.15 0.30+-0.16 0.58+-0.17 0.74+-0.09   size 0.06
+  relaypick  0.04+-0.20 0.19+-0.20 0.38+-0.10 0.72+-0.14   size 2.77 (!)
+  relay1    -0.10+-0.16 0.25+-0.22 0.44+-0.09 0.74+-0.09   size 12.6 (!)
