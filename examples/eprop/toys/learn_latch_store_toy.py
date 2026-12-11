@@ -20,7 +20,7 @@ from multiprocessing import Pool
 E = os.environ.get
 V, HL, HW, HR = int(E("TOY_V", 7)), int(E("TOY_HL", 32)), int(E("TOY_HW", 48)), 48
 T, P_C, LAM = int(E("TOY_T", 200)), float(E("TOY_PC", 1 / 40)), float(E("TOY_LAM", 0.99))
-TC, NOISE, NOISE_O, TH_ON, TH_OFF = 5, 0.4, 0.3, 1.5, float(E("TOY_TH_OFF", 3.5))
+TC, NOISE, NOISE_O, TH_ON, TH_OFF = 5, 0.4, 0.3, float(E("TOY_TH_ON", 1.5)), float(E("TOY_TH_OFF", 3.5))
 NCH = 4
 CONJ = E("TOY_CONJ", "0") == "1"   # the target needs the stored value WITH a changing input (nav-like readout):
 P_P = float(E("TOY_PP", 0.2))      # a position p (one-hot, always visible) moves +-1 with prob P_P; target sign(m - p)
@@ -28,6 +28,7 @@ NOUT = 3 if CONJ else V
 AUX = E("TOY_AUX", "0")   # "1": an auxiliary head reports m (softmax over V) every step; "vis": only on cue-visible steps            # (left / here / right)
 NIN = V * NCH + (V if CONJ else 0)
 B = 16
+GROUP = int(os.environ.get("TOY_GROUP", 1))   # exclusion latch groups of this size (HL must divide)
 
 
 def sig(x):
@@ -92,7 +93,14 @@ def run(args):
             dlt = p_on(s[:, None, :], up) - p_on(s[:, None, :], dn)                 # (B, HW, HL)
             son, soff = sig((a - TH_ON) / NOISE), sig((-a - TH_OFF) / NOISE)
             slope = np.where(s == 0, son * (1 - son), soff * (1 - soff)) / NOISE
+            s_prev = s
             s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
+            if GROUP > 1:   # exclusion latches (user 2026-12-11): a latch switching on resets the rest of its group
+                new = ((s == 1) & (s_prev == 0)).reshape(B, HL // GROUP, GROUP)
+                win = (new * rng.random(new.shape)).argmax(2)                      # one newcomer per group wins
+                onehot = (np.arange(GROUP)[None, None, :] == win[..., None])
+                anyn = new.any(2, keepdims=True)
+                s = np.where(anyn, onehot, s.reshape(B, HL // GROUP, GROUP)).reshape(B, HL).astype(float)
             if arm == "oracle":
                 s = np.zeros((B, HL)); s[np.arange(B), m[:, t]] = 1.0
             ar = s @ Wrs.T + xt @ Wrx.T + br
@@ -123,10 +131,16 @@ def run(args):
             ru = ar[:, :, None] + Wrs[None] * (1 - s)[:, None, :]
             rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
             Ck = np.einsum("brk,br->bk", sig(ru / NOISE) - sig(rd / NOISE), Cr)
+            if GROUP > 1 and E("TOY_GCRED", "1") == "1":   # a switch-on also wipes the group's held latch: subtract its credit
+                held = (s_prev * Ck).reshape(B, HL // GROUP, GROUP).sum(2, keepdims=True)
+                Ck = (Ck.reshape(B, HL // GROUP, GROUP) - held * (1 - s_prev.reshape(B, HL // GROUP, GROUP))).reshape(B, HL)
             Tt = LAM * Tt + dlt.transpose(0, 2, 1)
             g = np.abs(dlt).sum(2)
             ew = LAM * ew + (g * psi_w)[:, :, None] * xt[:, None, :]
             GWin += np.einsum("bj,bji->ji", np.einsum("bkj,bk->bj", Tt, Ck), ew)
+            WC = float(E("TOY_WCOST", 0))
+            if WC > 0:   # per-spike cost on the writers (the device's spike_cost): pushes their rates down
+                GWin -= WC * np.einsum("bj,bi->ji", psi_w, xt)
             if learn_l:
                 S = LAM * S + slope[:, :, None] * zw[:, None, :]
                 GWl += np.einsum("bk,bkj->kj", Ck, S)

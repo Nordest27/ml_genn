@@ -40,6 +40,7 @@ HW, HL, HR, NA = int(os.environ.get("TOY_HW", 48)), int(os.environ.get("TOY_HL",
 NOISE, NOISE_O, TH_ON = 0.4, 0.3, 1.5
 TH_OFF = float(os.environ.get("TOY_TH_OFF", 3.5))   # 1.5: symmetric, easily rewritten latches
 B = 16
+GROUP = int(os.environ.get("TOY_GROUP", 1))   # exclusion latch groups of this size (HL must divide)
 MOVES = np.array([(-1, 0), (1, 0), (0, -1), (0, 1)])   # the agent moves -> d shifts by -move
 ARMS = ("oracle", "frozen", "out", "tag", "tag+L", "tagsepg+L")
 
@@ -135,7 +136,14 @@ def run(args):
                 Wsl = Win[:, NIN:]                                            # (HW, HL)
                 dw_ = sig((hu[:, :, None] + Wsl[None] * (1 - s)[:, None, :]) / NOISE) \
                     - sig((hu[:, :, None] - Wsl[None] * s[:, None, :]) / NOISE)   # (B, HW, HL): s(t-1) -> writer at t
+            s_prev = s
             s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
+            if GROUP > 1:   # exclusion latches (user 2026-12-11): a latch switching on resets the rest of its group
+                new = ((s == 1) & (s_prev == 0)).reshape(B, HL // GROUP, GROUP)
+                win = (new * rng.random(new.shape)).argmax(2)                      # one newcomer per group wins
+                onehot = (np.arange(GROUP)[None, None, :] == win[..., None])
+                anyn = new.any(2, keepdims=True)
+                s = np.where(anyn, onehot, s.reshape(B, HL // GROUP, GROUP)).reshape(B, HL).astype(float)
             if arm == "oracle" and ALLO:   # the apple's board position
                 s = np.zeros((B, HL))
                 s[np.arange(B), pa[:, 0] + d[:, 0]] = 1.0
