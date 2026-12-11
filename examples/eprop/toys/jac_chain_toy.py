@@ -79,6 +79,21 @@ def run(method, seed):
     # feedback specialisation (forward wiring untouched): neuron j serves source sp[l, j] (balanced, random)
     sp = np.stack([(np.arange(N) * M // N)[rng.permutation(N)] for _ in range(DEPTH)])
     nreg = M if method == "src" or spec else NCAR
+    gen = method in ("chain", "src1", "relay1", "relaypick")   # links into the unit vector U = [L, C or carrier]
+    if gen:
+        RL = 1 if method in ("chain", "src1") else R
+        nreg = RL
+        uidx = np.zeros((DEPTH, N, RL), int)          # index into U: 0..M-1 the outputs, M + l N + j hidden neuron
+        for l in range(DEPTH):
+            for j in range(N):
+                if method == "src1":
+                    pool = np.arange(M)
+                elif method == "chain":                 # same distance or closer: outputs, own layer and above
+                    pool = np.concatenate([np.arange(M), M + np.arange(l * N, DEPTH * N)])
+                    pool = pool[pool != M + l * N + j]
+                else:                                   # relay: the next layer's carriers (top layer: the outputs)
+                    pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
+                uidx[l, j] = rng.choice(pool, RL, replace=False)
     links = np.zeros((DEPTH, N, nreg))
     rsrc = np.zeros((DEPTH, N, NCAR, 2), int)
     rcar = rng.integers(0, NCAR, (DEPTH, N, NCAR, 2))
@@ -102,6 +117,9 @@ def run(method, seed):
     xh = [xp.zeros((S, N), f32) for _ in range(DEPTH + 1)]
     links = xp.asarray(links, dtype=f32)
     rsrc, rcar = xp.asarray(rsrc), xp.asarray(rcar)
+    if gen:
+        uidx = xp.asarray(uidx)
+        car1 = xp.zeros((S, DEPTH, N), f32)
     same = xp.asarray(sp[1:, :, None] == sp[:-1, None, :], dtype=f32)          # (DEPTH - 1, k, j) same specialty
     mo_own = xp.asarray(np.arange(M)[:, None] == sp[-1][None, :], dtype=f32)  # (M, N) the top layer's own output
     masked = method in ("specm", "speclive")
@@ -156,6 +174,16 @@ def run(method, seed):
             car_prev, car = car, v.sum(-1) / np.sqrt(2)
             Cn = (B[None] * car_prev).sum(-1)
             reg = car_prev
+        elif gen:
+            pub = C if method == "chain" else car1     # what hidden units publish: their C (chain) or carrier (relay)
+            U = xp.concatenate([L, pub.reshape(S, -1)], 1)
+            reg = U[:, uidx]                            # (S, DEPTH, N, RL)
+            Cn = (B[None] * reg).sum(-1)
+            if method == "relay1":
+                car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
+            elif method == "relaypick":
+                pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
+                car1 = xp.take_along_axis(reg, pk, -1)[..., 0]
         elif method in ("live", "speclive"):
             Cn = back
         else:
@@ -238,10 +266,13 @@ if __name__ == "__main__":
     print("layers below the top:  " + "  ".join(f"{DEPTH - 1 - l:>4d}" for l in show))
     for m in methods:
         t0 = time.time()
-        rs = np.mean([run(m, s) for s in range(SEEDS)], 0)
+        allr = np.array([run(m, s) for s in range(SEEDS)])
+        rs = allr.mean(0)
+        se = allr.std(0, ddof=1) / np.sqrt(SEEDS) if SEEDS > 1 else 0 * rs
         for k, name in enumerate(("corr", "gradcos", "ceiling", "rate", "biascos", "biasceil",
                                      "ownbcos", "ownceil", "own~full")):
             if k in (2, 3, 5, 7, 8) and m != methods[0]:
                 continue
-            print(f"{m:8s} {name:8s}  " + "  ".join(f"{rs[l, k]:+.2f}" for l in show), flush=True)
+            print(f"{m:8s} {name:8s}  " + "  ".join(f"{rs[l, k]:+.2f}" + (f"±{se[l, k]:.2f}" if name == "biascos" else "")
+                                                     for l in show), flush=True)
         print(f"         ({time.time() - t0:.0f}s)", flush=True)
