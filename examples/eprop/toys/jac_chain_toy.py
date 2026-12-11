@@ -84,7 +84,7 @@ def run(method, seed):
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
-    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate")   # links into the unit vector U = [L, C or carrier]
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -275,7 +275,20 @@ def run(method, seed):
             reg = U[:, uidx]                            # (S, DEPTH, N, RL)
             if E("TOY_NOB"):   # no feedback weights: C = the mean of the linked signals
                 B = xp.full_like(B, 1.0 / B.shape[-1])
-            if method == "relaygate":   # one gated link per step: it gives C (r B reg) and the carrier; only it learns
+            if method == "relaybern":   # each link active with prob TOY_GP: active links give C and the carrier
+                gp, gd = float(E("TOY_GP", 0.5)), E("TOY_GDIST", "bern")   # continuous gates: mean gp
+                if gd == "unif":
+                    gate = (2 * gp * rs.random_sample(reg.shape)).astype(f32)
+                elif gd == "exp":
+                    gate = (gp * rs.standard_exponential(reg.shape)).astype(f32)
+                else:
+                    gate = (rs.random_sample(reg.shape) < gp).astype(f32)
+                Cn = (B[None] * reg * gate).sum(-1)
+                car1 = (reg * gate).sum(-1)
+                if E("TOY_GNORM", "1") == "1":
+                    car1 = car1 / xp.sqrt(xp.maximum(gate.sum(-1), 1.0))
+                reg = reg * gate
+            elif method == "relaygate":   # one gated link per step: it gives C (r B reg) and the carrier; only it learns
                 pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
                 gate = (xp.arange(reg.shape[-1])[None, None, None, :] == pk).astype(f32)
                 Cn = reg.shape[-1] * (B[None] * reg * gate).sum(-1)
