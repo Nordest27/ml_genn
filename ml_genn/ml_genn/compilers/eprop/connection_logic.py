@@ -340,6 +340,10 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         retarget_dual_synapse(kw)
     if latch:
         retarget_latch_synapse(kw)
+    if getattr(rule, "jacobian_latch_learn", False) and type(target_neuron).__name__ == "PlateauALIF":
+        if spike_event:
+            raise NotImplementedError(f"{conn.name}: jacobian_latch_learn needs the per-step rule (not spike_event)")
+        retarget_plateau_learn(kw, float(rule.jacobian_tag_decay))
     optimiser = compiler._population_optimisers.get(conn.target(), compiler._optimiser)
     if (compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0) or conn in compiler.frozen_connections:
         # a zero learning rate: the weights never change, so only the forward transmission is built
@@ -461,6 +465,26 @@ def retarget_dual_synapse(kw):
     model["post_neuron_var_refs"] = [r for r in model.get("post_neuron_var_refs", [])
                                      if r[0] not in ("A_post", "Beta_post")] + [("M_post", "scalar")]
 
+
+
+def retarget_plateau_learn(kw, lam):
+    """jacobian_latch_learn (latch toy "+L"): a synapse onto a PlateauALIF learns its e-prop term with the plateau
+    switch eligibility, JacE <- lam JacE + (1 - lam) PSlope_post ZFilter (held like the jacobian tag; lam 0: the
+    instantaneous PSlope ZFilter), in place of eFiltered in RLTrace. The other terms are unchanged."""
+    model = kw["model"]
+    code = model["synapse_dynamics_code"]
+    old = "RLTrace = Lambda * RLTrace + eFiltered * PG_post;"
+    if old not in code:
+        raise NotImplementedError("jacobian_latch_learn: the plain e-prop trace line was not found (value / broadcast "
+                                  "e-prop variants are not supported)")
+    upd = (f"JacE = {lam!r} * JacE + {1.0 - lam!r} * PSlope_post * ZFilter;" if lam > 0.0
+           else "JacE = PSlope_post * ZFilter;")
+    model["synapse_dynamics_code"] = code.replace(old, upd + "\nRLTrace = Lambda * RLTrace + JacE * PG_post;")
+    model["vars"] = list(model["vars"]) + [("JacE", "scalar")]
+    kw["var_vals"] = dict(kw["var_vals"]); kw["var_vals"]["JacE"] = 0.0
+    refs = dict(kw.get("post_neuron_var_refs", {})); refs["PSlope_post"] = "PSlope"
+    kw["post_neuron_var_refs"] = refs
+    model["post_neuron_var_refs"] = list(model.get("post_neuron_var_refs", [])) + [("PSlope_post", "scalar")]
 
 
 def retarget_latch_synapse(kw):

@@ -153,3 +153,37 @@ def test_tag_decay_validation():
     _rule({**BASE, "jacobian_tag_decay": 0.95})
     with pytest.raises(ValueError):
         _rule({**BASE, "jacobian_tag_decay": 1.0})
+
+
+def test_latch_learn_synapse_and_neuron():
+    """jacobian_latch_learn: the synapse's e-prop trace uses the held plateau switch eligibility; the plateau neuron
+    exposes PSlope = dP/dV and keeps its arithmetic."""
+    from ml_genn.compilers.eprop.connection_logic import retarget_plateau_learn
+    from ml_genn.compilers.eprop import neuron_logic
+    _rule({**BASE, "jacobian_latch_learn": True, "jacobian_tag_decay": 0.99})
+    with pytest.raises(ValueError):
+        _rule({**BASE, "jacobian": 0, "eprop": 0.0, "jacobian_latch_learn": True})
+    kw = {"model": {"vars": [("g", "scalar")], "post_neuron_var_refs": [("PG_post", "scalar")],
+                    "synapse_dynamics_code": "x;\nRLTrace = Lambda * RLTrace + eFiltered * PG_post;\ny;"},
+          "var_vals": {"g": 0.0}, "post_neuron_var_refs": {"PG_post": "PG"}}
+    retarget_plateau_learn(kw, 0.9)
+    code = kw["model"]["synapse_dynamics_code"]
+    assert "eFiltered * PG_post" not in code
+    assert "JacE = 0.9 * JacE + 0.09999999999999998 * PSlope_post * ZFilter;" in code
+    assert "RLTrace = Lambda * RLTrace + JacE * PG_post;" in code
+    assert kw["post_neuron_var_refs"]["PSlope_post"] == "PSlope" and kw["var_vals"]["JacE"] == 0.0
+    kw2 = {"model": {"vars": [], "synapse_dynamics_code": "RLTrace = Lambda * RLTrace + eFiltered * PG_post;"},
+           "var_vals": {}}
+    retarget_plateau_learn(kw2, 0.0)
+    assert "JacE = PSlope_post * ZFilter;" in kw2["model"]["synapse_dynamics_code"]
+
+    class _N:
+        def __init__(self): self.model, self.vars, self.params = {"sim_code": "a;\nV = Alpha * V + Isyn;\nb;"}, {}, {}
+        def add_var(self, n, t, v): self.vars[n] = v
+        def add_param(self, n, t, v): self.params[n] = v
+    n0, n1 = _N(), _N()
+    neuron_logic.apply_plateau(n0, 0.1, 0.3, 0.05, 30.0, 1.0)
+    neuron_logic.apply_plateau(n1, 0.1, 0.3, 0.05, 30.0, 1.0, slope=True)
+    assert "PSlope" not in n0.vars and "PSlope" in n1.vars
+    assert "PSlope = pSg * (1.0 - pSg) / (PlatS * PlatTau);" in n1.model["sim_code"]
+    assert "V = Alpha * V + PlatG * pOld + PlatGain * (Isyn);" in n1.model["sim_code"]

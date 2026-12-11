@@ -1109,7 +1109,7 @@ def apply_resonator(model_copy, cos_t, sin_t, gain):
     model_copy.model["sim_code"] = code[:m.start()] + new + code[m.end():]
 
 
-def apply_plateau(model_copy, g, theta_p, s, tau_p, gain):
+def apply_plateau(model_copy, g, theta_p, s, tau_p, gain, slope=False):
     """Add the bistable persistent current of ml_genn.neurons.PlateauALIF to a (modified) ALIF hidden neuron, on the
     final integration line "V = Alpha * V + <input>;" after every other modification. P is updated from the voltage
     before this step's integration. With g = 0 and gain = 1 the voltage arithmetic equals the standard neuron's."""
@@ -1122,9 +1122,17 @@ def apply_plateau(model_copy, g, theta_p, s, tau_p, gain):
     if m is None:
         raise RuntimeError("plateau neuron: integration line not found")
     inp = m.group(1)
-    new = (f"{{\n    const scalar pOld = P;\n"
-           f"    P = P + ((1.0 / (1.0 + exp(-(V - PlatTheta) / PlatS))) - P) / PlatTau;\n"
-           f"    V = Alpha * V + PlatG * pOld + PlatGain * ({inp});\n}}")
+    if slope:   # PSlope = dP/dV of this step's update (jacobian_latch_learn: the latch's switch eligibility)
+        model_copy.add_var("PSlope", "scalar", 0.0)
+        new = (f"{{\n    const scalar pOld = P;\n"
+               f"    const scalar pSg = 1.0 / (1.0 + exp(-(V - PlatTheta) / PlatS));\n"
+               f"    PSlope = pSg * (1.0 - pSg) / (PlatS * PlatTau);\n"
+               f"    P = P + (pSg - P) / PlatTau;\n"
+               f"    V = Alpha * V + PlatG * pOld + PlatGain * ({inp});\n}}")
+    else:
+        new = (f"{{\n    const scalar pOld = P;\n"
+               f"    P = P + ((1.0 / (1.0 + exp(-(V - PlatTheta) / PlatS))) - P) / PlatTau;\n"
+               f"    V = Alpha * V + PlatG * pOld + PlatGain * ({inp});\n}}")
     model_copy.model["sim_code"] = code[:m.start()] + new + code[m.end():]
 
 

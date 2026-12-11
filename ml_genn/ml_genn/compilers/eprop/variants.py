@@ -661,6 +661,10 @@ class HiddenRuleConfig:
                                      # T C back instead of Delta C: credit for how the source's recent activity moved
                                      # this population (latches / slow neurons: d ~ their hold). 0: the instantaneous
                                      # rule
+    jacobian_latch_learn: bool = False   # synapses onto PlateauALIF neurons (others: no effect) (2026-12-11; latch toy "+L"): the e-prop term of the
+                                     # synapses INTO it learns with the plateau switch eligibility instead of the spike
+                                     # one: JacE <- d JacE + (1 - d) PSlope ZFilter (PSlope = dP/dV, d =
+                                     # jacobian_tag_decay; 0: instantaneous), RLTrace += JacE PG (the latch's credit)
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
@@ -995,6 +999,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_tag_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
+        if self.jacobian_latch_learn and self.eprop == 0:
+            raise ValueError("jacobian_latch_learn replaces the e-prop eligibility: set eprop")
         if self.spike_back_signal not in ("spike", "score"):
             raise ValueError("spike_back_signal: 'spike' or 'score'")
         if self.spike_back_signal == "score" and not (self.spike_back and self.noise_site == "soma"):

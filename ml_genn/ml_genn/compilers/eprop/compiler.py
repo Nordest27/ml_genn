@@ -1225,7 +1225,9 @@ StepRec[srI + 2] = PrevVal;
             neuron_logic.apply_resonator(model_copy, *pop.neuron.rotation(self.dt))
         elif isinstance(pop.neuron, PlateauALIF):
             pl = pop.neuron.plateau
-            neuron_logic.apply_plateau(model_copy, pl["g"], pl["theta_p"], pl["s"], pl["tau_p"], pl["gain"])
+            neuron_logic.apply_plateau(model_copy, pl["g"], pl["theta_p"], pl["s"], pl["tau_p"], pl["gain"],
+                                       slope=bool(getattr(self.rule_for(pop) if self.gamma_lambda is not None else None,
+                                                          "jacobian_latch_learn", False)))
         if isinstance(pop.neuron, DualWeightLIF):   # last: every edit above wrote the ALIF threshold Vthresh + Beta A
             neuron_logic.retarget_dual_threshold(model_copy)
         elif isinstance(pop.neuron, LatchLIF):
