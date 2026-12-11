@@ -33,3 +33,10 @@ Reading: full-signal propagation is exact when each synapse uses the state of wh
 misalignment (2 steps per hop) is what breaks it. Short traces hold ~2 hops. An anchor's B.L is a mean Jacobian
 (output-link quality) and everything relayed below it inherits that: exactness only flows from the real outputs.
   livedx  two traces subtracted (decays e^-a, e^-2a, bump peaking at the lag 2h, unit area)  0.12  0.18  0.57  0.67   (= 2-trace cascade 0.13 0.20 0.59 0.68)
+
+State window (TOY_BUF = 8 steps = 4 hops), live propagation, no output links (bias cos, below the top):
+  DEPTH 4:  buf8 0.76 0.62 (2 1)  vs src 0.43 0.56
+  DEPTH 8:  buf8 0.74 0.80 0.66 (4 2 1)  vs src 0.35 0.34 0.50
+  DEPTH 16 (8 4 2 1): buf8 clamp 0.23 0.66 0.74 0.67; + anchors every 4 layers 0.25; + sparse anchors p 0.1 0.35 0.59;
+           unlimited 0.73 0.66 0.74 0.67  -> exact within the window, output-link level beyond it
+  livectr (centred trace rescaled by 1/k(d): unbiased) 0.09 0.04 0.54 0.56 - variance wins, worse than the plain trace

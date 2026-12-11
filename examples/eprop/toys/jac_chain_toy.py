@@ -35,6 +35,7 @@ STEPS, RHO, WIRE = int(E("TOY_STEPS", 4000)), float(E("TOY_RHO", 0.97)), E("TOY_
 P, PC, PX = float(E("TOY_P", 0.3)), float(E("TOY_PC", 0.8)), float(E("TOY_PX", 0.05))
 R, NCAR, NOISE, ETA = int(E("TOY_R", 4)), int(E("TOY_NCAR", 8)), float(E("TOY_NOISE", 0.5)), float(E("TOY_ETA", 0.01))
 SEEDS = int(E("TOY_SEEDS", 2))
+BUF = int(E("TOY_BUF", 10 ** 6))   # state window (steps): a synapse reads its flip effect of min(lag, BUF) steps ago
 IP_TARGET, IP_ETA = float(E("TOY_IP", 0.3)), float(E("TOY_IP_ETA", 0.01))   # intrinsic plasticity on the biases (0: off)
 HOLD, ELAM = int(E("TOY_HOLD", 30)), float(E("TOY_ELAM", 0.9))   # input held HOLD steps; estimate's eligibility decay
 TASK = E("TOY_TASK", "teach")   # teach: L = target(x(t - DEPTH)) - P(output spike); ar: L random AR(1) (zero mean gradient)
@@ -174,7 +175,7 @@ def run(method, seed):
             lagn[l] = (w * sent[:, None]).sum(0) / (w.sum(0) + 1e-9)
         lagl = np.round(lagn).astype(int)              # (DEPTH, N)
         Lhist = []
-    lagged = method in ("livex", "livetag", "livedx") or method.startswith("livecas") or anc
+    lagged = method in ("livex", "livetag", "livedx", "livectr") or method.startswith("livecas") or anc
     KCAS = int(method[7:] or 2) if method.startswith("livecas") else (4 if anc else 1)   # livecasK: K chained traces (gamma delay)
     lamk = xp.asarray([(2 * h / KCAS) / (2 * h / KCAS + 1.0) for h in hops[:-1]], dtype=f32)[None, :, None, None]
     if anc:
@@ -184,7 +185,14 @@ def run(method, seed):
     Tcas = None
     # livedx (user 2026-12-11): two traces subtracted, T1 - T2 with decays e^-a, e^-2a: a bump peaking at the lag d = 2h
     # (a = ln 2 / d), normalised to unit area
-    if method == "livedx":
+    # livectr (user 2026-12-11, bias / variance): centred trace rescaled to the weight of the right lag:
+    # Delta_bar + T_c / k(d), T_c <- lam T_c + (1 - lam)(Delta - Delta_bar), k(d) = (1 - lam) lam^d; unbiased, noisier
+    if method == "livectr":
+        dl = np.maximum(2.0 * hops[:-1], 1.0)
+        lc = dl / (dl + 1.0) if E("TOY_CTR_LAM", "") == "" else np.full_like(dl, float(E("TOY_CTR_LAM")))
+        kd = (1 - lc) * lc ** dl
+        lcx, kdx = [xp.asarray(v, dtype=f32)[None, :, None, None] for v in (lc, kd)]
+        Dbar = Tc = None
         dl = np.maximum(2.0 * hops[:-1], 1.0)
         aa = np.log(2.0) / dl
         l1, l2 = np.exp(-aa), np.exp(-2 * aa)
@@ -242,7 +250,7 @@ def run(method, seed):
         elif anc:   # anchors publish B . L (fresh), the others their live Back
             Lhist = (Lhist + [L])[-(2 * DEPTH + 2):]
             Cn = ancx * xp.einsum("ljm,sm->slj", B, L) + (1 - ancx) * back
-        elif method in ("live", "speclive", "livex", "livetag", "livedx") or method.startswith("livecas"):
+        elif method in ("live", "speclive", "livex", "livetag", "livedx", "livectr") or method.startswith("livecas"):
             Cn = back
         else:
             Cn = xp.einsum("ljm,sm->slj", B * links, L)
@@ -262,13 +270,13 @@ def run(method, seed):
                 Dd = xp.zeros_like(D)
                 for u in np.unique(synlag_x[:-1]):
                     mk = xp.asarray(synlag_x[:-1] == u, dtype=f32)[None]
-                    Dd += mk * Dhist[max(0, len(Dhist) - 1 - int(u))]
+                    Dd += mk * Dhist[max(0, len(Dhist) - 1 - min(int(u), BUF))]
             # anchors' targets: same step (as src); live targets: last step's Back
             Cup = Cn[:, 1:]
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Dd, Cup)
         elif method == "livex":
             Dhist = (Dhist + [D])[-(2 * DEPTH):]
-            Dd = xp.stack([Dhist[max(0, len(Dhist) - 1 - 2 * int(hops[l]))][:, l] for l in range(DEPTH - 1)], 1)
+            Dd = xp.stack([Dhist[max(0, len(Dhist) - 1 - min(2 * int(hops[l]), BUF))][:, l] for l in range(DEPTH - 1)], 1)
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Dd, Cn[:, 1:])
         elif method.startswith("livecas"):
             if Tcas is None:
@@ -277,6 +285,12 @@ def run(method, seed):
             for q in range(1, KCAS):
                 Tcas[q] = lamk * Tcas[q] + (1 - lamk) * Tcas[q - 1]
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Tcas[-1], Cn[:, 1:])
+        elif method == "livectr":
+            if Dbar is None:
+                Dbar = D.mean(0, keepdims=True); Tc = xp.zeros_like(D)
+            Dbar = 0.999 * Dbar + 0.001 * D.mean(0, keepdims=True)   # per synapse, shared over the streams
+            Tc = lcx * Tc + (1 - lcx) * (D - Dbar)
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", Dbar + Tc / kdx, Cn[:, 1:])
         elif method == "livedx":
             T1 = D if T1 is None else l1x * T1 + D
             T2 = D if T2 is None else l2x * T2 + D
@@ -292,7 +306,7 @@ def run(method, seed):
             pred = (B[None] * Llag).sum(-1)
             upd = ((bk - pred)[..., None] * Llag) / ((Llag ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * (upd.mean(0) * ancx[0][..., None])
-        elif method not in ("live", "speclive", "livex", "livetag", "livedx") and not method.startswith("livecas"):
+        elif method not in ("live", "speclive", "livex", "livetag", "livedx", "livectr") and not method.startswith("livecas"):
             pred = (B[None] * reg).sum(-1)
             upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
