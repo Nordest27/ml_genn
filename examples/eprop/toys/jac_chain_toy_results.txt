@@ -16,3 +16,19 @@ DEPTH 32, 6 seeds, mean +- SE (layers below the top: 16 8 4 2 1)
   relaypick  0.02+-0.12  0.30+-0.09  0.46+-0.11  0.49+-0.14  0.67+-0.06
   relay1    -0.04+-0.05  0.07+-0.06  0.36+-0.13  0.41+-0.10  0.67+-0.06
   ceiling    0.69        0.92        0.97        0.96        0.96
+
+State transport (user 2026-12-11: transport the neuron state with the propagated signal). DEPTH 16, 4 seeds, bias cos
+(layers below the top: 8 4 2 1; top layer 0.67 for every arm = the practical maximum of this metric)
+  livex   live Back, each synapse uses its flip effect of 2h steps ago (exact delay line)   0.73  0.66  0.74  0.67  (corr 1.00 everywhere)
+  live    live Back, current flip effect                                                    0.05  0.05  0.44  0.59
+  livetag one decaying trace of Delta, mean lag 2h                                          0.10  0.16  0.55  0.66
+  livecas2/4/8  2/4/8 chained traces                                                        0.13/0.15/0.16  0.20/0.24/0.27  0.59/0.62/0.64  0.68-0.70
+  src     links to all outputs                                                              0.17  0.31  0.59  0.80
+Anchors (publish B.L, others live Back; top layer never an anchor):
+  anc4 exact delays (anchors every 4 layers)                                                0.25  0.66  0.74  0.67
+  panc exact, each neuron an anchor with p 0.03 / 0.1 / 0.3                                 0.57 / 0.34 / 0.22 at 8 below
+  pancc 4-trace cascade, p 0.03 / 0.1 / 0.3                                                 0.10 / 0.26 / 0.20 at 8 below
+  depth profiles with traces (p 0 for 2 hops then 0.3 / 0.6; ramp 0.1 per hop; layers every 2 / 3): 0.15-0.20 at 8 below, 0.20-0.27 at 4 below
+Reading: full-signal propagation is exact when each synapse uses the state of when the spike happened; the
+misalignment (2 steps per hop) is what breaks it. Short traces hold ~2 hops. An anchor's B.L is a mean Jacobian
+(output-link quality) and everything relayed below it inherits that: exactness only flows from the real outputs.

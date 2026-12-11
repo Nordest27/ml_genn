@@ -141,6 +141,51 @@ def run(method, seed):
     rec_L = xp.zeros((TR, S, M), f32)
     rec_bk = xp.zeros((TR, S, DEPTH, N), f32)
     li = xp.arange(DEPTH)[:, None, None, None]
+    # state transport (user 2026-12-11): a live signal reaching layer l is credit for spikes 2 h_l steps old
+    # (h_l = hops to the top); the synapse multiplies it by its flip effect of then (livex: exact delay line) or by a
+    # decaying trace of its flip effects (livetag: T <- lam T + (1 - lam) Delta, mean lag matched to 2 h_l)
+    hops = DEPTH - 1 - np.arange(DEPTH)
+    anc = method.startswith("anc") or method.startswith("panc")
+    if anc:
+        # anchors publish B . L (a fresh mean estimate); everyone else its live Back. The top layer is never an anchor:
+        # its Back is exact (straight from the outputs). ancK: whole layers every K hops; panc: each neuron with
+        # probability TOY_PANC (user 2026-12-11: sparse output links everywhere, neighbours relay in between)
+        if method.startswith("panc"):
+            # depth profile (user 2026-12-11): p = 0 for the first TOY_PANC_H hops below the top, then TOY_PANC, or a
+            # linear ramp TOY_PANC_SLOPE * (h - H)
+            hh = hops[:, None] * np.ones((1, N))
+            pr = (np.minimum(1.0, float(E("TOY_PANC_SLOPE")) * (hh - int(E("TOY_PANC_H", 0))))
+                  if E("TOY_PANC_SLOPE", "") else float(E("TOY_PANC", 0.1)) * np.ones_like(hh))
+            pr = np.where(hh <= int(E("TOY_PANC_H", 0)), 0.0, pr)
+            is_anc_n = rng.random((DEPTH, N)) < pr
+            is_anc_n[-1] = False
+        else:
+            KANC = int(method[3:].rstrip("c"))
+            is_anc_n = np.repeat(((hops % KANC) == 0) & (hops > 0), N).reshape(DEPTH, N)
+        is_anc = is_anc_n.any(1)
+        # simpler: m_l = live hops between l and the first anchor above l
+        Wn = np.abs(np.asarray(W.get() if hasattr(W, "get") else W))
+        lagn = np.zeros((DEPTH, N))                     # age of each neuron's Back
+        synlag = np.zeros((DEPTH, N, N))                # per synapse (k in l + 1, j in l): age of what k sends
+        for l in range(DEPTH - 2, -1, -1):
+            sent = np.where(is_anc_n[l + 1], 0.0, lagn[l + 1] + 2)
+            synlag[l] = np.round(sent)[:, None] * np.ones((1, N))
+            w = Wn[l]
+            lagn[l] = (w * sent[:, None]).sum(0) / (w.sum(0) + 1e-9)
+        lagl = np.round(lagn).astype(int)              # (DEPTH, N)
+        Lhist = []
+    lagged = method in ("livex", "livetag") or method.startswith("livecas") or anc
+    KCAS = int(method[7:] or 2) if method.startswith("livecas") else (4 if anc else 1)   # livecasK: K chained traces (gamma delay)
+    lamk = xp.asarray([(2 * h / KCAS) / (2 * h / KCAS + 1.0) for h in hops[:-1]], dtype=f32)[None, :, None, None]
+    if anc:
+        lamk = xp.asarray((synlag / KCAS) / (synlag / KCAS + 1.0), dtype=f32)[None, :-1]
+        ancx = xp.asarray(is_anc_n, dtype=f32)[None]
+        synlag_x = synlag.astype(int)
+    Tcas = None
+    Dhist = []
+    lam = xp.asarray([(2 * h / (2 * h + 1.0)) if E("TOY_TAGLAM", "") == "" else float(E("TOY_TAGLAM"))
+                      for h in hops[:-1]], dtype=f32)[None, :, None, None]
+    Ttag = None
     for t in range(STEPS):
         if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
             spn = xp.argmax(xp.abs(B), 2)
@@ -184,15 +229,56 @@ def run(method, seed):
             elif method == "relaypick":
                 pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
                 car1 = xp.take_along_axis(reg, pk, -1)[..., 0]
-        elif method in ("live", "speclive"):
+        elif anc:   # anchors publish B . L (fresh), the others their live Back
+            Lhist = (Lhist + [L])[-(2 * DEPTH + 2):]
+            Cn = ancx * xp.einsum("ljm,sm->slj", B, L) + (1 - ancx) * back
+        elif method in ("live", "speclive", "livex", "livetag") or method.startswith("livecas"):
             Cn = back
         else:
             Cn = xp.einsum("ljm,sm->slj", B * links, L)
             reg = L[:, None, None, :] * links[None]
         bk = xp.empty_like(back)
         bk[:, -1] = xp.einsum("skj,sk->sj", Do * mo_own if masked else Do, L)
-        bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Cn[:, 1:])
-        if method not in ("live", "speclive"):
+        if anc:
+            Dhist = (Dhist + [D])[-(2 * DEPTH):]
+            if (method.startswith("anc") and method.endswith("c")) or method == "pancc":
+                if Tcas is None:
+                    Tcas = [D.copy() for _ in range(KCAS)]
+                Tcas[0] = lamk * Tcas[0] + (1 - lamk) * D
+                for q in range(1, KCAS):
+                    Tcas[q] = lamk * Tcas[q] + (1 - lamk) * Tcas[q - 1]
+                Dd = Tcas[-1]
+            else:
+                Dd = xp.zeros_like(D)
+                for u in np.unique(synlag_x[:-1]):
+                    mk = xp.asarray(synlag_x[:-1] == u, dtype=f32)[None]
+                    Dd += mk * Dhist[max(0, len(Dhist) - 1 - int(u))]
+            # anchors' targets: same step (as src); live targets: last step's Back
+            Cup = Cn[:, 1:]
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", Dd, Cup)
+        elif method == "livex":
+            Dhist = (Dhist + [D])[-(2 * DEPTH):]
+            Dd = xp.stack([Dhist[max(0, len(Dhist) - 1 - 2 * int(hops[l]))][:, l] for l in range(DEPTH - 1)], 1)
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", Dd, Cn[:, 1:])
+        elif method.startswith("livecas"):
+            if Tcas is None:
+                Tcas = [D.copy() for _ in range(KCAS)]
+            Tcas[0] = lamk * Tcas[0] + (1 - lamk) * D
+            for q in range(1, KCAS):
+                Tcas[q] = lamk * Tcas[q] + (1 - lamk) * Tcas[q - 1]
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", Tcas[-1], Cn[:, 1:])
+        elif method == "livetag":
+            Ttag = D if Ttag is None else lam * Ttag + (1 - lam) * D
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", Ttag, Cn[:, 1:])
+        else:
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Cn[:, 1:])
+        if anc:   # anchors' B: NLMS on their Back against the L their Back is about (lagged)
+            Llag = xp.stack(Lhist)[xp.asarray(np.maximum(0, len(Lhist) - 1 - lagl))].transpose(2, 0, 1, 3)
+            # Llag: (S, D, N, M) - the L each neuron's Back is about
+            pred = (B[None] * Llag).sum(-1)
+            upd = ((bk - pred)[..., None] * Llag) / ((Llag ** 2).sum(-1, keepdims=True) + 1e-6)
+            B += ETA * (upd.mean(0) * ancx[0][..., None])
+        elif method not in ("live", "speclive", "livex", "livetag") and not method.startswith("livecas"):
             pred = (B[None] * reg).sum(-1)
             upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
@@ -232,7 +318,17 @@ def run(method, seed):
         gm[:, :-1] = xp.einsum("slkj,slkm->sljm", D, gmn[:, 1:])
         gmn = gm
         go = xp.take_along_axis(gm, spx[None, :, :, None], 3)[..., 0]           # credit from the neuron's own source
-        e = rec_bk[i]
+        if lagged:   # the live signal at layer l is about spikes 2 h_l steps older: align it to the record it credits
+            if anc:   # per neuron
+                idx = np.minimum(i + lagl, TR - 1)
+                e = rec_bk[xp.asarray(idx), :, xp.asarray(np.arange(DEPTH))[:, None], xp.asarray(np.arange(N))[None, :]]
+                e = xp.moveaxis(e, -1, 0) * xp.asarray((i + lagl) < TR, dtype=f32)[None]
+            else:
+                lg = 2 * hops
+                e = xp.stack([rec_bk[i + int(lg[l]), :, l] if i + lg[l] < TR else xp.zeros((S, N), f32)
+                              for l in range(DEPTH)], 1)
+        else:
+            e = rec_bk[i]
         num += (e * g).sum((0, 2)); se += (e * e).sum((0, 2)); sx += (g * g).sum((0, 2))
         ap = rec_a[i - 1]
         pz = sig(ap / NOISE)
@@ -246,6 +342,9 @@ def run(method, seed):
         Gx[0] += xp.einsum("slk,slj->lkj", (g * psi)[:h], pre[:h])
         Gx[1] += xp.einsum("slk,slj->lkj", (g * psi)[h:], pre[h:])
 
+    if anc and E("TOY_DBG"):
+        print(method, "anchors/layer", is_anc_n.sum(1), "lag", lagl.mean(1).round(1), "|B| anchors",
+              float(xp.abs(B).sum() / max(1, is_anc_n.sum())), "Cn std/layer", xp.asnumpy(C.std((0, 2))).round(3))
     def cos(u, v):
         return (u * v).sum((1, 2)) / (xp.sqrt((u * u).sum((1, 2)) * (v * v).sum((1, 2))) + 1e-12)
     Gxa = Gx[0] + Gx[1]
