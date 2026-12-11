@@ -677,8 +677,11 @@ class EPropCompiler(Compiler):
         wum.pre_neuron_var_refs = dict(wum.pre_neuron_var_refs)
         wum.post_neuron_var_refs = dict(wum.post_neuron_var_refs)
         wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
+        tr = self.rule_for(conn.target()) if type(conn.target().neuron) in _JAC_NEURONS else None
+        csend = "JacCs" if (tr is not None and tr.jacobian and not tr.jacobian_source
+                            and tr.jacobian_credit_clip > 0) else "JacC"   # saturated credit (jacobian_credit_clip)
         for v in ("JacM", "JacSig", "JacC"):
-            wum.add_post_neuron_var_ref(f"{v}_post", "scalar", v)
+            wum.add_post_neuron_var_ref(f"{v}_post", "scalar", csend if v == "JacC" else v)
         rt = self.rule_for(conn.target())
         lam = float(getattr(rt, "jacobian_tag_decay", 0.0) or 0.0)
         flip = ("const scalar jr = 0.70710678f / JacSig_post;\n"
@@ -1248,7 +1251,9 @@ StepRec[srI + 2] = PrevVal;
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
                                           relay_pick=relay_pick,
                                           relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0,
-                                          relay_aligned=relay_aligned)
+                                          relay_aligned=relay_aligned,
+                                          credit_clip=(pop_rule.jacobian_credit_clip
+                                                       if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
