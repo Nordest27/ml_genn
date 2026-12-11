@@ -677,7 +677,7 @@ class EPropCompiler(Compiler):
         wum.pre_neuron_var_refs = dict(wum.pre_neuron_var_refs)
         wum.post_neuron_var_refs = dict(wum.post_neuron_var_refs)
         wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
-        tr = self.rule_for(conn.target()) if type(conn.target().neuron) in _JAC_NEURONS else None
+        tr = self.rule_for(conn.target()) if type(getattr(conn.target(), "neuron", None)) in _JAC_NEURONS else None
         csend = "JacCs" if (tr is not None and tr.jacobian and not tr.jacobian_source
                             and tr.jacobian_credit_clip > 0) else "JacC"   # saturated credit (jacobian_credit_clip)
         for v in ("JacM", "JacSig", "JacC"):
