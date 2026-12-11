@@ -287,6 +287,9 @@ def run(method, seed):
                 car1 = (reg * gate).sum(-1)
                 if E("TOY_GNORM", "1") == "1":
                     car1 = car1 / xp.sqrt(xp.maximum(gate.sum(-1), 1.0))
+                if E("TOY_CCLIP"):   # user 2026-12-11: limit the carriers (local saturation c tanh(x / c))
+                    cc = float(E("TOY_CCLIP"))
+                    car1 = cc * xp.tanh(car1 / cc)
                 reg = reg * gate
             elif method == "relaygate":   # one gated link per step: it gives C (r B reg) and the carrier; only it learns
                 pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))

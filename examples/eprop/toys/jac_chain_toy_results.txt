@@ -71,3 +71,12 @@ Snake-like surrogate credit (TOY_POOLS 4: 64 output neurons in 4 pools sharing t
     Bernoulli p 0.5    0.37 0.58 0.70 0.85  size 0.02
     uniform gates      0.52 0.59 0.77 0.86  size 0.07  (mean 0.25 = 0.5: the gate's scale cancels)
     exponential gates  0.50 0.57 0.74 0.86  size 0.62
+
+Carrier limit (user 2026-12-11, device carriers huge: carrier^2 ~1e5-1e6 at 4 hidden layers): TOY_CCLIP c -> carrier = c tanh(x / c),
+relaybern exp gates, TOY_GNORM 0, pooled (M 64, 4 pools), DEPTH 8, 3 seeds (4 2 1 0 below):
+  no clip   corr 0.08 0.17 0.43 1.00  biascos 0.72+-0.08 0.73+-0.04 0.85+-0.04 0.99  size 0.32 0.61 0.83 1.00
+  clip 3    corr 0.08 0.18 0.43 1.00  biascos 0.72+-0.08 0.74+-0.04 0.85+-0.04 0.99  size 0.21 0.58 0.83 1.00
+  clip 1    corr 0.08 0.18 0.43 1.00  biascos 0.73+-0.07 0.75+-0.03 0.85+-0.04 0.99  size 0.15 0.49 0.83 1.00
+  -> the limit changes neither the per-step correlation nor the accumulated direction; it only shrinks the size.
+     Per-step corr is low (0.08 at 4 below) while the accumulated direction is good (0.72): a per-step cos ~0 on the
+     device is not by itself a failure.
