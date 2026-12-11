@@ -32,3 +32,4 @@ Anchors (publish B.L, others live Back; top layer never an anchor):
 Reading: full-signal propagation is exact when each synapse uses the state of when the spike happened; the
 misalignment (2 steps per hop) is what breaks it. Short traces hold ~2 hops. An anchor's B.L is a mean Jacobian
 (output-link quality) and everything relayed below it inherits that: exactness only flows from the real outputs.
+  livedx  two traces subtracted (decays e^-a, e^-2a, bump peaking at the lag 2h, unit area)  0.12  0.18  0.57  0.67   (= 2-trace cascade 0.13 0.20 0.59 0.68)

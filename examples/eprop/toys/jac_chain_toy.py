@@ -174,7 +174,7 @@ def run(method, seed):
             lagn[l] = (w * sent[:, None]).sum(0) / (w.sum(0) + 1e-9)
         lagl = np.round(lagn).astype(int)              # (DEPTH, N)
         Lhist = []
-    lagged = method in ("livex", "livetag") or method.startswith("livecas") or anc
+    lagged = method in ("livex", "livetag", "livedx") or method.startswith("livecas") or anc
     KCAS = int(method[7:] or 2) if method.startswith("livecas") else (4 if anc else 1)   # livecasK: K chained traces (gamma delay)
     lamk = xp.asarray([(2 * h / KCAS) / (2 * h / KCAS + 1.0) for h in hops[:-1]], dtype=f32)[None, :, None, None]
     if anc:
@@ -182,6 +182,16 @@ def run(method, seed):
         ancx = xp.asarray(is_anc_n, dtype=f32)[None]
         synlag_x = synlag.astype(int)
     Tcas = None
+    # livedx (user 2026-12-11): two traces subtracted, T1 - T2 with decays e^-a, e^-2a: a bump peaking at the lag d = 2h
+    # (a = ln 2 / d), normalised to unit area
+    if method == "livedx":
+        dl = np.maximum(2.0 * hops[:-1], 1.0)
+        aa = np.log(2.0) / dl
+        l1, l2 = np.exp(-aa), np.exp(-2 * aa)
+        area = 1 / (1 - l1) - 1 / (1 - l2)
+        l1x, l2x = [xp.asarray(v, dtype=f32)[None, :, None, None] for v in (l1, l2)]
+        areax = xp.asarray(area, dtype=f32)[None, :, None, None]
+        T1 = T2 = None
     Dhist = []
     lam = xp.asarray([(2 * h / (2 * h + 1.0)) if E("TOY_TAGLAM", "") == "" else float(E("TOY_TAGLAM"))
                       for h in hops[:-1]], dtype=f32)[None, :, None, None]
@@ -232,7 +242,7 @@ def run(method, seed):
         elif anc:   # anchors publish B . L (fresh), the others their live Back
             Lhist = (Lhist + [L])[-(2 * DEPTH + 2):]
             Cn = ancx * xp.einsum("ljm,sm->slj", B, L) + (1 - ancx) * back
-        elif method in ("live", "speclive", "livex", "livetag") or method.startswith("livecas"):
+        elif method in ("live", "speclive", "livex", "livetag", "livedx") or method.startswith("livecas"):
             Cn = back
         else:
             Cn = xp.einsum("ljm,sm->slj", B * links, L)
@@ -267,6 +277,10 @@ def run(method, seed):
             for q in range(1, KCAS):
                 Tcas[q] = lamk * Tcas[q] + (1 - lamk) * Tcas[q - 1]
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Tcas[-1], Cn[:, 1:])
+        elif method == "livedx":
+            T1 = D if T1 is None else l1x * T1 + D
+            T2 = D if T2 is None else l2x * T2 + D
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", (T1 - T2) / areax, Cn[:, 1:])
         elif method == "livetag":
             Ttag = D if Ttag is None else lam * Ttag + (1 - lam) * D
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Ttag, Cn[:, 1:])
@@ -278,7 +292,7 @@ def run(method, seed):
             pred = (B[None] * Llag).sum(-1)
             upd = ((bk - pred)[..., None] * Llag) / ((Llag ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * (upd.mean(0) * ancx[0][..., None])
-        elif method not in ("live", "speclive", "livex", "livetag") and not method.startswith("livecas"):
+        elif method not in ("live", "speclive", "livex", "livetag", "livedx") and not method.startswith("livecas"):
             pred = (B[None] * reg).sum(-1)
             upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
