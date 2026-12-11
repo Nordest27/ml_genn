@@ -1244,7 +1244,8 @@ StepRec[srI + 2] = PrevVal;
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm,
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
-                                          relay_pick=relay_pick)
+                                          relay_pick=relay_pick,
+                                          relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)

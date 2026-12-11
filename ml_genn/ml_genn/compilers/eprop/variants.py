@@ -681,6 +681,8 @@ class HiddenRuleConfig:
                                      # and the carrier, which is the plain gated sum of the linked carriers, no
                                      # normalisation) and its NLMS step (the gate of the delivery the regressor came from).
                                      # The gate is a hash of (pre, post, step): the same in all twin groups, nothing stored
+    jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
+                                       # carriers (they compound ~16x in power per layer with exp gates); 0: off
     jacobian_chain: bool = False     # (2026-12-11, user: chains of feedback) every neuron has exactly `jacobian` links,
                                      # drawn uniformly from the neurons of the populations at the same distance from the
                                      # sources or closer (the sources, its own population, its peers, the layers above;
@@ -1012,6 +1014,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
         if self.jacobian_chain and not self.jacobian:
             raise ValueError("jacobian_chain needs jacobian (the links per neuron)")
+        if self.jacobian_relay_clip < 0 or (self.jacobian_relay_clip > 0 and not self.jacobian_relay):
+            raise ValueError("jacobian_relay_clip must be >= 0 and needs jacobian_relay")
         if self.jacobian_relay_gate not in ("", "exp", "unif"):
             raise ValueError("jacobian_relay_gate: '', 'exp' or 'unif'")
         if self.jacobian_relay_gate and (not self.jacobian_relay or self.jacobian_relay_pick):

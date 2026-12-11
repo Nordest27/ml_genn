@@ -287,6 +287,8 @@ def run(method, seed):
                 car1 = (reg * gate).sum(-1)
                 if E("TOY_GNORM", "1") == "1":
                     car1 = car1 / xp.sqrt(xp.maximum(gate.sum(-1), 1.0))
+                if E("TOY_CMEAN"):   # user 2026-12-11: average the gated links (divide by the neuron's own link count)
+                    car1 = car1 / reg.shape[-1]
                 if E("TOY_CCLIP"):   # user 2026-12-11: limit the carriers (local saturation c tanh(x / c))
                     cc = float(E("TOY_CCLIP"))
                     car1 = cc * xp.tanh(car1 / cc)
@@ -403,6 +405,14 @@ def run(method, seed):
             upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
         C, back = Cn, bk
+        if E("TOY_CSTAT") and method == "relaybern" and t in (STEPS // 4, STEPS - 1):   # carrier tails per layer
+            cc_ = xp.asnumpy(car1) if xp is not np else car1
+            row = []
+            for l in range(DEPTH - 1, -1, -2):
+                v = cc_[:, l].ravel(); p2 = np.sort(v ** 2)[::-1]
+                row.append(f"{DEPTH - 1 - l}b: rms {np.sqrt(p2.mean()):.3g} kurt {np.mean(v ** 4) / np.mean(v ** 2) ** 2:.1f} "
+                           f"top1% {p2[:max(1, len(p2) // 100)].sum() / p2.sum():.2f}")
+            print(f"  t {t} carriers: " + " | ".join(row), flush=True)
         if t >= T0:
             i = t - T0
             rec_a[i], rec_z[i], rec_x[i], rec_ao[i], rec_L[i], rec_bk[i] = a, z, x, ao, L, bk
