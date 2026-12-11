@@ -40,3 +40,9 @@ State window (TOY_BUF = 8 steps = 4 hops), live propagation, no output links (bi
   DEPTH 16 (8 4 2 1): buf8 clamp 0.23 0.66 0.74 0.67; + anchors every 4 layers 0.25; + sparse anchors p 0.1 0.35 0.59;
            unlimited 0.73 0.66 0.74 0.67  -> exact within the window, output-link level beyond it
   livectr (centred trace rescaled by 1/k(d): unbiased) 0.09 0.04 0.54 0.56 - variance wins, worse than the plain trace
+
+alpha (user 2026-12-11): publish P = (1 - a) C + a Back, Back = sum T P over forward synapses, B links (8) from the outputs; depth 16, 2 seeds, bias cos (8 4 2 1 below)
+  a 0 (= current design)          0.24 0.27 0.62 0.79   size vs exact 0.01 0.18 0.51 0.75
+  a 0.6, trace 0.8                0.30 0.26 0.70 0.77   size 0.02 0.13 0.35 0.61
+  a 0.9, no trace                 0.10 0.06 0.54 0.63   size 0.32 0.58 0.78 0.89
+  links from ANY neuron: worse at every a (a 0: -0.13 0.14 0.06 0.19)

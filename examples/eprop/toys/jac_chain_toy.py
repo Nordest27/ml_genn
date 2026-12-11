@@ -80,7 +80,10 @@ def run(method, seed):
     # feedback specialisation (forward wiring untouched): neuron j serves source sp[l, j] (balanced, random)
     sp = np.stack([(np.arange(N) * M // N)[rng.permutation(N)] for _ in range(DEPTH)])
     nreg = M if method == "src" or spec else NCAR
-    gen = method in ("chain", "src1", "relay1", "relaypick")   # links into the unit vector U = [L, C or carrier]
+    # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
+    # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
+    ALPHA = float(E("TOY_ALPHA", 0.5))
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -89,6 +92,11 @@ def run(method, seed):
             for j in range(N):
                 if method == "src1":
                     pool = np.arange(M)
+                elif method == "alpha" and E("TOY_ALPHA_POOL", "any") == "out":
+                    pool = np.arange(M)
+                elif method == "alpha":
+                    pool = np.concatenate([np.arange(M), M + np.arange(DEPTH * N)])
+                    pool = pool[pool != M + l * N + j]
                 elif method == "chain":                 # same distance or closer: outputs, own layer and above
                     pool = np.concatenate([np.arange(M), M + np.arange(l * N, DEPTH * N)])
                     pool = pool[pool != M + l * N + j]
@@ -121,6 +129,8 @@ def run(method, seed):
     if gen:
         uidx = xp.asarray(uidx)
         car1 = xp.zeros((S, DEPTH, N), f32)
+        P_al = xp.zeros((S, DEPTH, N), f32)
+        T_al = None
     same = xp.asarray(sp[1:, :, None] == sp[:-1, None, :], dtype=f32)          # (DEPTH - 1, k, j) same specialty
     mo_own = xp.asarray(np.arange(M)[:, None] == sp[-1][None, :], dtype=f32)  # (M, N) the top layer's own output
     masked = method in ("specm", "speclive")
@@ -183,6 +193,21 @@ def run(method, seed):
         ancx = xp.asarray(is_anc_n, dtype=f32)[None]
         synlag_x = synlag.astype(int)
     Tcas = None
+    # khopK (user 2026-12-11: output links everywhere + K hops of state, no compounding): Back^1 = sum Delta C (C = B L,
+    # links to all outputs); Back^h_j(t) = sum_k Delta_kj(t - 2(h - 1)) Back^(h-1)_k(t - 1) (exact short buffer; the
+    # top hidden layer's Back^h is its exact credit Do L, 2(h - 1) steps old). Credit = Back^K. B learns by NLMS on
+    # Back^K (TOY_KTGT=K, default) or Back^1 (TOY_KTGT=1), against the L of the state it is about
+    khop = method.startswith("khop")
+    if khop:
+        KTR = method.endswith("t")            # khopKt: ONE trace of Delta per synapse (decay TOY_KLAM) for every hop >= 2
+        KH = int(method[4:].rstrip("t"))
+        ktr = [None] * (KH + 1)
+        klam = [((h - 1) / ((h - 1) + 1.0)) for h in range(KH + 1)]   # each of 2 stages: mean lag (h - 1) -> total 2(h - 1)
+        KT = KH if E("TOY_KTGT", "K") == "K" else 1
+        bkh = [xp.zeros((S, DEPTH, N), f32) for _ in range(KH)]
+        Dh, Doh, Lh = [], [], []
+        lagged = KH > 1
+        method_k = KH
     # livedx (user 2026-12-11): two traces subtracted, T1 - T2 with decays e^-a, e^-2a: a bump peaking at the lag d = 2h
     # (a = ln 2 / d), normalised to unit area
     # livectr (user 2026-12-11, bias / variance): centred trace rescaled to the weight of the right lag:
@@ -193,6 +218,7 @@ def run(method, seed):
         kd = (1 - lc) * lc ** dl
         lcx, kdx = [xp.asarray(v, dtype=f32)[None, :, None, None] for v in (lc, kd)]
         Dbar = Tc = None
+    if method == "livedx":
         dl = np.maximum(2.0 * hops[:-1], 1.0)
         aa = np.log(2.0) / dl
         l1, l2 = np.exp(-aa), np.exp(-2 * aa)
@@ -238,7 +264,7 @@ def run(method, seed):
             Cn = (B[None] * car_prev).sum(-1)
             reg = car_prev
         elif gen:
-            pub = C if method == "chain" else car1     # what hidden units publish: their C (chain) or carrier (relay)
+            pub = (P_al if method == "alpha" else C) if method in ("chain", "alpha") else car1     # what hidden units publish: their C (chain) or carrier (relay)
             U = xp.concatenate([L, pub.reshape(S, -1)], 1)
             reg = U[:, uidx]                            # (S, DEPTH, N, RL)
             Cn = (B[None] * reg).sum(-1)
@@ -250,14 +276,47 @@ def run(method, seed):
         elif anc:   # anchors publish B . L (fresh), the others their live Back
             Lhist = (Lhist + [L])[-(2 * DEPTH + 2):]
             Cn = ancx * xp.einsum("ljm,sm->slj", B, L) + (1 - ancx) * back
+        elif khop:
+            Cn = xp.einsum("ljm,sm->slj", B, L)
         elif method in ("live", "speclive", "livex", "livetag", "livedx", "livectr") or method.startswith("livecas"):
             Cn = back
         else:
             Cn = xp.einsum("ljm,sm->slj", B * links, L)
             reg = L[:, None, None, :] * links[None]
         bk = xp.empty_like(back)
+        if method == "alpha":
+            klm = float(E("TOY_KLAM", 0.0))
+            T_al = D if (T_al is None or klm == 0) else klm * T_al + (1 - klm) * D
         bk[:, -1] = xp.einsum("skj,sk->sj", Do * mo_own if masked else Do, L)
-        if anc:
+        if method == "alpha":
+            Pn = (1 - ALPHA) * Cn + ALPHA * back
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", T_al, Pn[:, 1:])
+            P_al = Pn
+        elif khop:
+            Dh, Doh, Lh = (Dh + [D])[-(2 * KH):], (Doh + [Do])[-(2 * KH):], (Lh + [L])[-(2 * KH):]
+            new = []
+            for h in range(1, KH + 1):
+                bh = xp.empty_like(back)
+                lg = 2 * (h - 1)
+                if KTR and h > 1:
+                    if h == 2:   # update the single trace once per step
+                        lmb = float(E("TOY_KLAM", 0.75))
+                        ktr[0] = D.copy() if ktr[0] is None else lmb * ktr[0] + (1 - lmb) * D
+                    Dl = ktr[0]
+                else:
+                    Dl = Dh[max(0, len(Dh) - 1 - lg)]
+                Dol, Ll = Doh[max(0, len(Doh) - 1 - lg)], Lh[max(0, len(Lh) - 1 - lg)]
+                bh[:, -1] = xp.einsum("skj,sk->sj", Dol, Ll)
+                bh[:, :-1] = xp.einsum("slkj,slk->slj", Dl, Cn[:, 1:] if h == 1 else bkh[h - 2][:, 1:])
+                new.append(bh)
+            bkh = new
+            bk = bkh[KH - 1]
+            Lt = Lh[max(0, len(Lh) - 1 - 2 * (KT - 1))]
+            tgt = bkh[KT - 1]
+            pred = xp.einsum("ljm,sm->slj", B, Lt)
+            upd = ((tgt - pred)[..., None] * Lt[:, None, None, :]) / ((Lt ** 2).sum(-1)[:, None, None, None] + 1e-6)
+            B += ETA * upd.mean(0)
+        elif anc:
             Dhist = (Dhist + [D])[-(2 * DEPTH):]
             if (method.startswith("anc") and method.endswith("c")) or method == "pancc":
                 if Tcas is None:
@@ -300,7 +359,9 @@ def run(method, seed):
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Ttag, Cn[:, 1:])
         else:
             bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Cn[:, 1:])
-        if anc:   # anchors' B: NLMS on their Back against the L their Back is about (lagged)
+        if khop:
+            pass
+        elif anc:   # anchors' B: NLMS on their Back against the L their Back is about (lagged)
             Llag = xp.stack(Lhist)[xp.asarray(np.maximum(0, len(Lhist) - 1 - lagl))].transpose(2, 0, 1, 3)
             # Llag: (S, D, N, M) - the L each neuron's Back is about
             pred = (B[None] * Llag).sum(-1)
@@ -351,6 +412,10 @@ def run(method, seed):
                 idx = np.minimum(i + lagl, TR - 1)
                 e = rec_bk[xp.asarray(idx), :, xp.asarray(np.arange(DEPTH))[:, None], xp.asarray(np.arange(N))[None, :]]
                 e = xp.moveaxis(e, -1, 0) * xp.asarray((i + lagl) < TR, dtype=f32)[None]
+            elif khop:
+                lg = np.full(DEPTH, 2 * (KH - 1))
+                e = xp.stack([rec_bk[i + int(lg[l]), :, l] if i + lg[l] < TR else xp.zeros((S, N), f32)
+                              for l in range(DEPTH)], 1)
             else:
                 lg = 2 * hops
                 e = xp.stack([rec_bk[i + int(lg[l]), :, l] if i + lg[l] < TR else xp.zeros((S, N), f32)
