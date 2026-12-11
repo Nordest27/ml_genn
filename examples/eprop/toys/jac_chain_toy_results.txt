@@ -51,3 +51,8 @@ M 4 outputs (snake has 4 pools), R 4, depth 16, 4 seeds, bias cos (8 4 2 1 below
   src        0.04+-0.15 0.30+-0.16 0.58+-0.17 0.74+-0.09   size 0.06
   relaypick  0.04+-0.20 0.19+-0.20 0.38+-0.10 0.72+-0.14   size 2.77 (!)
   relay1    -0.10+-0.16 0.25+-0.22 0.44+-0.09 0.74+-0.09   size 12.6 (!)
+
+M 64 output neurons (independent targets), depth 16, 4 seeds, bias cos (8 4 2 1 below)
+  src R4        -0.26 -0.11 0.23 0.24
+  relaypick R4  -0.23 -0.11 0.02 0.14
+  src R64 full   0.01  0.18 0.16 0.46
