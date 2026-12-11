@@ -56,3 +56,8 @@ M 64 output neurons (independent targets), depth 16, 4 seeds, bias cos (8 4 2 1 
   src R4        -0.26 -0.11 0.23 0.24
   relaypick R4  -0.23 -0.11 0.02 0.14
   src R64 full   0.01  0.18 0.16 0.46
+
+Snake-like surrogate credit (TOY_POOLS 4: 64 output neurons in 4 pools sharing the pool's credit), depth 16, 4 seeds (8 4 2 1 below)
+  src R4        -0.07+-0.17 0.53+-0.08 0.66+-0.07 0.77+-0.08
+  relaypick R4   0.60+-0.19 0.67+-0.10 0.79+-0.05 0.85+-0.02
+  src R64 full   0.53+-0.24 0.89+-0.04 0.95+-0.02 0.98+-0.01

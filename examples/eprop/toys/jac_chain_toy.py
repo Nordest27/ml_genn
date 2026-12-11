@@ -38,7 +38,8 @@ SEEDS = int(E("TOY_SEEDS", 2))
 BUF = int(E("TOY_BUF", 10 ** 6))   # state window (steps): a synapse reads its flip effect of min(lag, BUF) steps ago
 IP_TARGET, IP_ETA = float(E("TOY_IP", 0.3)), float(E("TOY_IP_ETA", 0.01))   # intrinsic plasticity on the biases (0: off)
 HOLD, ELAM = int(E("TOY_HOLD", 30)), float(E("TOY_ELAM", 0.9))   # input held HOLD steps; estimate's eligibility decay
-TASK = E("TOY_TASK", "teach")   # teach: L = target(x(t - DEPTH)) - P(output spike); ar: L random AR(1) (zero mean gradient)
+TASK = E("TOY_TASK", "teach")
+NPOOL = int(E("TOY_POOLS", 0))   # >0: M output neurons in NPOOL pools sharing the pool's surrogate credit   # teach: L = target(x(t - DEPTH)) - P(output spike); ar: L random AR(1) (zero mean gradient)
 f32 = xp.float32
 
 
@@ -246,6 +247,11 @@ def run(method, seed):
             ao_now = z[:, -1] @ Wo.T + bo
             L = (xh[0] - 0.3) @ Wt.T > 0
             L = L.astype(f32) - sig(ao_now / NOISE)
+            if NPOOL:   # surrogate pool credit (snake): one target per pool, shared by its neurons, minus the pool's mean
+                po = xp.arange(M) * NPOOL // M
+                tg = ((xh[0] - 0.3) @ Wt[:NPOOL].T > 0).astype(f32)                 # (S, NPOOL)
+                pm = xp.stack([sig(ao_now / NOISE)[:, po == q].mean(1) for q in range(NPOOL)], 1)
+                L = (tg - pm)[:, po]
         a = xp.empty((S, DEPTH, N), f32)
         a[:, 0] = x @ Win.T - 1.0 + 0.3 * rs.standard_normal((S, N)).astype(f32)
         a[:, 1:] = xp.einsum("lkj,slj->slk", W[:-1], z[:, :-1]) + b[None, :-1]
