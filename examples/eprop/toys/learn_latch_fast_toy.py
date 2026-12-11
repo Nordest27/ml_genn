@@ -21,6 +21,11 @@ readers x the readers' credit C_r = Wo_r L_t / NOISE_O).
    tagsepg   the device form: T_kj <- LAM T + Delta_kj on the writer->latch synapse, the writer's trace gated by its
              reach e_ji <- LAM e + g_j psi_j x_i (g_j = sum_k |Delta_kj|), dWin = sum_t (sum_k T_kj C_k) e_ji
    {arm}+L   the latch inputs learn by their held switch tag: S_kj <- LAM S + slope_k z_j, dWl = sum_t C_k S_kj
+Device-gap switches (env): TOY_CREDIT "exact" | "back" | "c". "back" (the device default): the readers' C_r = b_r L_t learned by NLMS toward their
+exact credit, and the latches' credit is the one hop Back_k = sum_r Dread_rk C_r over those learned C_r. "c": the latches' credit is the learned mean Jacobian C_k = b_k L_t
+(one scalar per latch, NLMS toward the exact one-hop Back_k = sum_r Dread_rk C_r, rate TOY_BETA 0.01: the device's
+feedback links, L the output's signal) instead of the exact C_k; TOY_OUT_FROZEN 1: the output weights stay random (the
+motor-frozen snake: the readers are the only reading layer that learns).
 Updates: unit rms per batch, step eta, every population. Env: TOY_LAM (0.99) TOY_T (200) TOY_PC (1/60) TOY_PR (0.2)
 TOY_PQ (0.05) TOY_POOL.
 Usage: python learn_latch_fast_toy.py seeds [batches] [eta] [arms]
@@ -40,6 +45,9 @@ T = int(os.environ.get("TOY_T", 200))
 P_C = float(os.environ.get("TOY_PC", 1 / 60))
 P_R = float(os.environ.get("TOY_PR", 0.2))
 P_Q = float(os.environ.get("TOY_PQ", 0.05))
+CREDIT = os.environ.get("TOY_CREDIT", "exact")
+BETA = float(os.environ.get("TOY_BETA", 0.01))
+OUT_FROZEN = os.environ.get("TOY_OUT_FROZEN", "0") == "1"
 ARMS = ("oracle", "frozen", "out", "tag", "tagsepg", "out+L", "tag+L", "tagsepg+L")
 
 
@@ -99,6 +107,7 @@ def run(args):
     rng = np.random.default_rng(seed)
     Win, bw, Wl, bl, Wrs, Wrx, br, Wo = make(rng)
     mask_l = Wl != 0
+    bk = np.zeros(HL); brd = np.zeros(HR)
     rng = np.random.default_rng(10_000 + seed)
     curve_r, curve_m, acc_r, acc_m = [], [], [], []
     for it in range(batches):
@@ -150,6 +159,14 @@ def run(args):
             rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
             dread = sig(ru / NOISE) - sig(rd / NOISE)                 # (B, HR, HL)
             Ck = np.einsum("brk,br->bk", dread, Cr)                    # (B, HL)
+            if CREDIT == "back":                                       # one hop over the readers' learned C
+                Crl = brd[None, :] * L[:, None]
+                brd += BETA * ((Cr - Crl) * L[:, None]).mean(0) / ((L ** 2).mean() + 1e-6)
+                Ck = np.einsum("brk,br->bk", dread, Crl)
+            elif CREDIT == "c":                                          # the learned mean Jacobian, NLMS on Back
+                back = Ck
+                Ck = bk[None, :] * L[:, None]
+                bk += BETA * ((back - Ck) * L[:, None]).mean(0) / ((L ** 2).mean() + 1e-6)
             if arm == "out":
                 cred = np.einsum("bjk,bk->bj", dlt, Ck)
                 GWin += (cred * psi_w).T @ xt
@@ -166,7 +183,8 @@ def run(args):
                 S = lam_l * S + slope[:, :, None] * zw[:, None, :]
                 GWl += np.einsum("bk,bkj->kj", Ck, S)
         acc_r.append(hit_r / max(n_r, 1)); acc_m.append(hit_m / max(n_m, 1))
-        Wo += eta * unit(GWo)
+        if not OUT_FROZEN:
+            Wo += eta * unit(GWo)
         Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
         if arm not in ("frozen", "oracle"):
             Win += eta * unit(GWin)
@@ -192,6 +210,7 @@ if __name__ == "__main__":
     with Pool(min(len(jobs), int(os.environ.get("TOY_POOL", 12)))) as pool:
         out = pool.map(run, jobs)
     res = {(j[3], j[0]): o for j, o in zip(jobs, out)}
+    print(f"credit {CREDIT} (beta {BETA})  output frozen {OUT_FROZEN}")
     print(f"latch fast-task toy  writers {HW} latches {HL} readers {HR}  T {T}  P_C {P_C:.3g} P_R {P_R} P_Q {P_Q}  "
           f"LAM {LAM}  batches {batches} x {B}  eta {eta}  seeds {NS}")
     print("accuracy (last 20%): reactive steps | memory steps (reactive-only ~1.0 | 0.5)")

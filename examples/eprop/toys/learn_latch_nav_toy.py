@@ -1,0 +1,182 @@
+"""Latch credit when the memory must be UPDATED by the agent's own moves (user 2026-12-11: in memory snake the apple's
+relative position is not something to just store - every move shifts it).
+
+A 2-D offset d = (dx, dy) of the apple from the agent. The agent sees d (one-hot dx and dy in [-K, K], plus a
+'visible' channel) only while |dx| + |dy| > R; inside radius R the apple disappears and d must be tracked from the
+last view and the agent's own moves. Every step the agent samples one of 4 moves from its output (closed loop), d
+shifts by it, and reaching d = 0 eats the apple (a new one appears at a random visible offset). The per-step target
+is the set of moves that reduce |dx| + |dy| (uniform over them); L_a = target_a - p_a (supervised, like the output's
+learning signal). The agent also gets an efference copy of its last move (4 x 2 channels).
+Network (Bernoulli, as learn_latch_fast_toy.py): writers see the inputs AND the latch states (recurrent, so the
+latches can be rewritten from what they hold and the last move); latches (sticky stochastic switches, Wl fixed sparse,
+learned with +L); readers see the latches + the visible inputs + the efference copy; output p = softmax(Wo zr /
+NOISE_O) over 4 moves. Readers and output always learn (exact credit); latch credit C_k = sum_r Dread_rk C_r.
+   oracle    latches replaced by the true d (one-hot dx, dy: 2 (2K+1) units, the rest off) - the ceiling
+   frozen    writers and latches do not learn (a memoryless agent + random latch dynamics)
+   out / tag / tagsepg (+L)   as in learn_latch_fast_toy.py (writer inputs include the latch states)
+Reported: P(the sampled move is optimal) on visible and on hidden steps; apples per 100 steps.
+Env: TOY_K (6) TOY_R (3) TOY_T (200) TOY_LAM (0.99) TOY_POOL.
+Usage: python learn_latch_nav_toy.py seeds [batches] [eta] [arms]
+"""
+import os
+import sys
+import numpy as np
+from multiprocessing import Pool
+
+K = int(os.environ.get("TOY_K", 6))
+R = int(os.environ.get("TOY_R", 3))
+T = int(os.environ.get("TOY_T", 200))
+LAM = float(os.environ.get("TOY_LAM", 0.99))
+ND = 2 * K + 1
+NIN = 2 * ND + 1 + 8                     # one-hot dx, dy, visible, efference (4 moves x 2 channels)
+HW, HL, HR, NA = 48, 32, 48, 4
+NOISE, NOISE_O, TH_ON, TH_OFF = 0.4, 0.3, 1.5, 3.5
+B = 16
+MOVES = np.array([(-1, 0), (1, 0), (0, -1), (0, 1)])   # the agent moves -> d shifts by -move
+ARMS = ("oracle", "frozen", "out", "tag", "tag+L", "tagsepg+L")
+
+
+def sig(x):
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30, 30)))
+
+
+def unit(G):
+    return G / (np.sqrt((G ** 2).mean()) + 1e-12)
+
+
+def p_on(s, a):
+    return np.where(s == 0, sig((a - TH_ON) / NOISE), 1 - sig((-a - TH_OFF) / NOISE))
+
+
+def spawn(rng, n):
+    out = np.zeros((n, 2), int)
+    for i in range(n):
+        while True:
+            d = rng.integers(-K, K + 1, 2)
+            if np.abs(d).sum() > R:
+                out[i] = d
+                break
+    return out
+
+
+def run(args):
+    seed, batches, eta, arm = args
+    learn_l = arm.endswith("+L")
+    arm = arm[:-2] if learn_l else arm
+    rng = np.random.default_rng(seed)
+    NU = NIN + HL                                          # writer inputs: x and the latch states
+    Win = rng.normal(0, 1.2, (HW, NU)); bw = rng.normal(-2.5, 0.3, HW)
+    Wl = rng.normal(0, 1.2, (HL, HW)) * (rng.random((HL, HW)) < 0.3); bl = rng.normal(-0.5, 0.2, HL)
+    mask_l = Wl != 0
+    NRX = 2 * ND + 1 + 8
+    Wrs = rng.normal(0, 1.0, (HR, HL)); Wrx = rng.normal(0, 0.8, (HR, NRX)); br = rng.normal(-1.0, 0.2, HR)
+    Wo = rng.normal(0, 0.3, (HR, NA))
+    rng = np.random.default_rng(10_000 + seed)
+    d = spawn(rng, B)
+    s = np.zeros((B, HL)); last = rng.integers(0, 4, B)
+    cv, ch, ca = [], [], []
+    hv = nv = hh = nh = apples = 0
+    for it in range(batches):
+        GWin = np.zeros_like(Win); GWl = np.zeros_like(Wl); GWrs = np.zeros_like(Wrs); GWrx = np.zeros_like(Wrx)
+        GWo = np.zeros_like(Wo)
+        E = np.zeros((B, HL, HW, NU)) if arm == "tag" else None
+        Tt = np.zeros((B, HL, HW)); ew = np.zeros((B, HW, NU)); S = np.zeros((B, HL, HW))
+        for t in range(T):
+            vis = np.abs(d).sum(1) > R
+            x = np.zeros((B, NIN))
+            x[np.arange(B), d[:, 0] + K] = vis * 0.9
+            x[np.arange(B), ND + d[:, 1] + K] = vis * 0.9
+            x[:, 2 * ND] = vis * 0.9
+            x[np.arange(B), 2 * ND + 1 + 2 * last] = 0.9
+            x[np.arange(B), 2 * ND + 2 + 2 * last] = 0.9
+            x = (rng.random((B, NIN)) < np.maximum(x, 0.02)).astype(float)
+            u = np.concatenate([x, s], 1)
+            pw = sig((u @ Win.T + bw) / NOISE)
+            zw = (rng.random((B, HW)) < pw).astype(float)
+            psi_w = pw * (1 - pw) / NOISE
+            a = zw @ Wl.T + bl
+            up = a[:, None, :] + Wl.T[None] * (1 - zw)[:, :, None]
+            dn = a[:, None, :] - Wl.T[None] * zw[:, :, None]
+            dlt = p_on(s[:, None, :], up) - p_on(s[:, None, :], dn)
+            son, soff = sig((a - TH_ON) / NOISE), sig((-a - TH_OFF) / NOISE)
+            slope = np.where(s == 0, son * (1 - son), soff * (1 - soff)) / NOISE
+            s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
+            if arm == "oracle":
+                s = np.zeros((B, HL))
+                s[np.arange(B), d[:, 0] + K] = 1.0
+                s[np.arange(B), ND + d[:, 1] + K] = 1.0
+            xr = x
+            ar = s @ Wrs.T + xr @ Wrx.T + br
+            pr = sig(ar / NOISE)
+            zr = (rng.random((B, HR)) < pr).astype(float)
+            lo = zr @ Wo / NOISE_O
+            po = np.exp(lo - lo.max(1, keepdims=True)); po /= po.sum(1, keepdims=True)
+            act = (rng.random((B, 1)) < np.cumsum(po, 1)).argmax(1)
+            # target: moves that reduce |dx| + |dy| (d shifts by -move)
+            nd = d[:, None, :] - MOVES[None]
+            good = (np.abs(nd).sum(2) < np.abs(d).sum(1)[:, None]).astype(float)
+            tgt = good / good.sum(1, keepdims=True)
+            L = tgt - po
+            ok = good[np.arange(B), act] > 0
+            hv += ok[vis].sum(); nv += vis.sum(); hh += ok[~vis].sum(); nh += (~vis).sum()
+            GWo += zr.T @ L
+            Cr = (L @ Wo.T) / NOISE_O
+            psi_r = pr * (1 - pr) / NOISE
+            GWrs += (Cr * psi_r).T @ s; GWrx += (Cr * psi_r).T @ xr
+            if arm not in ("frozen", "oracle"):
+                ru = ar[:, :, None] + Wrs[None] * (1 - s)[:, None, :]
+                rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
+                Ck = np.einsum("brk,br->bk", sig(ru / NOISE) - sig(rd / NOISE), Cr)
+                if arm == "out":
+                    GWin += (np.einsum("bjk,bk->bj", dlt, Ck) * psi_w).T @ u
+                elif arm == "tag":
+                    E = LAM * E + np.einsum("bjk,bj,bi->bkji", dlt, psi_w, u)
+                    GWin += np.einsum("bk,bkji->ji", Ck, E)
+                elif arm == "tagsepg":
+                    Tt = LAM * Tt + dlt.transpose(0, 2, 1)
+                    ew = LAM * ew + (np.abs(dlt).sum(2) * psi_w)[:, :, None] * u[:, None, :]
+                    GWin += np.einsum("bj,bji->ji", np.einsum("bkj,bk->bj", Tt, Ck), ew)
+                if learn_l:
+                    S = (0.0 if arm == "out" else LAM) * S + slope[:, :, None] * zw[:, None, :]
+                    GWl += np.einsum("bk,bkj->kj", Ck, S)
+            # move; eat; respawn
+            d = d - MOVES[act]
+            eat = (d == 0).all(1)
+            apples += eat.sum()
+            if eat.any():
+                d[eat] = spawn(rng, int(eat.sum()))
+            d = np.clip(d, -K, K)
+            last = act
+        Wo += eta * unit(GWo); Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
+        if arm not in ("frozen", "oracle"):
+            Win += eta * unit(GWin)
+            if learn_l:
+                Wl += eta * unit(GWl) * mask_l
+        if (it + 1) % 25 == 0:
+            cv.append(hv / max(nv, 1)); ch.append(hh / max(nh, 1)); ca.append(100.0 * apples / (25 * T * B))
+            hv = nv = hh = nh = apples = 0
+    return dict(v=cv, h=ch, a=ca)
+
+
+def summary(a):
+    a = np.array(a, float)
+    return f"{a.mean():.3f}+-{a.std(ddof=1) / np.sqrt(len(a)) if len(a) > 1 else 0:.3f}"
+
+
+if __name__ == "__main__":
+    NS = int(sys.argv[1])
+    batches = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
+    eta = float(sys.argv[3]) if len(sys.argv) > 3 else 0.01
+    if len(sys.argv) > 4:
+        ARMS = tuple(sys.argv[4].split(","))
+    jobs = [(s, batches, eta, arm) for arm in ARMS for s in range(NS)]
+    with Pool(min(len(jobs), int(os.environ.get("TOY_POOL", 12)))) as pool:
+        out = pool.map(run, jobs)
+    res = {(j[3], j[0]): o for j, o in zip(jobs, out)}
+    print(f"latch navigation toy  K {K} R {R}  writers {HW} latches {HL} readers {HR}  T {T}  LAM {LAM}  "
+          f"batches {batches} x {B}  eta {eta}  seeds {NS}")
+    print("last 20%: P(optimal move) visible | hidden   apples per 100 steps")
+    for arm in ARMS:
+        n = len(res[(arm, 0)]["v"])
+        f = lambda key: summary([np.mean(res[(arm, s)][key][int(0.8 * n):]) for s in range(NS)])
+        print(f"{arm:10s} {f('v')} | {f('h')}   {f('a')}", flush=True)
