@@ -675,6 +675,12 @@ class HiddenRuleConfig:
     jacobian_relay_pick: bool = False   # with jacobian_relay (user 2026-12-11): each step the carrier is ONE of the
                                      # neuron's incoming carriers, drawn at random every step (all relayed over time, never
                                      # averaged), instead of their normalised sum
+    jacobian_relay_gate: str = ""   # with jacobian_relay (user 2026-12-11; toys/jac_chain_toy.py "relaybern"): every
+                                     # feedback link is gated by an independent random gate each step ("exp": exponential,
+                                     # mean 1; "unif": uniform [0, 2]); the gate scales what the link delivers (B L into C,
+                                     # and the carrier, which is the plain gated sum of the linked carriers, no
+                                     # normalisation) and its NLMS step (the gate of the delivery the regressor came from).
+                                     # The gate is a hash of (pre, post, step): the same in all twin groups, nothing stored
     jacobian_chain: bool = False     # (2026-12-11, user: chains of feedback) every neuron has exactly `jacobian` links,
                                      # drawn uniformly from the neurons of the populations at the same distance from the
                                      # sources or closer (the sources, its own population, its peers, the layers above;
@@ -1006,6 +1012,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
         if self.jacobian_chain and not self.jacobian:
             raise ValueError("jacobian_chain needs jacobian (the links per neuron)")
+        if self.jacobian_relay_gate not in ("", "exp", "unif"):
+            raise ValueError("jacobian_relay_gate: '', 'exp' or 'unif'")
+        if self.jacobian_relay_gate and (not self.jacobian_relay or self.jacobian_relay_pick):
+            raise ValueError("jacobian_relay_gate needs jacobian_relay (and replaces jacobian_relay_pick)")
         if self.jacobian_relay_pick and not self.jacobian_relay:
             raise ValueError("jacobian_relay_pick needs jacobian_relay")
         if self.jacobian_chain and self.jacobian_relay:
