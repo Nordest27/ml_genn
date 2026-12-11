@@ -1233,19 +1233,22 @@ StepRec[srI + 2] = PrevVal;
             if pop_rule.jacobian or pop_rule.jacobian_source:
                 if type(pop.neuron) not in _JAC_NEURONS:
                     raise NotImplementedError("jacobian supports ALIF, PlateauALIF and LatchLIF neurons only")
-                relay_norm, relay_pick = None, 0
+                relay_norm, relay_pick, relay_aligned = None, 0, False
                 if pop_rule.jacobian and pop_rule.jacobian_relay and not pop_rule.jacobian_chain:   # the carrier: sum of the received / sqrt(count)
                     frm = getattr(self, "_jac_relay_from", {}).get(pop, [])
                     n_in = sum(min(int(pop_rule.jacobian), int(np.prod(f.shape))) for f in frm)
                     relay_norm = (1.0 if (pop_rule.jacobian_relay_pick or pop_rule.jacobian_relay_gate)
                                   else 1.0 / np.sqrt(max(n_in, 1)))
                     relay_pick = n_in if pop_rule.jacobian_relay_pick else 0
+                    rule_f = lambda f: self.rule_for(f) if type(f.neuron) in _JAC_NEURONS else None
+                    relay_aligned = any(rule_f(f) is None or not rule_f(f).jacobian_source for f in frm)
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm,
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
                                           relay_pick=relay_pick,
-                                          relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0)
+                                          relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0,
+                                          relay_aligned=relay_aligned)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
