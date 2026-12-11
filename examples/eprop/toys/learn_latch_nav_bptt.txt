@@ -1,0 +1,14 @@
+== sticky
+latch navigation toy  K 6 R 3  writers 48 latches 32 readers 48  T 200  LAM 0.99  batches 2000 x 16  eta 0.01  seeds 4
+last 20%: P(optimal move) visible | hidden   apples per 100 steps
+frozen     0.803+-0.006 | 0.323+-0.006   1.211+-0.053
+tagsepg+L  0.833+-0.003 | 0.414+-0.007   2.313+-0.094
+bptt       0.815+-0.009 | 0.363+-0.025   1.669+-0.291
+bptt+L     0.811+-0.003 | 0.337+-0.004   1.333+-0.047
+== non-sticky (TOY_TH_OFF 1.5)
+latch navigation toy  K 6 R 3  writers 48 latches 32 readers 48  T 200  LAM 0.99  batches 2000 x 16  eta 0.01  seeds 4
+last 20%: P(optimal move) visible | hidden   apples per 100 steps
+frozen     0.831+-0.007 | 0.370+-0.012   1.743+-0.148
+tagsepg+L  0.857+-0.002 | 0.467+-0.003   3.092+-0.038
+bptt       0.844+-0.002 | 0.388+-0.004   1.955+-0.035
+bptt+L     0.840+-0.003 | 0.384+-0.002   1.911+-0.023

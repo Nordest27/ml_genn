@@ -14,6 +14,10 @@ NOISE_O) over 4 moves. Readers and output always learn (exact credit); latch cre
    oracle    latches replaced by the true d (one-hot dx, dy: 2 (2K+1) units, the rest off) - the ceiling
    frozen    writers and latches do not learn (a memoryless agent + random latch dynamics)
    out / tag / tagsepg (+L)   as in learn_latch_fast_toy.py (writer inputs include the latch states)
+   bptt      the ceiling of the architecture: exact flip-effect credit backward through time over the trial, every path
+             (the latch's own persistence, latch -> writer -> latch rewrites, the readers at every step):
+             gs(t-1) = C(t-1) + pers(t) gs(t) + sum_j Dw_jk(t) gw_j(t),  gw(t) = sum_k Delta_kj(t) gs_k(t);
+             dWin = sum_t gw psi u, +L: dWl = sum_t gs_k slope_k z_j
 Reported: P(the sampled move is optimal) on visible and on hidden steps; apples per 100 steps.
 Env: TOY_K (6) TOY_R (3) TOY_T (200) TOY_LAM (0.99) TOY_POOL.
 Usage: python learn_latch_nav_toy.py seeds [batches] [eta] [arms]
@@ -29,8 +33,9 @@ T = int(os.environ.get("TOY_T", 200))
 LAM = float(os.environ.get("TOY_LAM", 0.99))
 ND = 2 * K + 1
 NIN = 2 * ND + 1 + 8                     # one-hot dx, dy, visible, efference (4 moves x 2 channels)
-HW, HL, HR, NA = 48, 32, 48, 4
-NOISE, NOISE_O, TH_ON, TH_OFF = 0.4, 0.3, 1.5, 3.5
+HW, HL, HR, NA = int(os.environ.get("TOY_HW", 48)), int(os.environ.get("TOY_HL", 32)), 48, 4
+NOISE, NOISE_O, TH_ON = 0.4, 0.3, 1.5
+TH_OFF = float(os.environ.get("TOY_TH_OFF", 3.5))   # 1.5: symmetric, easily rewritten latches
 B = 16
 MOVES = np.array([(-1, 0), (1, 0), (0, -1), (0, 1)])   # the agent moves -> d shifts by -move
 ARMS = ("oracle", "frozen", "out", "tag", "tag+L", "tagsepg+L")
@@ -81,6 +86,7 @@ def run(args):
         GWo = np.zeros_like(Wo)
         E = np.zeros((B, HL, HW, NU)) if arm == "tag" else None
         Tt = np.zeros((B, HL, HW)); ew = np.zeros((B, HW, NU)); S = np.zeros((B, HL, HW))
+        hist = []
         for t in range(T):
             vis = np.abs(d).sum(1) > R
             x = np.zeros((B, NIN))
@@ -100,6 +106,12 @@ def run(args):
             dlt = p_on(s[:, None, :], up) - p_on(s[:, None, :], dn)
             son, soff = sig((a - TH_ON) / NOISE), sig((-a - TH_OFF) / NOISE)
             slope = np.where(s == 0, son * (1 - son), soff * (1 - soff)) / NOISE
+            if arm == "bptt":
+                pers = (1 - soff) - son                                       # dE[s(t)] / ds(t-1)
+                hu = u @ Win.T + bw                                           # writers' drive; latch inputs NIN..
+                Wsl = Win[:, NIN:]                                            # (HW, HL)
+                dw_ = sig((hu[:, :, None] + Wsl[None] * (1 - s)[:, None, :]) / NOISE) \
+                    - sig((hu[:, :, None] - Wsl[None] * s[:, None, :]) / NOISE)   # (B, HW, HL): s(t-1) -> writer at t
             s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
             if arm == "oracle":
                 s = np.zeros((B, HL))
@@ -127,7 +139,9 @@ def run(args):
                 ru = ar[:, :, None] + Wrs[None] * (1 - s)[:, None, :]
                 rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
                 Ck = np.einsum("brk,br->bk", sig(ru / NOISE) - sig(rd / NOISE), Cr)
-                if arm == "out":
+                if arm == "bptt":
+                    hist.append((dlt, pers, dw_, Ck, psi_w, u, slope, zw))
+                elif arm == "out":
                     GWin += (np.einsum("bjk,bk->bj", dlt, Ck) * psi_w).T @ u
                 elif arm == "tag":
                     E = LAM * E + np.einsum("bjk,bj,bi->bkji", dlt, psi_w, u)
@@ -136,7 +150,7 @@ def run(args):
                     Tt = LAM * Tt + dlt.transpose(0, 2, 1)
                     ew = LAM * ew + (np.abs(dlt).sum(2) * psi_w)[:, :, None] * u[:, None, :]
                     GWin += np.einsum("bj,bji->ji", np.einsum("bkj,bk->bj", Tt, Ck), ew)
-                if learn_l:
+                if learn_l and arm != "bptt":
                     S = (0.0 if arm == "out" else LAM) * S + slope[:, :, None] * zw[:, None, :]
                     GWl += np.einsum("bk,bkj->kj", Ck, S)
             # move; eat; respawn
@@ -147,6 +161,18 @@ def run(args):
                 d[eat] = spawn(rng, int(eat.sum()))
             d = np.clip(d, -K, K)
             last = act
+        if arm == "bptt" and hist:
+            gs = np.zeros((B, HL))
+            for dlt_, pers_, dw__, Ck_, psi_, u_, sl_, zw_ in reversed(hist):
+                gs = gs + Ck_                                                   # gs(t): readout now + the future
+                gw = np.einsum("bjk,bk->bj", dlt_, gs)                          # writer spike at t
+                GWin += (gw * psi_).T @ u_
+                if learn_l:
+                    GWl += np.einsum("bk,bj->kj", gs * sl_, zw_)
+                gs = pers_ * gs + np.einsum("bjk,bj->bk", dw__, gw)             # -> gs(t-1)
+                m_ = np.abs(gs).max()
+                if m_ > 1e6:
+                    gs /= m_
         Wo += eta * unit(GWo); Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
         if arm not in ("frozen", "oracle"):
             Win += eta * unit(GWin)

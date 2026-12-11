@@ -101,17 +101,21 @@ def run(args):
                 reg = L if (method == "src" or l == DEPTH - 1) else C[l + 1]
                 pred = B[l] @ reg
                 B[l] += ETA * masks[l] * ((bk[l] - pred)[:, None] * reg[None]) / (reg @ reg + 1e-6)
-        if t >= STEPS // 2:
-            hist.append(([d.copy() for d in D], Do.copy(), Ln.copy(), [b.copy() for b in bk]))
+        zprev = z
         C, back = Cn, bk
-        z = [(rng.random(N) < sig(a[l] / NOISE)).astype(float) for l in range(DEPTH)]
+        pz = [sig(a[l] / NOISE) for l in range(DEPTH)]
+        z = [(rng.random(N) < pz[l]).astype(float) for l in range(DEPTH)]
+        if t >= STEPS // 2:
+            # e-prop eligibility of this step's spikes: psi_l (x) the presynaptic layer's last spikes (layer 0: input)
+            el = [(pz[l] * (1 - pz[l]) / NOISE, (x if l == 0 else zprev[l - 1])) for l in range(DEPTH)]
+            hist.append(([d.copy() for d in D], Do.copy(), Ln.copy(), [b.copy() for b in bk], el))
         Lp, L = L, Ln
     # exact credit backward: g_l(t-1) for spikes of layer l read at step t
     n = len(hist)
     g = [np.zeros((n, N)) for _ in range(DEPTH)]
     gn = [np.zeros(N) for _ in range(DEPTH)]
     for i in range(n - 1, -1, -1):
-        D, Do, Lt, _ = hist[i]
+        D, Do, Lt = hist[i][0], hist[i][1], hist[i][2]
         new = [None] * DEPTH
         new[DEPTH - 1] = Do.T @ Lt
         for l in range(DEPTH - 1):
@@ -119,6 +123,15 @@ def run(args):
         for l in range(DEPTH):
             g[l][i] = new[l]
         gn = new
+    # accumulated weight-update cosine: credit for the spikes read at record i was generated at record i - 1
+    gcos = []
+    for l in range(DEPTH):
+        Ge, Gx = 0.0, 0.0
+        for i in range(1, n):
+            psi, pre = hist[i - 1][4][l]
+            Ge = Ge + np.outer(hist[i][3][l] * psi, pre)
+            Gx = Gx + np.outer(g[l][i] * psi, pre)
+        gcos.append(float((Ge * Gx).sum() / (np.linalg.norm(Ge) * np.linalg.norm(Gx) + 1e-12)))
     out = []
     for l in range(DEPTH):
         est = np.array([h[3][l] for h in hist])
@@ -128,7 +141,7 @@ def run(args):
             e, gg = est[lag:], g[l][:n - lag]
             if e.std() > 0 and gg.std() > 0:
                 best = max(best, float(np.corrcoef(e.ravel(), gg.ravel())[0, 1]))
-        out.append((float(np.corrcoef(est.ravel(), g[l].ravel())[0, 1]), best))
+        out.append((float(np.corrcoef(est.ravel(), g[l].ravel())[0, 1]), best, gcos[l]))
     return out
 
 
@@ -142,6 +155,9 @@ if __name__ == "__main__":
     print("corr(Back, exact credit) per layer (1 = deepest from the outputs ... DEPTH = next to them); [best lag]")
     for m in methods:
         rs = [r for (mm, _), r in zip(jobs, res) if mm == m]
-        row = "  ".join(f"{np.nanmean([r[l][0] for r in rs]):+.2f}[{np.nanmean([r[l][1] for r in rs]):+.2f}]"
-                        for l in range(DEPTH))
+        show = range(DEPTH) if DEPTH <= 8 else sorted(set([DEPTH - 1 - k for k in (0, 1, 2, 4, 8, 16, 32, 64) if k < DEPTH]))
+        row = "  ".join((f"L{l + 1}:" if DEPTH > 8 else "") + f"{np.nanmean([r[l][0] for r in rs]):+.2f}"
+                        + ("" if DEPTH > 8 else f"[{np.nanmean([r[l][1] for r in rs]):+.2f}]") for l in show)
         print(f"{m:5s} {row}", flush=True)
+        row = "  ".join((f"L{l + 1}:" if DEPTH > 8 else "") + f"{np.nanmean([r[l][2] for r in rs]):+.2f}" for l in show)
+        print(f"{'':5s} grad cos: {row}", flush=True)
