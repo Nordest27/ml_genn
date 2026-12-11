@@ -73,7 +73,8 @@ def _has_feedback_from_output(pop):
 
 # neurons the learned Jacobian supports: the flip effect needs V, the soma noise and the adaptive threshold (a
 # PlateauALIF's persistent current is part of its V)
-_JAC_NEURONS = (AdaptiveLeakyIntegrateFire, PlateauALIF)
+_JAC_NEURONS = (AdaptiveLeakyIntegrateFire, PlateauALIF, LatchLIF)   # LatchLIF: its threshold Vthresh - Kappa PThr
+# replaces Vthresh + Beta A in the margins (retarget_latch_threshold rewrites them last)
 
 class CompileState:
     def __init__(self, losses, readouts):
@@ -1091,11 +1092,12 @@ StepRec[srI + 2] = PrevVal;
                 neuron_logic.add_activity_deviation(model_copy)
             if (((pop_rule.spike_write != 0 and pop_rule.spike_write_score == "bern")
                  or (pop_rule.spike_back and pop_rule.spike_back_signal == "score") or pop_rule.jacobian or pop_rule.jacobian_source)
-                    and isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)):
+                    and (isinstance(pop.neuron, AdaptiveLeakyIntegrateFire)
+                         or ((pop_rule.jacobian or pop_rule.jacobian_source) and isinstance(pop.neuron, LatchLIF)))):
                 neuron_logic.add_bernoulli_score(model_copy)
             if pop_rule.jacobian or pop_rule.jacobian_source:
                 if type(pop.neuron) not in _JAC_NEURONS:
-                    raise NotImplementedError("jacobian supports ALIF and PlateauALIF neurons only")
+                    raise NotImplementedError("jacobian supports ALIF, PlateauALIF and LatchLIF neurons only")
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay)

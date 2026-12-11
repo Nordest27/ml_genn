@@ -661,7 +661,7 @@ class HiddenRuleConfig:
                                      # T C back instead of Delta C: credit for how the source's recent activity moved
                                      # this population (latches / slow neurons: d ~ their hold). 0: the instantaneous
                                      # rule
-    jacobian_latch_learn: bool = False   # synapses onto PlateauALIF neurons (others: no effect) (2026-12-11; latch toy "+L"): the e-prop term of the
+    jacobian_latch_learn: bool = False   # synapses onto PlateauALIF / LatchLIF neurons (others: no effect; LatchLIF: its Phi) (2026-12-11; latch toy "+L"): the e-prop term of the
                                      # synapses INTO it learns with the plateau switch eligibility instead of the spike
                                      # one: JacE <- d JacE + (1 - d) PSlope ZFilter (PSlope = dP/dV, d =
                                      # jacobian_tag_decay; 0: instantaneous), RLTrace += JacE PG (the latch's credit)
