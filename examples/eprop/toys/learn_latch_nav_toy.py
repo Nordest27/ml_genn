@@ -32,7 +32,10 @@ R = int(os.environ.get("TOY_R", 3))
 T = int(os.environ.get("TOY_T", 200))
 LAM = float(os.environ.get("TOY_LAM", 0.99))
 ND = 2 * K + 1
-NIN = 2 * ND + 1 + 8                     # one-hot dx, dy, visible, efference (4 moves x 2 channels)
+ALLO = os.environ.get("TOY_ALLO", "0") in ("1", "2")
+MAP = os.environ.get("TOY_ALLO", "0") == "2"   # board-map view: the visible apple is given by its board cell, not its offset   # (2026-12-11) the agent sees its own board position (snake: walls in
+# view), board [0, K]^2, moves clamp at the walls: in board coordinates the apple does not move, memory = store once
+NIN = 2 * ND + 1 + 8 + (2 * (K + 1) if ALLO else 0)   # one-hot dx, dy, visible, efference (4 x 2) [, own x, y]
 HW, HL, HR, NA = int(os.environ.get("TOY_HW", 48)), int(os.environ.get("TOY_HL", 32)), 48, 4
 NOISE, NOISE_O, TH_ON = 0.4, 0.3, 1.5
 TH_OFF = float(os.environ.get("TOY_TH_OFF", 3.5))   # 1.5: symmetric, easily rewritten latches
@@ -64,6 +67,18 @@ def spawn(rng, n):
     return out
 
 
+def respawn(rng, pa):
+    """board mode: apple at a random board cell farther than R from the agent; returns the offsets"""
+    out = np.zeros_like(pa)
+    for i in range(len(pa)):
+        while True:
+            ap = rng.integers(0, K + 1, 2)
+            if np.abs(ap - pa[i]).sum() > R:
+                out[i] = ap - pa[i]
+                break
+    return out
+
+
 def run(args):
     seed, batches, eta, arm = args
     learn_l = arm.endswith("+L")
@@ -73,11 +88,12 @@ def run(args):
     Win = rng.normal(0, 1.2, (HW, NU)); bw = rng.normal(-2.5, 0.3, HW)
     Wl = rng.normal(0, 1.2, (HL, HW)) * (rng.random((HL, HW)) < 0.3); bl = rng.normal(-0.5, 0.2, HL)
     mask_l = Wl != 0
-    NRX = 2 * ND + 1 + 8
+    NRX = NIN
     Wrs = rng.normal(0, 1.0, (HR, HL)); Wrx = rng.normal(0, 0.8, (HR, NRX)); br = rng.normal(-1.0, 0.2, HR)
     Wo = rng.normal(0, 0.3, (HR, NA))
     rng = np.random.default_rng(10_000 + seed)
-    d = spawn(rng, B)
+    pa = rng.integers(0, K + 1, (B, 2))
+    d = respawn(rng, pa) if ALLO else spawn(rng, B)
     s = np.zeros((B, HL)); last = rng.integers(0, 4, B)
     cv, ch, ca = [], [], []
     hv = nv = hh = nh = apples = 0
@@ -90,11 +106,18 @@ def run(args):
         for t in range(T):
             vis = np.abs(d).sum(1) > R
             x = np.zeros((B, NIN))
-            x[np.arange(B), d[:, 0] + K] = vis * 0.9
-            x[np.arange(B), ND + d[:, 1] + K] = vis * 0.9
+            if MAP:
+                x[np.arange(B), pa[:, 0] + d[:, 0]] = vis * 0.9
+                x[np.arange(B), ND + pa[:, 1] + d[:, 1]] = vis * 0.9
+            else:
+                x[np.arange(B), d[:, 0] + K] = vis * 0.9
+                x[np.arange(B), ND + d[:, 1] + K] = vis * 0.9
             x[:, 2 * ND] = vis * 0.9
             x[np.arange(B), 2 * ND + 1 + 2 * last] = 0.9
             x[np.arange(B), 2 * ND + 2 + 2 * last] = 0.9
+            if ALLO:
+                x[np.arange(B), 2 * ND + 9 + pa[:, 0]] = 0.9
+                x[np.arange(B), 2 * ND + 9 + K + 1 + pa[:, 1]] = 0.9
             x = (rng.random((B, NIN)) < np.maximum(x, 0.02)).astype(float)
             u = np.concatenate([x, s], 1)
             pw = sig((u @ Win.T + bw) / NOISE)
@@ -113,7 +136,11 @@ def run(args):
                 dw_ = sig((hu[:, :, None] + Wsl[None] * (1 - s)[:, None, :]) / NOISE) \
                     - sig((hu[:, :, None] - Wsl[None] * s[:, None, :]) / NOISE)   # (B, HW, HL): s(t-1) -> writer at t
             s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
-            if arm == "oracle":
+            if arm == "oracle" and ALLO:   # the apple's board position
+                s = np.zeros((B, HL))
+                s[np.arange(B), pa[:, 0] + d[:, 0]] = 1.0
+                s[np.arange(B), K + 1 + pa[:, 1] + d[:, 1]] = 1.0
+            elif arm == "oracle":
                 s = np.zeros((B, HL))
                 s[np.arange(B), d[:, 0] + K] = 1.0
                 s[np.arange(B), ND + d[:, 1] + K] = 1.0
@@ -154,11 +181,16 @@ def run(args):
                     S = (0.0 if arm == "out" else LAM) * S + slope[:, :, None] * zw[:, None, :]
                     GWl += np.einsum("bk,bkj->kj", Ck, S)
             # move; eat; respawn
-            d = d - MOVES[act]
+            if ALLO:   # clamp at the walls: a blocked move leaves the agent (and d) where they are
+                npa = np.clip(pa + MOVES[act], 0, K)
+                d = d - (npa - pa)
+                pa = npa
+            else:
+                d = d - MOVES[act]
             eat = (d == 0).all(1)
             apples += eat.sum()
             if eat.any():
-                d[eat] = spawn(rng, int(eat.sum()))
+                d[eat] = respawn(rng, pa[eat]) if ALLO else spawn(rng, int(eat.sum()))
             d = np.clip(d, -K, K)
             last = act
         if arm == "bptt" and hist:

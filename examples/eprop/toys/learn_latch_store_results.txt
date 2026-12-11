@@ -1,0 +1,3 @@
+learn_latch_store_toy.py, 2026-12-11, 4 seeds, 600 batches, eta 0.01: accuracy cue visible | hidden
+V 2: oracle 1.000 | 1.000   frozen 0.942 | 0.736   tagsepg+L 0.945 | 0.959+-0.003
+V 7: frozen 0.842 | 0.231 (chance 0.143)   tagsepg+L 0.876 | 0.593+-0.017
