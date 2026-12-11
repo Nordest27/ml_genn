@@ -1,0 +1,7 @@
+latch navigation toy  K 6 R 3  writers 48 latches 32 readers 48  T 200  LAM 0.99  batches 2000 x 16  eta 0.01  seeds 6
+last 20%: P(optimal move) visible | hidden   apples per 100 steps
+oracle     0.999+-0.000 | 1.000+-0.000   13.882+-0.007
+frozen     0.806+-0.004 | 0.327+-0.005   1.253+-0.044
+out        0.817+-0.005 | 0.362+-0.011   1.689+-0.132
+tagsepg    0.821+-0.003 | 0.383+-0.004   1.889+-0.053
+tagsepg+L  0.836+-0.003 | 0.421+-0.006   2.413+-0.090
