@@ -1,0 +1,4 @@
+
+2026-12-11 TOY_DEEP=1 (latches -> readers -> readers2 -> output), 4 seeds, 600 batches, eta 0.01, memory steps (frozen 0.502):
+  tagsepg+L  exact 0.691+-0.069 | back (1 hop of state, learned C) 0.739+-0.050 | back2 (2 hops of state) 0.670+-0.070
+  -> the credit form does not matter here; memory is learned but below the shallow toy (0.84)

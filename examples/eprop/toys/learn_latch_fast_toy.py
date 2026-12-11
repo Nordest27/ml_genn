@@ -48,6 +48,7 @@ P_Q = float(os.environ.get("TOY_PQ", 0.05))
 CREDIT = os.environ.get("TOY_CREDIT", "exact")
 BETA = float(os.environ.get("TOY_BETA", 0.01))
 OUT_FROZEN = os.environ.get("TOY_OUT_FROZEN", "0") == "1"
+DEEP = os.environ.get("TOY_DEEP", "0") == "1"   # (2026-12-11) a second reader layer: latches -> readers -> readers2 -> output
 ARMS = ("oracle", "frozen", "out", "tag", "tagsepg", "out+L", "tag+L", "tagsepg+L")
 
 
@@ -68,7 +69,9 @@ def make(rng):
     Wrx = rng.normal(0, 1.0, (HR, NRE + NQ))
     br = rng.normal(-0.5, 0.2, HR)
     Wo = rng.normal(0, 0.3, HR)
-    return Win, bw, Wl, bl, Wrs, Wrx, br, Wo
+    W2 = rng.normal(0, 1.0, (HR, HR)) * (rng.random((HR, HR)) < 0.5)
+    b2 = -0.25 * W2.sum(1) - 0.3
+    return Win, bw, Wl, bl, Wrs, Wrx, br, Wo, W2, b2
 
 
 def p_on(s, a):
@@ -105,7 +108,8 @@ def run(args):
     learn_l = arm.endswith("+L")
     arm = arm[:-2] if learn_l else arm
     rng = np.random.default_rng(seed)
-    Win, bw, Wl, bl, Wrs, Wrx, br, Wo = make(rng)
+    Win, bw, Wl, bl, Wrs, Wrx, br, Wo, W2, b2 = make(rng)
+    brd2 = np.zeros(HR)
     mask_l = Wl != 0
     bk = np.zeros(HL); brd = np.zeros(HR)
     rng = np.random.default_rng(10_000 + seed)
@@ -115,7 +119,7 @@ def run(args):
         x = (rng.random((B, T, NIN)) < rate).astype(float)
         s = np.zeros((B, HL))
         GWin = np.zeros((HW, NIN)); GWl = np.zeros((HL, HW))
-        GWrs = np.zeros((HR, HL)); GWrx = np.zeros((HR, NRE + NQ)); GWo = np.zeros(HR)
+        GWrs = np.zeros((HR, HL)); GWrx = np.zeros((HR, NRE + NQ)); GWo = np.zeros(HR); GW2 = np.zeros((HR, HR))
         E = np.zeros((B, HL, HW, NIN)) if arm == "tag" else None
         Tt = np.zeros((B, HL, HW)); ew = np.zeros((B, HW, NIN)); S = np.zeros((B, HL, HW))
         hit_r = hit_m = n_r = n_m = 0
@@ -141,14 +145,30 @@ def run(args):
             ar = s @ Wrs.T + xr @ Wrx.T + br
             pr = sig(ar / NOISE)
             zr = (rng.random((B, HR)) < pr).astype(float)
-            po = sig(zr @ Wo / NOISE_O)
+            if DEEP:
+                a2 = zr @ W2.T + b2
+                p2 = sig(a2 / NOISE)
+                z2 = (rng.random((B, HR)) < p2).astype(float)
+                po = sig(z2 @ Wo / NOISE_O)
+            else:
+                po = sig(zr @ Wo / NOISE_O)
             L = y[:, t] - po
             ok = (po > 0.5) == (y[:, t] == 1)
             mq = q[:, t] == 1
             hit_m += ok[mq].sum(); n_m += mq.sum(); hit_r += ok[~mq].sum(); n_r += (~mq).sum()
             # output and readers learn every step (exact credit)
-            GWo += zr.T @ L
-            Cr = Wo[None, :] * L[:, None] / NOISE_O
+            if DEEP:   # exact credit through readers2 (they learn too)
+                GWo += z2.T @ L
+                C2 = Wo[None, :] * L[:, None] / NOISE_O
+                psi_2 = p2 * (1 - p2) / NOISE
+                GW2 += (C2 * psi_2).T @ zr
+                u2 = a2[:, :, None] + W2[None] * (1 - zr)[:, None, :]
+                d2 = a2[:, :, None] - W2[None] * zr[:, None, :]
+                D21 = sig(u2 / NOISE) - sig(d2 / NOISE)          # (B, r2, r1)
+                Cr = np.einsum("bqr,bq->br", D21, C2)
+            else:
+                GWo += zr.T @ L
+                Cr = Wo[None, :] * L[:, None] / NOISE_O
             psi_r = pr * (1 - pr) / NOISE
             GWrs += (Cr * psi_r).T @ s
             GWrx += (Cr * psi_r).T @ xr
@@ -159,7 +179,16 @@ def run(args):
             rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
             dread = sig(ru / NOISE) - sig(rd / NOISE)                 # (B, HR, HL)
             Ck = np.einsum("brk,br->bk", dread, Cr)                    # (B, HL)
-            if CREDIT == "back":                                       # one hop over the readers' learned C
+            if DEEP and CREDIT in ("back", "back2"):
+                # readers2 learn C2l = b2 L (NLMS toward their exact credit); readers learn C1l = b1 L toward their
+                # one-hop Back1 = sum D21 C2l; back: latches get sum dread C1l; back2: two hops of state, sum dread Back1
+                C2l = brd2[None, :] * L[:, None]
+                brd2 += BETA * ((C2 - C2l) * L[:, None]).mean(0) / ((L ** 2).mean() + 1e-6)
+                back1 = np.einsum("bqr,bq->br", D21, C2l)
+                C1l = brd[None, :] * L[:, None]
+                brd += BETA * ((back1 - C1l) * L[:, None]).mean(0) / ((L ** 2).mean() + 1e-6)
+                Ck = np.einsum("brk,br->bk", dread, back1 if CREDIT == "back2" else C1l)
+            elif CREDIT == "back":                                       # one hop over the readers' learned C
                 Crl = brd[None, :] * L[:, None]
                 brd += BETA * ((Cr - Crl) * L[:, None]).mean(0) / ((L ** 2).mean() + 1e-6)
                 Ck = np.einsum("brk,br->bk", dread, Crl)
@@ -186,6 +215,8 @@ def run(args):
         if not OUT_FROZEN:
             Wo += eta * unit(GWo)
         Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
+        if DEEP:
+            W2 += eta * unit(GW2) * (W2 != 0)
         if arm not in ("frozen", "oracle"):
             Win += eta * unit(GWin)
             if learn_l:
