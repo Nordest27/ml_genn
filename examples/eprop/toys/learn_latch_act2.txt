@@ -1,0 +1,56 @@
+# actg (default env)
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 20   accuracy: first 50 batches -> last 20%
+actg     0.491+-0.023 -> 0.801+-0.009
+actg+L   0.509+-0.021 -> 0.882+-0.009
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+actg     0.503+-0.009 -> 0.624+-0.012
+actg+L   0.506+-0.010 -> 0.740+-0.015
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+actg     0.497+-0.008 -> 0.519+-0.004
+actg+L   0.498+-0.007 -> 0.544+-0.010
+
+# TOY_R=logp TOY_RBAR=cue
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 20   accuracy: first 50 batches -> last 20%
+act      0.487+-0.023 -> 0.776+-0.016
+act+L    0.509+-0.024 -> 0.906+-0.009
+actg     0.491+-0.022 -> 0.794+-0.010
+actg+L   0.509+-0.021 -> 0.890+-0.009
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+act      0.501+-0.008 -> 0.593+-0.015
+act+L    0.507+-0.009 -> 0.720+-0.013
+actg     0.502+-0.011 -> 0.641+-0.009
+actg+L   0.509+-0.009 -> 0.729+-0.022
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+act      0.495+-0.007 -> 0.511+-0.004
+act+L    0.492+-0.008 -> 0.525+-0.008
+actg     0.497+-0.006 -> 0.511+-0.005
+actg+L   0.496+-0.006 -> 0.533+-0.011
+
+# TOY_TH_OFF=3.5 (sticky latches)
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+tag      0.553+-0.019 -> 0.872+-0.012
+tag+L    0.623+-0.017 -> 0.955+-0.005
+act      0.480+-0.017 -> 0.734+-0.028
+act+L    0.493+-0.015 -> 0.911+-0.009
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+tag      0.518+-0.010 -> 0.715+-0.018
+tag+L    0.550+-0.014 -> 0.873+-0.015
+act      0.485+-0.011 -> 0.567+-0.022
+act+L    0.489+-0.011 -> 0.743+-0.016
+
+== hold D 160   accuracy: first 50 batches -> last 20%
+tag      0.501+-0.009 -> 0.566+-0.010
+tag+L    0.512+-0.008 -> 0.659+-0.013
+act      0.494+-0.009 -> 0.501+-0.002
+act+L    0.491+-0.010 -> 0.526+-0.012
