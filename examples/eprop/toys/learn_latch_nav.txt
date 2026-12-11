@@ -5,3 +5,6 @@ frozen     0.806+-0.004 | 0.327+-0.005   1.253+-0.044
 out        0.817+-0.005 | 0.362+-0.011   1.689+-0.132
 tagsepg    0.821+-0.003 | 0.383+-0.004   1.889+-0.053
 tagsepg+L  0.836+-0.003 | 0.421+-0.006   2.413+-0.090
+
+2026-12-11 board-map view (TOY_ALLO 2), 2000 batches, 4 seeds: frozen 0.777 | 0.359 apples 1.69; tagsepg+L 0.823 | 0.495+-0.012 apples 4.17+-0.26
+  (egocentric, 2000 batches, HW 160 HL 48: 0.404 / 2.17; oracle 0.84 / 13.4): the map view helps with longer training
