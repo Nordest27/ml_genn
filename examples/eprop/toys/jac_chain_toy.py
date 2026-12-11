@@ -381,7 +381,8 @@ def run(method, seed):
         return (u * v).sum(1) / (xp.sqrt((u * u).sum(1) * (v * v).sum(1)) + 1e-12)
     out = np.stack([xp.asnumpy(v) if xp is not np else v for v in
                     (num / xp.sqrt(se * sx + 1e-12), cos(Ge, Gxa), cos(Gx[0], Gx[1]), rec_z.mean((0, 1, 3), dtype=f32), cosb(be, bx[0] + bx[1]), cosb(bx[0], bx[1]),
-                     cosb(be, bo_[0] + bo_[1]), cosb(bo_[0], bo_[1]), cosb(bo_[0] + bo_[1], bx[0] + bx[1]))], 1)
+                     cosb(be, bo_[0] + bo_[1]), cosb(bo_[0], bo_[1]), cosb(bo_[0] + bo_[1], bx[0] + bx[1]),
+                     xp.sqrt(rec_bk.astype(f32) ** 2).mean((0, 1, 3)), xp.sqrt(se / (sx + 1e-12)))], 1)
     return out    # (DEPTH, 3): layer 0 = first hidden (deepest from the outputs)
 
 
@@ -397,7 +398,7 @@ if __name__ == "__main__":
         rs = allr.mean(0)
         se = allr.std(0, ddof=1) / np.sqrt(SEEDS) if SEEDS > 1 else 0 * rs
         for k, name in enumerate(("corr", "gradcos", "ceiling", "rate", "biascos", "biasceil",
-                                     "ownbcos", "ownceil", "own~full")):
+                                     "ownbcos", "ownceil", "own~full", "|Back|", "|Bk|/|g|")):
             if k in (2, 3, 5, 7, 8) and m != methods[0]:
                 continue
             print(f"{m:8s} {name:8s}  " + "  ".join(f"{rs[l, k]:+.2f}" + (f"±{se[l, k]:.2f}" if name == "biascos" else "")
