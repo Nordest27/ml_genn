@@ -84,7 +84,7 @@ def run(method, seed):
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
-    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha")   # links into the unit vector U = [L, C or carrier]
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -275,7 +275,14 @@ def run(method, seed):
             reg = U[:, uidx]                            # (S, DEPTH, N, RL)
             if E("TOY_NOB"):   # no feedback weights: C = the mean of the linked signals
                 B = xp.full_like(B, 1.0 / B.shape[-1])
-            Cn = (B[None] * reg).sum(-1)
+            if method == "relaygate":   # one gated link per step: it gives C (r B reg) and the carrier; only it learns
+                pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
+                gate = (xp.arange(reg.shape[-1])[None, None, None, :] == pk).astype(f32)
+                Cn = reg.shape[-1] * (B[None] * reg * gate).sum(-1)
+                car1 = (reg * gate).sum(-1)
+                reg = reg * gate
+            else:
+                Cn = (B[None] * reg).sum(-1)
             if method == "relay1":
                 car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
             elif method == "relaypick":

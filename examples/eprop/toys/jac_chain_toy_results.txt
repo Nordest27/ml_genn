@@ -65,3 +65,4 @@ Snake-like surrogate credit (TOY_POOLS 4: 64 output neurons in 4 pools sharing t
   DEPTH 64, 3 seeds (32 16 8 4 2 1): src R4 0.01 0.18 0.18 0.10 0.50 0.75 | relaypick -0.01 0.20 0.34 0.54 0.58 0.70 | ceiling 0.13 -0.02 0.62 0.88 0.96 0.97
   size vs exact deep: ~0 for both beyond 8 below (0.00-0.04)
   relaypick, no feedback weights (TOY_NOB, C = mean of carriers), pooled depth 16: 0.34 0.07 0.26 0.28 (vs learned B 0.60 0.67 0.79 0.85)
+  relaygate (ONE gated link per step gives C and the carrier, only it learns), pooled depth 16: 0.51+-0.26 0.55+-0.09 0.58+-0.05 0.80+-0.02 (size 0.04 0.31 0.97 1.63: the r rescale overshoots, NLMS already fits a single link to the full Back)
