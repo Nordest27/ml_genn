@@ -22,7 +22,11 @@ V, HL, HW, HR = int(E("TOY_V", 7)), int(E("TOY_HL", 32)), int(E("TOY_HW", 48)), 
 T, P_C, LAM = int(E("TOY_T", 200)), float(E("TOY_PC", 1 / 40)), float(E("TOY_LAM", 0.99))
 TC, NOISE, NOISE_O, TH_ON, TH_OFF = 5, 0.4, 0.3, 1.5, float(E("TOY_TH_OFF", 3.5))
 NCH = 4
-NIN = V * NCH
+CONJ = E("TOY_CONJ", "0") == "1"   # the target needs the stored value WITH a changing input (nav-like readout):
+P_P = float(E("TOY_PP", 0.2))      # a position p (one-hot, always visible) moves +-1 with prob P_P; target sign(m - p)
+NOUT = 3 if CONJ else V
+AUX = E("TOY_AUX", "0")   # "1": an auxiliary head reports m (softmax over V) every step; "vis": only on cue-visible steps            # (left / here / right)
+NIN = V * NCH + (V if CONJ else 0)
 B = 16
 
 
@@ -40,16 +44,21 @@ def p_on(s, a):
 
 def schedule(rng):
     rate = np.full((B, T, NIN), 0.02)
-    m = np.zeros((B, T), int); hid = np.zeros((B, T), bool)
+    m = np.zeros((B, T), int); hid = np.zeros((B, T), bool); pos = np.zeros((B, T), int)
     for b in range(B):
-        cur, since = int(rng.integers(0, V)), 0
+        cur, since, pp = int(rng.integers(0, V)), 0, int(rng.integers(0, V))
         for t in range(T):
+            if CONJ:
+                if rng.random() < P_P:
+                    pp = int(np.clip(pp + rng.choice((-1, 1)), 0, V - 1))
+                pos[b, t] = pp
+                rate[b, t, V * NCH + pp] = 0.9
             if t == 0 or (t >= TC and rng.random() < P_C):
                 cur, since = int(rng.integers(0, V)), 0
                 rate[b, t:t + TC, NCH * cur:NCH * cur + NCH] = 0.6
             m[b, t], hid[b, t] = cur, since >= TC
             since += 1
-    return rate, m, hid
+    return rate, m, hid, pos
 
 
 def run(args):
@@ -61,15 +70,15 @@ def run(args):
     Wl = rng.normal(0, 1.2, (HL, HW)) * (rng.random((HL, HW)) < 0.4); bl = rng.normal(-0.5, 0.2, HL)
     mask_l = Wl != 0
     Wrs = rng.normal(0, 1.0, (HR, HL)); Wrx = rng.normal(0, 0.8, (HR, NIN)); br = rng.normal(-1.0, 0.2, HR)
-    Wo = rng.normal(0, 0.3, (HR, V))
+    Wo = rng.normal(0, 0.3, (HR, NOUT)); Wa = rng.normal(0, 0.3, (HR, V))
     rng = np.random.default_rng(10_000 + seed)
     acc_h, acc_v, ch, cvv = [], [], [], []
     for it in range(batches):
-        rate, m, hid = schedule(rng)
+        rate, m, hid, pos = schedule(rng)
         x = (rng.random((B, T, NIN)) < rate).astype(float)
         s = np.zeros((B, HL))
         GWin = np.zeros_like(Win); GWl = np.zeros_like(Wl); GWrs = np.zeros_like(Wrs); GWrx = np.zeros_like(Wrx)
-        GWo = np.zeros_like(Wo)
+        GWo = np.zeros_like(Wo); GWa = np.zeros_like(Wa)
         Tt = np.zeros((B, HL, HW)); ew = np.zeros((B, HW, NIN)); S = np.zeros((B, HL, HW))
         hh = nh = hv = nv = 0
         for t in range(T):
@@ -91,13 +100,21 @@ def run(args):
             zr = (rng.random((B, HR)) < pr).astype(float)
             lo = zr @ Wo / NOISE_O
             po = np.exp(lo - lo.max(1, keepdims=True)); po /= po.sum(1, keepdims=True)
-            tgt = np.zeros((B, V)); tgt[np.arange(B), m[:, t]] = 1.0
+            lab = (np.sign(m[:, t] - pos[:, t]) + 1) if CONJ else m[:, t]
+            tgt = np.zeros((B, NOUT)); tgt[np.arange(B), lab] = 1.0
             L = tgt - po
-            ok = po.argmax(1) == m[:, t]
+            ok = po.argmax(1) == lab
             h = hid[:, t]
             hh += ok[h].sum(); nh += h.sum(); hv += ok[~h].sum(); nv += (~h).sum()
             GWo += zr.T @ L
             Cr = (L @ Wo.T) / NOISE_O
+            if AUX != "0":
+                la = zr @ Wa / NOISE_O
+                pa_ = np.exp(la - la.max(1, keepdims=True)); pa_ /= pa_.sum(1, keepdims=True)
+                ta = np.zeros((B, V)); ta[np.arange(B), m[:, t]] = 1.0
+                La = (ta - pa_) * ((~hid[:, t])[:, None] if AUX == "vis" else 1.0)
+                GWa += zr.T @ La
+                Cr = Cr + (La @ Wa.T) / NOISE_O
             psi_r = pr * (1 - pr) / NOISE
             GWrs += (Cr * psi_r).T @ s
             GWrx += (Cr * psi_r).T @ xt
@@ -114,7 +131,10 @@ def run(args):
                 S = LAM * S + slope[:, :, None] * zw[:, None, :]
                 GWl += np.einsum("bk,bkj->kj", Ck, S)
         acc_h.append(hh / max(nh, 1)); acc_v.append(hv / max(nv, 1))
-        Wo += eta * unit(GWo); Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
+        Wo += eta * unit(GWo)
+        if AUX != "0":
+            Wa += eta * unit(GWa)
+        Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
         if arm not in ("frozen", "oracle"):
             Win += eta * unit(GWin)
             if learn_l:
