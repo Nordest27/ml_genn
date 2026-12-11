@@ -75,13 +75,20 @@ def run(method, seed):
     Win = rng.normal(0, 1.0, (N, N))
     Wt = rng.normal(0, 1.0, (M, N))
     # feedback links / relay wiring (specialised: prefer the neuron's own column)
-    nreg = M if method == "src" else NCAR
+    spec = method.startswith("spec")
+    # feedback specialisation (forward wiring untouched): neuron j serves source sp[l, j] (balanced, random)
+    sp = np.stack([(np.arange(N) * M // N)[rng.permutation(N)] for _ in range(DEPTH)])
+    nreg = M if method == "src" or spec else NCAR
     links = np.zeros((DEPTH, N, nreg))
     rsrc = np.zeros((DEPTH, N, NCAR, 2), int)
     rcar = rng.integers(0, NCAR, (DEPTH, N, NCAR, 2))
     for l in range(DEPTH):
         for j in range(N):
-            if method == "src":
+            if spec and method.startswith("specl"):
+                links[l, j, :] = 1                    # learned specialty: all sources until the prune
+            elif spec:
+                links[l, j, sp[l, j]] = 1             # one feedback link: its own source (or its carrier)
+            elif method == "src":
                 own = [col[j]] if WIRE != "rand" else []
                 rest = [m for m in rng.permutation(M) if m not in own]
                 links[l, j, (own + rest)[:min(R, M)]] = 1
@@ -95,6 +102,11 @@ def run(method, seed):
     xh = [xp.zeros((S, N), f32) for _ in range(DEPTH + 1)]
     links = xp.asarray(links, dtype=f32)
     rsrc, rcar = xp.asarray(rsrc), xp.asarray(rcar)
+    same = xp.asarray(sp[1:, :, None] == sp[:-1, None, :], dtype=f32)          # (DEPTH - 1, k, j) same specialty
+    mo_own = xp.asarray(np.arange(M)[:, None] == sp[-1][None, :], dtype=f32)  # (M, N) the top layer's own output
+    masked = method in ("specm", "speclive")
+    TPRUNE = int(E("TOY_PRUNE", STEPS // 4))
+    spx = xp.asarray(sp)
     rs = xp.random.RandomState(seed)
     B = xp.zeros((DEPTH, N, nreg), f32)
     z = xp.zeros((S, DEPTH, N), f32)
@@ -112,6 +124,14 @@ def run(method, seed):
     rec_bk = xp.zeros((TR, S, DEPTH, N), f32)
     li = xp.arange(DEPTH)[:, None, None, None]
     for t in range(STEPS):
+        if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
+            spn = xp.argmax(xp.abs(B), 2)
+            spx = spn
+            links = (xp.arange(M)[None, None, :] == spn[..., None]).astype(f32)
+            B *= links
+            same = (spn[1:, :, None] == spn[:-1, None, :]).astype(f32)
+            mo_own = (xp.arange(M)[:, None] == spn[-1][None, :]).astype(f32)
+            masked = method == "speclm"
         if t % HOLD == 0:
             x = (rs.random_sample((S, N)) < 0.3).astype(f32)
         xh = xh[1:] + [x]                              # xh[0] = x(t - DEPTH)
@@ -136,15 +156,15 @@ def run(method, seed):
             car_prev, car = car, v.sum(-1) / np.sqrt(2)
             Cn = (B[None] * car_prev).sum(-1)
             reg = car_prev
-        elif method == "live":
+        elif method in ("live", "speclive"):
             Cn = back
         else:
             Cn = xp.einsum("ljm,sm->slj", B * links, L)
             reg = L[:, None, None, :] * links[None]
         bk = xp.empty_like(back)
-        bk[:, -1] = xp.einsum("skj,sk->sj", Do, L)
-        bk[:, :-1] = xp.einsum("slkj,slk->slj", D, Cn[:, 1:])
-        if method != "live":
+        bk[:, -1] = xp.einsum("skj,sk->sj", Do * mo_own if masked else Do, L)
+        bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Cn[:, 1:])
+        if method not in ("live", "speclive"):
             pred = (B[None] * reg).sum(-1)
             upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
@@ -165,6 +185,8 @@ def run(method, seed):
     Gx = [xp.zeros((DEPTH, N, N), f32), xp.zeros((DEPTH, N, N), f32)]
     num = xp.zeros(DEPTH, f32); se = xp.zeros(DEPTH, f32); sx = xp.zeros(DEPTH, f32)
     gn = xp.zeros((S, DEPTH, N), f32)
+    gmn = xp.zeros((S, DEPTH, N, M), f32)              # exact credit per source
+    bo_ = [xp.zeros((DEPTH, N), f32), xp.zeros((DEPTH, N), f32)]
     F = xp.zeros((S, DEPTH, N), f32)   # sum_i' >= i ELAM^(i' - i) Back(i'): the eligibility trace, reversed
     for i in range(TR - 1, 0, -1):
         a, z = rec_a[i], rec_z[i].astype(f32)
@@ -177,6 +199,11 @@ def run(method, seed):
         g[:, -1] = xp.einsum("skj,sk->sj", Do, rec_L[i])
         g[:, :-1] = xp.einsum("slkj,slk->slj", D, gn[:, 1:])
         gn = g
+        gm = xp.empty_like(gmn)
+        gm[:, -1] = xp.einsum("skj,sk->sjk", Do, rec_L[i])
+        gm[:, :-1] = xp.einsum("slkj,slkm->sljm", D, gmn[:, 1:])
+        gmn = gm
+        go = xp.take_along_axis(gm, spx[None, :, :, None], 3)[..., 0]           # credit from the neuron's own source
         e = rec_bk[i]
         num += (e * g).sum((0, 2)); se += (e * e).sum((0, 2)); sx += (g * g).sum((0, 2))
         ap = rec_a[i - 1]
@@ -187,6 +214,7 @@ def run(method, seed):
         F = e + ELAM * F
         Ge += xp.einsum("slk,slj->lkj", F * psi, pre)
         be += (F * psi).sum(0); bx[0] += (g * psi)[:h].sum(0); bx[1] += (g * psi)[h:].sum(0)
+        bo_[0] += (go * psi)[:h].sum(0); bo_[1] += (go * psi)[h:].sum(0)
         Gx[0] += xp.einsum("slk,slj->lkj", (g * psi)[:h], pre[:h])
         Gx[1] += xp.einsum("slk,slj->lkj", (g * psi)[h:], pre[h:])
 
@@ -197,7 +225,8 @@ def run(method, seed):
     def cosb(u, v):
         return (u * v).sum(1) / (xp.sqrt((u * u).sum(1) * (v * v).sum(1)) + 1e-12)
     out = np.stack([xp.asnumpy(v) if xp is not np else v for v in
-                    (num / xp.sqrt(se * sx + 1e-12), cos(Ge, Gxa), cos(Gx[0], Gx[1]), rec_z.mean((0, 1, 3), dtype=f32), cosb(be, bx[0] + bx[1]), cosb(bx[0], bx[1]))], 1)
+                    (num / xp.sqrt(se * sx + 1e-12), cos(Ge, Gxa), cos(Gx[0], Gx[1]), rec_z.mean((0, 1, 3), dtype=f32), cosb(be, bx[0] + bx[1]), cosb(bx[0], bx[1]),
+                     cosb(be, bo_[0] + bo_[1]), cosb(bo_[0], bo_[1]), cosb(bo_[0] + bo_[1], bx[0] + bx[1]))], 1)
     return out    # (DEPTH, 3): layer 0 = first hidden (deepest from the outputs)
 
 
@@ -210,8 +239,9 @@ if __name__ == "__main__":
     for m in methods:
         t0 = time.time()
         rs = np.mean([run(m, s) for s in range(SEEDS)], 0)
-        for k, name in enumerate(("corr", "gradcos", "ceiling", "rate", "biascos", "biasceil")):
-            if k in (2, 3, 5) and m != methods[0]:
+        for k, name in enumerate(("corr", "gradcos", "ceiling", "rate", "biascos", "biasceil",
+                                     "ownbcos", "ownceil", "own~full")):
+            if k in (2, 3, 5, 7, 8) and m != methods[0]:
                 continue
             print(f"{m:8s} {name:8s}  " + "  ".join(f"{rs[l, k]:+.2f}" for l in show), flush=True)
         print(f"         ({time.time() - t0:.0f}s)", flush=True)

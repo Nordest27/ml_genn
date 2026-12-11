@@ -710,6 +710,7 @@ class EPropCompiler(Compiler):
         for _ in range(len(pops)):
             for a, b in edges:
                 dist[a] = min(dist[a], dist[b] + 1)
+        self._jac_dist = dist
         plan = {}
         for h in pops:
             if rule(h).jacobian and rule(h).jacobian_relay:
@@ -735,11 +736,46 @@ class EPropCompiler(Compiler):
             raise ValueError("jacobian: no jacobian_source population (the outputs the feedback links come from)")
         if hidden and self.full_batch_size != 1 and not self.independent_batch:
             raise NotImplementedError("jacobian: the feedback links learn per step - batch 1 or independent_batch")
-        plan = self._jac_relay_plan(network) if any(rule(h).jacobian_relay for h in hidden) else {}
+        chain = any(rule(h).jacobian_chain for h in hidden)
+        plan = self._jac_relay_plan(network) if chain or any(rule(h).jacobian_relay for h in hidden) else {}
         self._jac_relay_from = plan
+        self._jac_chain_pub = set()
         new = []
         for h in hidden:
+            if not rule(h).jacobian_chain:
+                continue
+            # chain: exactly r links per neuron from the union of the populations at the same distance or closer
+            dist = self._jac_dist
+            if not np.isfinite(dist[h]):
+                raise ValueError(f"jacobian_chain: {h.name} has no forward path to a source")
+            cands = sorted([p for p in dist if dist[p] <= dist[h]], key=lambda p: p.name)
+            sizes = [int(np.prod(p.shape)) for p in cands]
+            offs = np.concatenate([[0], np.cumsum(sizes)])
             r, n_h = int(rule(h).jacobian), int(np.prod(h.shape))
+            seed = int.from_bytes(f"chain->{h.name}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+            rng = np.random.default_rng(seed)
+            own = offs[cands.index(h)] if h in cands else -1
+            picks = []
+            for j in range(n_h):
+                pool = np.delete(np.arange(offs[-1]), own + j) if own >= 0 else np.arange(offs[-1])
+                picks.append(rng.choice(pool, min(r, len(pool)), replace=False))
+            for ci, s_ in enumerate(cands):
+                pre, post = [], []
+                for j, pk in enumerate(picks):
+                    sel = pk[(pk >= offs[ci]) & (pk < offs[ci + 1])] - offs[ci]
+                    pre += list(sel); post += [j] * len(sel)
+                if not pre:
+                    continue
+                if not rule(s_).jacobian_source:
+                    self._jac_chain_pub.add(s_)
+                name = f"JacFb_{s_.name}_{h.name}"
+                if name not in made:
+                    new.append((s_, h, name, np.array(pre), np.array(post), False, not rule(s_).jacobian_source, None))
+        for h in hidden:
+            if rule(h).jacobian_chain:
+                continue
+            r, n_h = int(rule(h).jacobian), int(np.prod(h.shape))
+            grp = []
             for s in plan.get(h, sources):
                 name = f"JacFb_{s.name}_{h.name}"
                 if name in made:
@@ -750,18 +786,31 @@ class EPropCompiler(Compiler):
                 rng = np.random.default_rng(seed)
                 pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
                 post = np.repeat(np.arange(n_h), k)
-                new.append((s, h, name, pre, post, h in plan))
+                grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, None])
+            if h in plan and rule(h).jacobian_relay_pick and grp:
+                # relay pick (user 2026-12-11): each step the neuron relays ONE of its incoming carriers, drawn at random
+                # every step (all are relayed over time, never averaged). The carrier twin's weight is the link's slot
+                # (0 .. n_in - 1 among the neuron's carrier links); the neuron draws JacPick each step
+                cnt = np.zeros(n_h, dtype=int)
+                for g in grp:
+                    slots = np.empty(len(g[4]))
+                    for i, j in enumerate(g[4]):
+                        slots[i] = cnt[j]; cnt[j] += 1
+                    g[7] = slots
+            new += [tuple(g) for g in grp]
         if new:
             with network:
-                for s, h, name, pre, post, relay in new:
+                for s, h, name, pre, post, relay, hidden_pre, car in new:
                     for twin in ((False, True, "car") if relay else (False, True)):
                         suffix = {False: "", True: "_n", "car": "_r"}[twin]
-                        c = Connection(s, h, Explicit(pre, post, 0.0), name=name + suffix)
+                        wv = car if (twin == "car" and car is not None) else 0.0
+                        c = Connection(s, h, Explicit(pre, post, wv), name=name + suffix)
                         c.is_jac_fb = True
                         c.jac_norm = twin is True
                         c.jac_car = twin == "car"
-                        c.jac_relay_pre = not rule(s).jacobian_source   # the pre is a relay carrier, not a source
-            print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan else ""))
+                        c.jac_relay_pre = hidden_pre   # the pre is a relay carrier / chain neuron, not a source
+            print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan and not chain else "")
+                  + (f" (chain: {sum(len(g[4]) for g in new)} links, {len(self._jac_chain_pub)} hidden populations read)" if chain else ""))
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -962,6 +1011,15 @@ StepRec[srI + 2] = PrevVal;
             compile_state.jac_fb_connections.append(conn)
             relay_pre = getattr(conn, "jac_relay_pre", False)
             if getattr(conn, "jac_car", False):   # jacobian_relay: the received carriers into ISynCar
+                if self.rule_for(target_pop).jacobian_relay_pick:   # only the slot the neuron drew this step (g = slot)
+                    return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                                    "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                                    "post_neuron_var_refs": [("Pick_post", "scalar")],
+                                                    "synapse_dynamics_code":
+                                                        "if (fabs(g - Pick_post) < 0.5) addToPost(PG_pre);"},
+                                             var_vals={"g": connect_snippet.weight},
+                                             pre_neuron_var_refs={"PG_pre": "JacL"},
+                                             post_neuron_var_refs={"Pick_post": "JacPick"})
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": "addToPost(PG_pre);"},
@@ -1134,14 +1192,17 @@ StepRec[srI + 2] = PrevVal;
             if pop_rule.jacobian or pop_rule.jacobian_source:
                 if type(pop.neuron) not in _JAC_NEURONS:
                     raise NotImplementedError("jacobian supports ALIF, PlateauALIF and LatchLIF neurons only")
-                relay_norm = None
-                if pop_rule.jacobian and pop_rule.jacobian_relay:   # the carrier: sum of the received / sqrt(count)
+                relay_norm, relay_pick = None, 0
+                if pop_rule.jacobian and pop_rule.jacobian_relay and not pop_rule.jacobian_chain:   # the carrier: sum of the received / sqrt(count)
                     frm = getattr(self, "_jac_relay_from", {}).get(pop, [])
                     n_in = sum(min(int(pop_rule.jacobian), int(np.prod(f.shape))) for f in frm)
-                    relay_norm = 1.0 / np.sqrt(max(n_in, 1))
+                    relay_norm = 1.0 if pop_rule.jacobian_relay_pick else 1.0 / np.sqrt(max(n_in, 1))
+                    relay_pick = n_in if pop_rule.jacobian_relay_pick else 0
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
-                                          decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm)
+                                          decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm,
+                                          chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
+                                          relay_pick=relay_pick)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)

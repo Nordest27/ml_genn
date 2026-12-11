@@ -672,6 +672,14 @@ class HiddenRuleConfig:
                                      # carrier is its L), and the neuron publishes its own carrier, the normalised sum
                                      # of the carriers it receives (a random projection of L, one step older per hop).
                                      # B learns by the same NLMS on its carriers.
+    jacobian_relay_pick: bool = False   # with jacobian_relay (user 2026-12-11): each step the carrier is ONE of the
+                                     # neuron's incoming carriers, drawn at random every step (all relayed over time, never
+                                     # averaged), instead of their normalised sum
+    jacobian_chain: bool = False     # (2026-12-11, user: chains of feedback) every neuron has exactly `jacobian` links,
+                                     # drawn uniformly from the neurons of the populations at the same distance from the
+                                     # sources or closer (the sources, its own population, its peers, the layers above;
+                                     # never itself). A source link reads its L, a hidden link that neuron's C (published
+                                     # as JacL, the regressor two steps late as for relay carriers). NLMS and Back unchanged
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
@@ -996,6 +1004,12 @@ class HiddenRuleConfig:
             raise ValueError("jacobian (feedback links into this population) and jacobian_source: pick one")
         if self.jacobian and self.eprop == 0:
             raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
+        if self.jacobian_chain and not self.jacobian:
+            raise ValueError("jacobian_chain needs jacobian (the links per neuron)")
+        if self.jacobian_relay_pick and not self.jacobian_relay:
+            raise ValueError("jacobian_relay_pick needs jacobian_relay")
+        if self.jacobian_chain and self.jacobian_relay:
+            raise ValueError("jacobian_chain and jacobian_relay: pick one")
         if self.jacobian_eta < 0:
             raise ValueError("jacobian_eta must be >= 0")
         if self.jacobian_source_signal not in ("pg", "bern", "contrast", "hebb"):
