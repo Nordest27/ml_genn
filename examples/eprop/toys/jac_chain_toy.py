@@ -1,0 +1,217 @@
+"""Deep sparse credit, GPU version of jac_depth_toy (user 2026-12-11: find the depth configuration that works;
+specialisation -> chains instead of averaging).
+One recurrent population of DEPTH layered blocks of N Bernoulli neurons (all blocks step together, one step per
+layer), S parallel streams sharing the feedback weights B (NLMS averaged over the streams). M outputs (the
+sources) with learning signal L, AR(1) with autocorrelation RHO per stream.
+A flip effect Delta_kj always has the sign of W_kj. Along a chain (each neuron serving one column) the credit is a
+product of fixed-sign factors: its size depends on the state, its sign does not, so a mean (B) can carry it at any
+depth. With many mixed-sign paths the state-specific sum flips sign and the mean averages it away.
+Wiring (TOY_WIRE):
+   rand   each synapse present with prob P, weight N(0, 1.5), mixed sign (the old toy)
+   col    M columns of N / M neurons; synapses only inside a column (prob PC); output m reads column m
+   colpos as col, positive weights (excitatory chains)
+   mix    col, plus cross-column synapses with prob TOY_PX
+Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its real outgoing synapses):
+   src      C = B . L, R links from the outputs (col: from its own column's output first)
+   relaymix carriers relayed from the next layer (col: same column), C = B . carriers
+   live     C = Back(t-1)
+Reported per layer (from the top): corr(Back, exact credit) at lag 0, accumulated-gradient cosine with the exact
+gradient, and the ceiling: cosine between the exact gradients of two halves of the streams.
+Env: TOY_DEPTH (16) TOY_N (32) TOY_M (4) TOY_S (32) TOY_STEPS (4000) TOY_RHO (0.97) TOY_WIRE (rand) TOY_SEEDS (2)
+Usage: python jac_chain_toy.py [methods]
+"""
+import os
+import sys
+import time
+try:
+    import cupy as xp
+except ImportError:
+    import numpy as xp
+import numpy as np
+
+E = os.environ.get
+DEPTH, N, M, S = int(E("TOY_DEPTH", 16)), int(E("TOY_N", 32)), int(E("TOY_M", 4)), int(E("TOY_S", 32))
+STEPS, RHO, WIRE = int(E("TOY_STEPS", 4000)), float(E("TOY_RHO", 0.97)), E("TOY_WIRE", "rand")
+P, PC, PX = float(E("TOY_P", 0.3)), float(E("TOY_PC", 0.8)), float(E("TOY_PX", 0.05))
+R, NCAR, NOISE, ETA = int(E("TOY_R", 4)), int(E("TOY_NCAR", 8)), float(E("TOY_NOISE", 0.5)), float(E("TOY_ETA", 0.01))
+SEEDS = int(E("TOY_SEEDS", 2))
+IP_TARGET, IP_ETA = float(E("TOY_IP", 0.3)), float(E("TOY_IP_ETA", 0.01))   # intrinsic plasticity on the biases (0: off)
+HOLD, ELAM = int(E("TOY_HOLD", 30)), float(E("TOY_ELAM", 0.9))   # input held HOLD steps; estimate's eligibility decay
+TASK = E("TOY_TASK", "teach")   # teach: L = target(x(t - DEPTH)) - P(output spike); ar: L random AR(1) (zero mean gradient)
+f32 = xp.float32
+
+
+def sig(x):
+    return 1.0 / (1.0 + xp.exp(-xp.clip(x, -30, 30)))
+
+
+def wiring(rng):
+    col = np.arange(N) * M // N                       # column of each neuron
+    same = col[:, None] == col[None, :]
+    if WIRE == "rand":
+        mask = rng.random((DEPTH, N, N)) < P
+        mo = rng.random((M, N)) < P
+    else:
+        mask = (rng.random((DEPTH, N, N)) < PC) & same[None]
+        if WIRE == "mix":
+            mask |= (rng.random((DEPTH, N, N)) < PX) & ~same[None]
+        mo = np.arange(M)[:, None] == col[None, :]
+    fan = max(mask[0].sum(1).mean(), 1.0)          # keep each neuron's summed drive at the N 32 random-wiring scale
+    sc = np.sqrt(0.3 * 32 / fan) if E("TOY_WNORM", "1") == "1" else 1.0
+    W = rng.normal(0, 1.5 * sc, (DEPTH, N, N))
+    Wo = rng.normal(0, 1.5 * np.sqrt(0.3 * 32 / max(mo.sum(1).mean(), 1.0)) if sc != 1.0 else 1.5, (M, N))
+    if WIRE == "colpos":
+        W, Wo = np.abs(W), np.abs(Wo)
+    W, Wo = W * mask, Wo * mo                         # W[l]: layer l -> l + 1 (k, j); W[DEPTH - 1] unused
+    return W, Wo, col
+
+
+def run(method, seed):
+    rng = np.random.default_rng(seed)
+    W, Wo, col = wiring(rng)
+    W[DEPTH - 1] = 0
+    b = -0.25 * W.sum(2) - 0.5                        # bias of layer l + 1 from W[l]
+    bo = -0.25 * Wo.sum(1) - 0.5
+    Win = rng.normal(0, 1.0, (N, N))
+    Wt = rng.normal(0, 1.0, (M, N))
+    # feedback links / relay wiring (specialised: prefer the neuron's own column)
+    nreg = M if method == "src" else NCAR
+    links = np.zeros((DEPTH, N, nreg))
+    rsrc = np.zeros((DEPTH, N, NCAR, 2), int)
+    rcar = rng.integers(0, NCAR, (DEPTH, N, NCAR, 2))
+    for l in range(DEPTH):
+        for j in range(N):
+            if method == "src":
+                own = [col[j]] if WIRE != "rand" else []
+                rest = [m for m in rng.permutation(M) if m not in own]
+                links[l, j, (own + rest)[:min(R, M)]] = 1
+            else:
+                links[l, j, :] = 1                    # carriers are already the neuron's links
+                pool = np.arange(M) if l == DEPTH - 1 else np.arange(N)
+                if WIRE != "rand":
+                    pool = pool[(pool == col[j]) if l == DEPTH - 1 else (col[pool] == col[j])]
+                rsrc[l, j] = rng.choice(pool, (NCAR, 2))
+    W, Wo, b, bo, Win, Wt = [xp.asarray(v, dtype=f32) for v in (W, Wo, b, bo, Win, Wt)]
+    xh = [xp.zeros((S, N), f32) for _ in range(DEPTH + 1)]
+    links = xp.asarray(links, dtype=f32)
+    rsrc, rcar = xp.asarray(rsrc), xp.asarray(rcar)
+    rs = xp.random.RandomState(seed)
+    B = xp.zeros((DEPTH, N, nreg), f32)
+    z = xp.zeros((S, DEPTH, N), f32)
+    C = xp.zeros((S, DEPTH, N), f32)
+    back = xp.zeros((S, DEPTH, N), f32)
+    car = xp.zeros((S, DEPTH, N, NCAR), f32)
+    L = xp.zeros((S, M), f32)
+    T0 = STEPS // 2
+    TR = STEPS - T0
+    rec_a = xp.zeros((TR, S, DEPTH, N), f32)
+    rec_z = xp.zeros((TR, S, DEPTH, N), xp.uint8)
+    rec_x = xp.zeros((TR, S, N), xp.uint8)
+    rec_ao = xp.zeros((TR, S, M), f32)
+    rec_L = xp.zeros((TR, S, M), f32)
+    rec_bk = xp.zeros((TR, S, DEPTH, N), f32)
+    li = xp.arange(DEPTH)[:, None, None, None]
+    for t in range(STEPS):
+        if t % HOLD == 0:
+            x = (rs.random_sample((S, N)) < 0.3).astype(f32)
+        xh = xh[1:] + [x]                              # xh[0] = x(t - DEPTH)
+        if TASK == "teach":
+            ao_now = z[:, -1] @ Wo.T + bo
+            L = (xh[0] - 0.3) @ Wt.T > 0
+            L = L.astype(f32) - sig(ao_now / NOISE)
+        a = xp.empty((S, DEPTH, N), f32)
+        a[:, 0] = x @ Win.T - 1.0 + 0.3 * rs.standard_normal((S, N)).astype(f32)
+        a[:, 1:] = xp.einsum("lkj,slj->slk", W[:-1], z[:, :-1]) + b[None, :-1]
+        ao = z[:, -1] @ Wo.T + bo
+        # flip effects of layer l's spikes on layer l + 1: (S, DEPTH - 1, k, j)
+        zl = z[:, :-1, None, :]
+        D = sig((a[:, 1:, :, None] + W[None, :-1] * (1 - zl)) / NOISE) - sig((a[:, 1:, :, None] - W[None, :-1] * zl) / NOISE)
+        Do = sig((ao[:, :, None] + Wo[None] * (1 - z[:, -1, None, :])) / NOISE) \
+            - sig((ao[:, :, None] - Wo[None] * z[:, -1, None, :]) / NOISE)
+        if method == "relaymix":
+            src = xp.concatenate([car[:, 1:], xp.zeros((S, 1, N, NCAR), f32)], 1)   # next layer's carriers
+            v = src[:, li, rsrc, rcar]                                              # (S, D, N, NCAR, 2)
+            vl = L[:, rsrc[-1]]                                                     # last layer: the outputs' L
+            v[:, -1] = vl
+            car_prev, car = car, v.sum(-1) / np.sqrt(2)
+            Cn = (B[None] * car_prev).sum(-1)
+            reg = car_prev
+        elif method == "live":
+            Cn = back
+        else:
+            Cn = xp.einsum("ljm,sm->slj", B * links, L)
+            reg = L[:, None, None, :] * links[None]
+        bk = xp.empty_like(back)
+        bk[:, -1] = xp.einsum("skj,sk->sj", Do, L)
+        bk[:, :-1] = xp.einsum("slkj,slk->slj", D, Cn[:, 1:])
+        if method != "live":
+            pred = (B[None] * reg).sum(-1)
+            upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
+            B += ETA * upd.mean(0)
+        C, back = Cn, bk
+        if t >= T0:
+            i = t - T0
+            rec_a[i], rec_z[i], rec_x[i], rec_ao[i], rec_L[i], rec_bk[i] = a, z, x, ao, L, bk
+        pz = sig(a / NOISE)
+        z = (rs.random_sample((S, DEPTH, N)) < pz).astype(f32)
+        if IP_TARGET > 0:
+            b[:-1] += IP_ETA * NOISE * (IP_TARGET - pz[:, 1:].mean(0))
+        if TASK != "teach":
+            L = RHO * L + np.sqrt(1 - RHO ** 2) * rs.standard_normal((S, M)).astype(f32)
+    # exact credit backward; gradients accumulate psi (x) pre of record i - 1 with credit of record i
+    h = S // 2
+    Ge = xp.zeros((DEPTH, N, N), f32)
+    be = xp.zeros((DEPTH, N), f32); bx = [xp.zeros((DEPTH, N), f32), xp.zeros((DEPTH, N), f32)]
+    Gx = [xp.zeros((DEPTH, N, N), f32), xp.zeros((DEPTH, N, N), f32)]
+    num = xp.zeros(DEPTH, f32); se = xp.zeros(DEPTH, f32); sx = xp.zeros(DEPTH, f32)
+    gn = xp.zeros((S, DEPTH, N), f32)
+    F = xp.zeros((S, DEPTH, N), f32)   # sum_i' >= i ELAM^(i' - i) Back(i'): the eligibility trace, reversed
+    for i in range(TR - 1, 0, -1):
+        a, z = rec_a[i], rec_z[i].astype(f32)
+        zl = z[:, :-1, None, :]
+        D = sig((a[:, 1:, :, None] + W[None, :-1] * (1 - zl)) / NOISE) - sig((a[:, 1:, :, None] - W[None, :-1] * zl) / NOISE)
+        ao = rec_ao[i]
+        Do = sig((ao[:, :, None] + Wo[None] * (1 - z[:, -1, None, :])) / NOISE) \
+            - sig((ao[:, :, None] - Wo[None] * z[:, -1, None, :]) / NOISE)
+        g = xp.empty_like(gn)
+        g[:, -1] = xp.einsum("skj,sk->sj", Do, rec_L[i])
+        g[:, :-1] = xp.einsum("slkj,slk->slj", D, gn[:, 1:])
+        gn = g
+        e = rec_bk[i]
+        num += (e * g).sum((0, 2)); se += (e * e).sum((0, 2)); sx += (g * g).sum((0, 2))
+        ap = rec_a[i - 1]
+        pz = sig(ap / NOISE)
+        psi = pz * (1 - pz) / NOISE
+        zp = rec_z[i - 1].astype(f32)
+        pre = xp.concatenate([rec_x[i - 1].astype(f32)[:, None], zp[:, :-1]], 1)   # (S, DEPTH, N)
+        F = e + ELAM * F
+        Ge += xp.einsum("slk,slj->lkj", F * psi, pre)
+        be += (F * psi).sum(0); bx[0] += (g * psi)[:h].sum(0); bx[1] += (g * psi)[h:].sum(0)
+        Gx[0] += xp.einsum("slk,slj->lkj", (g * psi)[:h], pre[:h])
+        Gx[1] += xp.einsum("slk,slj->lkj", (g * psi)[h:], pre[h:])
+
+    def cos(u, v):
+        return (u * v).sum((1, 2)) / (xp.sqrt((u * u).sum((1, 2)) * (v * v).sum((1, 2))) + 1e-12)
+    Gxa = Gx[0] + Gx[1]
+
+    def cosb(u, v):
+        return (u * v).sum(1) / (xp.sqrt((u * u).sum(1) * (v * v).sum(1)) + 1e-12)
+    out = np.stack([xp.asnumpy(v) if xp is not np else v for v in
+                    (num / xp.sqrt(se * sx + 1e-12), cos(Ge, Gxa), cos(Gx[0], Gx[1]), rec_z.mean((0, 1, 3), dtype=f32), cosb(be, bx[0] + bx[1]), cosb(bx[0], bx[1]))], 1)
+    return out    # (DEPTH, 3): layer 0 = first hidden (deepest from the outputs)
+
+
+if __name__ == "__main__":
+    methods = (sys.argv[1] if len(sys.argv) > 1 else "src,relaymix,live").split(",")
+    print(f"chain toy [{xp.__name__}] WIRE {WIRE} DEPTH {DEPTH} N {N} M {M} S {S} steps {STEPS} RHO {RHO} "
+          f"seeds {SEEDS} R {R} NCAR {NCAR}", flush=True)
+    show = sorted(set(DEPTH - 1 - k for k in (0, 1, 2, 4, 8, 16, 32, 64, 128) if k < DEPTH))
+    print("layers below the top:  " + "  ".join(f"{DEPTH - 1 - l:>4d}" for l in show))
+    for m in methods:
+        t0 = time.time()
+        rs = np.mean([run(m, s) for s in range(SEEDS)], 0)
+        for k, name in enumerate(("corr", "gradcos", "ceiling", "rate", "biascos", "biasceil")):
+            if k in (2, 3, 5) and m != methods[0]:
+                continue
+            print(f"{m:8s} {name:8s}  " + "  ".join(f"{rs[l, k]:+.2f}" for l in show), flush=True)
+        print(f"         ({time.time() - t0:.0f}s)", flush=True)
