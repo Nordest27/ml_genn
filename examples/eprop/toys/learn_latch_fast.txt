@@ -1,0 +1,10 @@
+latch fast-task toy  writers 32 latches 16 readers 32  T 200  P_C 0.0167 P_R 0.2 P_Q 0.05  LAM 0.99  batches 1500 x 16  eta 0.01  seeds 8
+accuracy (last 20%): reactive steps | memory steps (reactive-only ~1.0 | 0.5)
+oracle     0.954+-0.000 | 0.943+-0.000   (memory first 25: 0.579+-0.012)
+frozen     0.973+-0.000 | 0.508+-0.003   (memory first 25: 0.496+-0.003)
+out        0.976+-0.001 | 0.567+-0.016   (memory first 25: 0.497+-0.003)
+tag        0.960+-0.001 | 0.802+-0.007   (memory first 25: 0.497+-0.003)
+tagsepg    0.956+-0.001 | 0.808+-0.007   (memory first 25: 0.496+-0.003)
+out+L      0.979+-0.001 | 0.587+-0.013   (memory first 25: 0.497+-0.003)
+tag+L      0.955+-0.001 | 0.840+-0.015   (memory first 25: 0.496+-0.002)
+tagsepg+L  0.956+-0.001 | 0.839+-0.016   (memory first 25: 0.496+-0.002)
