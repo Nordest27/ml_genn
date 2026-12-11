@@ -25,6 +25,8 @@ Delta_kj(t) = expected effect of z_j(t) = 1 vs 0 on latch k's switch at t + 1 in
              the writers' Jacobian to that action is the flip effect Delta_kj (exact here, learned on the device);
              credit_j(t) = sum_k sc_k(t) Delta_kj(t) is written into a trial-long trace (lambda 1) and judged by the
              end-of-trial delta = r - rbar, r = -L^2/2: dWin_ji = delta sum_t credit_j psi_j x_i (no readout Jacobian)
+   tagd{lam} tag with the device's running-mean tag: the write at t is weighted lam^(T-1-t) at the read (the
+             device's jacobian_tag_decay; tag = held for the whole trial)
    actg      act with the score's division dropped, sc = s' - P (the decision's own uncertainty P(1-P) gates it:
              near-certain hold steps write ~nothing; biased like spike_write_kappa)
    actev     act with only the switch steps written (s' != s): the event-only form, biased like spike_write
@@ -108,7 +110,7 @@ def run(args):
             pw = sig((x[:, t] @ Win.T + bw) / NOISE)
             zw = (rng.random((B, HW)) < pw).astype(float)
             a = zw @ Wl.T + bl
-            if arm in ("tag", "tagsep", "tagsepg", "out") or arm.startswith("mix"):
+            if arm in ("tag", "tagsep", "tagsepg", "out") or arm.startswith("mix") or arm.startswith("tagd"):
                 dl.append(flip_effect(s, a, zw, Wl))
             if arm in ("act", "actev", "actg"):
                 P = np.where(s == 0, sig((a - TH_ON) / NOISE), 1 - sig((-a - TH_OFF) / NOISE))
@@ -163,8 +165,12 @@ def run(args):
                 dl = np.stack(dl, 1)                             # (B, T, HW, HL)
                 c_out = np.einsum("bjk,bk->bj", dl[:, -1], Ck)[:, None, :] * np.ones((1, T, 1))
                 c_tag = np.einsum("btjk,bk->btj", dl, Ck)
+                if arm.startswith("tagd"):
+                    c_tag = c_tag * (float(arm[4:]) ** np.arange(T - 1, -1, -1))[None, :, None]
                 G = {"out": np.einsum("btj,btj,bti->ji", c_out, psi, x),
                      "tag": np.einsum("btj,btj,bti->ji", c_tag, psi, x)}
+                if arm.startswith("tagd"):
+                    G[arm] = G["tag"]
                 if arm in ("tagsep", "tagsepg"):
                     tagc = np.einsum("bjk,bk->bj", dl.sum(1), Ck)            # sum_k tag_kj C_k
                     gate = np.abs(dl).sum(3) if arm == "tagsepg" else 1.0   # (B, T, HW): reach into the latches

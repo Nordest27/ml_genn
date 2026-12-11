@@ -1,0 +1,22 @@
+# TOY_TH_OFF=3.5, decaying (device running-mean) tags
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+tagd0.99 0.550+-0.018 -> 0.870+-0.012
+tagd0.999 0.552+-0.018 -> 0.872+-0.012
+tagd0.99+L 0.626+-0.017 -> 0.959+-0.004
+tagd0.999+L 0.625+-0.018 -> 0.955+-0.005
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+tagd0.99 0.512+-0.009 -> 0.709+-0.019
+tagd0.999 0.520+-0.009 -> 0.717+-0.017
+tagd0.99+L 0.547+-0.014 -> 0.883+-0.014
+tagd0.999+L 0.548+-0.013 -> 0.875+-0.014
+
+== hold D 160   accuracy: first 50 batches -> last 20%
+tagd0.99 0.495+-0.008 -> 0.538+-0.009
+tagd0.999 0.500+-0.009 -> 0.565+-0.010
+tagd0.99+L 0.506+-0.006 -> 0.678+-0.018
+tagd0.999+L 0.512+-0.009 -> 0.658+-0.012
+
+[exited with code 0]
