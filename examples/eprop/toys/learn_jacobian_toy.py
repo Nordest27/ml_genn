@@ -40,6 +40,8 @@ ARMS = ("jac", "fa", "jac+fa", "frozen")
 TAU = 2000        # EMA horizon of the measured links (network is changing)
 SB_EVERY = 20     # recompute Sbar every SB_EVERY steps
 WMAX = 4.0
+import os
+SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feedback alignment need sign freedom?
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
@@ -198,7 +200,7 @@ def run(args):
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
                 dW = (Ls * psi).T @ zprev[src] / B
                 W += eta * dW * m
-                np.clip(W, 0.0, WMAX, out=W)
+                np.clip(W, -WMAX if SIGNED else 0.0, WMAX, out=W)   # TOY_SIGNED=1: no sign constraint (Dale off)
                 if src == tgt:
                     np.fill_diagonal(W, 0.0)
         if (t + 1) % WIN == 0:
