@@ -697,11 +697,35 @@ class EPropCompiler(Compiler):
             wum.append_synapse_dynamics("\nif (g != 0.0) {\n" + flip + "addToPre(jd * JacC_post);\n}\n")
         compile_state.jac_back_connections.append(conn)
 
+    def _jac_relay_plan(self, network: Network):
+        """jacobian_relay: for every relay population, the populations its links come from (its forward targets one step
+        closer to a source: distance by the forward connections between jacobian populations, sources at 0) and its
+        number of incoming carrier links (the carrier normaliser)."""
+        rule = lambda p: self.rule_for(p) if type(p.neuron) in _JAC_NEURONS else None
+        pops = [p for p in network.populations if rule(p) is not None and (rule(p).jacobian or rule(p).jacobian_source)]
+        edges = [(c.source(), c.target()) for c in network.connections
+                 if not (c.is_feedback or any(getattr(c, a, False) for a in self._SPECIAL_CONNS))
+                 and c.source() in pops and c.target() in pops and rule(c.source()).jacobian]
+        dist = {p: (0 if rule(p).jacobian_source else np.inf) for p in pops}
+        for _ in range(len(pops)):
+            for a, b in edges:
+                dist[a] = min(dist[a], dist[b] + 1)
+        plan = {}
+        for h in pops:
+            if rule(h).jacobian and rule(h).jacobian_relay:
+                frm = sorted({b for a, b in edges if a is h and dist[b] == dist[h] - 1}, key=lambda p: p.name)
+                if not frm:
+                    raise ValueError(f"jacobian_relay: {h.name} has no forward target closer to a source")
+                plan[h] = frm
+        return plan
+
     def _add_jac_feedback(self, network: Network):
         """rule.jacobian = r: r random links per neuron of every jacobian population from every jacobian_source
         population (without replacement, at most its size; seeded by the population names). Two groups on the same
         links: the learned one (weights B, start 0) sends B L_pre into ISynC and learns by NLMS; a weightless twin
-        sends L_pre^2 into ISynNL (the NLMS normaliser)."""
+        sends L_pre^2 into ISynNL (the NLMS normaliser). jacobian_relay: the links come from the populations one step
+        closer to a source instead (their carriers JacL), and a third twin sends the carriers themselves into ISynCar
+        (the neuron's own carrier)."""
         from ...connectivity import Explicit
         made = {c.name for c in network.connections if getattr(c, "is_jac_fb", False)}
         rule = lambda p: self.rule_for(p) if type(p.neuron) in _JAC_NEURONS else None
@@ -711,10 +735,12 @@ class EPropCompiler(Compiler):
             raise ValueError("jacobian: no jacobian_source population (the outputs the feedback links come from)")
         if hidden and self.full_batch_size != 1 and not self.independent_batch:
             raise NotImplementedError("jacobian: the feedback links learn per step - batch 1 or independent_batch")
+        plan = self._jac_relay_plan(network) if any(rule(h).jacobian_relay for h in hidden) else {}
+        self._jac_relay_from = plan
         new = []
         for h in hidden:
             r, n_h = int(rule(h).jacobian), int(np.prod(h.shape))
-            for s in sources:
+            for s in plan.get(h, sources):
                 name = f"JacFb_{s.name}_{h.name}"
                 if name in made:
                     continue
@@ -724,15 +750,18 @@ class EPropCompiler(Compiler):
                 rng = np.random.default_rng(seed)
                 pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
                 post = np.repeat(np.arange(n_h), k)
-                new.append((s, h, name, pre, post))
+                new.append((s, h, name, pre, post, h in plan))
         if new:
             with network:
-                for s, h, name, pre, post in new:
-                    for twin in (False, True):
-                        c = Connection(s, h, Explicit(pre, post, 0.0), name=name + ("_n" if twin else ""))
+                for s, h, name, pre, post, relay in new:
+                    for twin in ((False, True, "car") if relay else (False, True)):
+                        suffix = {False: "", True: "_n", "car": "_r"}[twin]
+                        c = Connection(s, h, Explicit(pre, post, 0.0), name=name + suffix)
                         c.is_jac_fb = True
-                        c.jac_norm = twin
-            print(f"[jac_fb] {len(new)} feedback link groups")
+                        c.jac_norm = twin is True
+                        c.jac_car = twin == "car"
+                        c.jac_relay_pre = not rule(s).jacobian_source   # the pre is a relay carrier, not a source
+            print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan else ""))
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -931,6 +960,12 @@ StepRec[srI + 2] = PrevVal;
                                       "Beta_post": "Beta", "RpR_post": "RpR"})
         if getattr(conn, "is_jac_fb", False):
             compile_state.jac_fb_connections.append(conn)
+            relay_pre = getattr(conn, "jac_relay_pre", False)
+            if getattr(conn, "jac_car", False):   # jacobian_relay: the received carriers into ISynCar
+                return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                                "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                                "synapse_dynamics_code": "addToPost(PG_pre);"},
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
             if conn.jac_norm:   # the NLMS normaliser: sum of the linked sources' L^2 into ISynNL
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
@@ -947,7 +982,8 @@ StepRec[srI + 2] = PrevVal;
                            "addToPost(g * PG_pre);\n"
                            "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")},
                 param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": "JacCPrev"},
+                # the regressor two steps late: a source's JacCPrev (its L), a relay carrier's JacLReg
+                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": "JacLReg" if relay_pre else "JacCPrev"},
                 post_neuron_var_refs={"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev",
                                       "JacNLPrev_post": "JacNLPrev"})
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
@@ -1098,9 +1134,14 @@ StepRec[srI + 2] = PrevVal;
             if pop_rule.jacobian or pop_rule.jacobian_source:
                 if type(pop.neuron) not in _JAC_NEURONS:
                     raise NotImplementedError("jacobian supports ALIF, PlateauALIF and LatchLIF neurons only")
+                relay_norm = None
+                if pop_rule.jacobian and pop_rule.jacobian_relay:   # the carrier: sum of the received / sqrt(count)
+                    frm = getattr(self, "_jac_relay_from", {}).get(pop, [])
+                    n_in = sum(min(int(pop_rule.jacobian), int(np.prod(f.shape))) for f in frm)
+                    relay_norm = 1.0 / np.sqrt(max(n_in, 1))
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
-                                          decay=pop_rule.jacobian_source_decay)
+                                          decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
@@ -1374,7 +1415,8 @@ StepRec[srI + 2] = PrevVal;
         for c in getattr(compile_state, "pivot_shadow_connections", []):
             connection_populations[c].pre_target_var = "ISynRp"
         for c in getattr(compile_state, "jac_fb_connections", []):
-            connection_populations[c].post_target_var = "ISynNL" if c.jac_norm else "ISynC"
+            connection_populations[c].post_target_var = ("ISynCar" if getattr(c, "jac_car", False)
+                                                         else "ISynNL" if c.jac_norm else "ISynC")
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):

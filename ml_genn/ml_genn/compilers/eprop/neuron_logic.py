@@ -552,7 +552,7 @@ def add_bernoulli_score(model_copy):
         """)
 
 
-def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99):
+def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, relay_norm=None):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
     Every jacobian neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A)
     (very negative while refractory: no flip possible), its noise amplitude JacSig, whether it spiked last step (JacZ,
@@ -601,6 +601,11 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99):
             model_copy.add_var(v, "scalar", 0.0)
         for v in ("ISynJ", "ISynC", "ISynNL"):
             model_copy.add_additional_input_var(v, "scalar", 0.0)
+        if relay_norm is not None:   # jacobian_relay: publish a carrier (the normalised sum of the received carriers)
+            for v in ("JacL", "JacLOld", "JacLReg"):
+                model_copy.add_var(v, "scalar", 0.0)
+            model_copy.add_additional_input_var("ISynCar", "scalar", 0.0)
+            code += ["JacLReg = JacLOld;", "JacLOld = JacL;", f"JacL = ISynCar * {float(relay_norm)!r};"]
         code += ["JacSCC += JacCPrev * JacCPrev;", "JacSBB += ISynJ * ISynJ;", "JacSCB += JacCPrev * ISynJ;",
                  "JacC = ISynC;", "JacBack = ISynJ;", "JacNLPrev = JacNL;", "JacNL = ISynNL;",
                  "PG = JacBack;" if credit == "back" else "PG = JacC;"]

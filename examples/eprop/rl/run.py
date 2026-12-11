@@ -423,7 +423,7 @@ def jacobian_debug(compiled_net, ep, every=10):
                   f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}",
                   flush=True)
     for c, sg in compiled_net.connection_populations.items():
-        if getattr(c, "is_jac_fb", False) and not c.jac_norm:
+        if getattr(c, "is_jac_fb", False) and not c.jac_norm and not getattr(c, "jac_car", False):
             sg.vars["g"].pull_from_device()
             print(f"[jac] ep {ep} {c.name}: |B| {np.abs(np.asarray(sg.vars['g'].values)).mean():.3g}", flush=True)
 

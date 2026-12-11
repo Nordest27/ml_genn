@@ -665,6 +665,13 @@ class HiddenRuleConfig:
                                      # synapses INTO it learns with the plateau switch eligibility instead of the spike
                                      # one: JacE <- d JacE + (1 - d) PSlope ZFilter (PSlope = dP/dV, d =
                                      # jacobian_tag_decay; 0: instantaneous), RLTrace += JacE PG (the latch's credit)
+    jacobian_relay: bool = False     # (2026-12-11, user: no wiring from the outputs; toys/jac_depth_toy.py "relay") the
+                                     # feedback links of this population come from the populations ONE STEP CLOSER to
+                                     # the sources (its forward targets with a smaller distance to a source), not from
+                                     # the sources: each neuron's r links read those neurons' carriers (a source's
+                                     # carrier is its L), and the neuron publishes its own carrier, the normalised sum
+                                     # of the carriers it receives (a random projection of L, one step older per hop).
+                                     # B learns by the same NLMS on its carriers.
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
@@ -999,6 +1006,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_tag_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
+        if self.jacobian_relay and not self.jacobian:
+            raise ValueError("jacobian_relay needs jacobian (the number of links per neuron)")
         if self.jacobian_latch_learn and self.eprop == 0:
             raise ValueError("jacobian_latch_learn replaces the e-prop eligibility: set eprop")
         if self.spike_back_signal not in ("spike", "score"):
