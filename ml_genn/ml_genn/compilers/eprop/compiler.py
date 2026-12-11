@@ -1011,6 +1011,14 @@ StepRec[srI + 2] = PrevVal;
             compile_state.jac_fb_connections.append(conn)
             relay_pre = getattr(conn, "jac_relay_pre", False)
             gate_kind = self.rule_for(target_pop).jacobian_relay_gate if self.rule_for(target_pop).jacobian_relay else ""
+            # timing of the NLMS step (read at step s+1, post values from the end of step s). From a source: Back(s) and
+            # C(s-1) both carry L(s-2) = the source's JacCPrev. From a relay carrier (one hop more): Back(s) and C(s)
+            # both carry L(s-2) = the carrier's JacLOld, so the error is Back - C with this step's NL and the gate of
+            # step s (fix 2026-12-11: JacCPrev / JacLReg was one step off, exactly 0 with a pulsed L as in snake)
+            relay_al = relay_pre and self.rule_for(target_pop).jacobian_relay and not self.rule_for(target_pop).jacobian_chain
+            reg_pre = "JacLOld" if relay_al else ("JacLReg" if relay_pre else "JacCPrev")
+            post_refs = ({"JacBack_post": "JacBack", "JacCPrev_post": "JacC", "JacNLPrev_post": "JacNL"} if relay_al
+                         else {"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev", "JacNLPrev_post": "JacNLPrev"})
             if gate_kind:
                 # one random gate per link per step, a hash of (pre, post, step, group pair): identical in the twin
                 # groups (same links), nothing stored. JG(k): the gate of step n - k
@@ -1042,12 +1050,10 @@ StepRec[srI + 2] = PrevVal;
                            "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
                                                     ("JacNLPrev_post", "scalar")],
                            "synapse_dynamics_code": (
-                               gate("jg0", 0) + gate("jg2", 2) + "addToPost(jg0 * g * PG_pre);\n"
-                               "g += Eta * (JacBack_post - JacCPrev_post) * jg2 * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")},
+                               gate("jg0", 0) + gate("jgr", 1 if relay_al else 2) + "addToPost(jg0 * g * PG_pre);\n"
+                               "g += Eta * (JacBack_post - JacCPrev_post) * jgr * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")},
                     param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                    pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": "JacLReg" if relay_pre else "JacCPrev"},
-                    post_neuron_var_refs={"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev",
-                                          "JacNLPrev_post": "JacNLPrev"})
+                    pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
             if getattr(conn, "jac_car", False):   # jacobian_relay: the received carriers into ISynCar
                 if self.rule_for(target_pop).jacobian_relay_pick:   # only the slot the neuron drew this step (g = slot)
                     return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -1078,10 +1084,7 @@ StepRec[srI + 2] = PrevVal;
                            "addToPost(g * PG_pre);\n"
                            "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")},
                 param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                # the regressor two steps late: a source's JacCPrev (its L), a relay carrier's JacLReg
-                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": "JacLReg" if relay_pre else "JacCPrev"},
-                post_neuron_var_refs={"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev",
-                                      "JacNLPrev_post": "JacNLPrev"})
+                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],

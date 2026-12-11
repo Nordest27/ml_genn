@@ -605,7 +605,9 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
             for v in ("JacL", "JacLOld", "JacLReg"):
                 model_copy.add_var(v, "scalar", 0.0)
             model_copy.add_additional_input_var("ISynCar", "scalar", 0.0)
-            code += ["JacLReg = JacLOld;", "JacLOld = JacL;", f"JacL = ISynCar * {float(relay_norm)!r};"]
+            model_copy.add_var("JacSLL", "scalar", 0.0)   # debug: running sum of the carrier^2 (RL_JAC_DEBUG)
+            code += ["JacLReg = JacLOld;", "JacLOld = JacL;", f"JacL = ISynCar * {float(relay_norm)!r};",
+                     "JacSLL += JacL * JacL;"]
             if relay_pick:   # relay pick: draw next step's carrier slot (the carrier synapses read it)
                 model_copy.add_var("JacPick", "scalar", 0.0)
                 code += [f"JacPick = fmin(floor(gennrand_uniform() * {int(relay_pick)}), {float(relay_pick - 1)!r});"]

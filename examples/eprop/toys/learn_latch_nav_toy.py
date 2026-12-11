@@ -84,23 +84,31 @@ def run(args):
     seed, batches, eta, arm = args
     learn_l = arm.endswith("+L")
     arm = arm[:-2] if learn_l else arm
+    CH = arm.startswith("chan")
+    HLc = 2 * ND if CH else HL
     rng = np.random.default_rng(seed)
-    NU = NIN + HL                                          # writer inputs: x and the latch states
+    NU = NIN + HLc                                          # writer inputs: x and the latch states
     Win = rng.normal(0, 1.2, (HW, NU)); bw = rng.normal(-2.5, 0.3, HW)
     Wl = rng.normal(0, 1.2, (HL, HW)) * (rng.random((HL, HW)) < 0.3); bl = rng.normal(-0.5, 0.2, HL)
     mask_l = Wl != 0
     NRX = NIN
-    Wrs = rng.normal(0, 1.0, (HR, HL)); Wrx = rng.normal(0, 0.8, (HR, NRX)); br = rng.normal(-1.0, 0.2, HR)
+    Wrs = rng.normal(0, 1.0, (HR, HLc)); Wrx = rng.normal(0, 0.8, (HR, NRX)); br = rng.normal(-1.0, 0.2, HR)
     Wo = rng.normal(0, 0.3, (HR, NA))
     rng = np.random.default_rng(10_000 + seed)
     pa = rng.integers(0, K + 1, (B, 2))
     d = respawn(rng, pa) if ALLO else spawn(rng, B)
-    s = np.zeros((B, HL)); last = rng.integers(0, 4, B)
+    s = np.zeros((B, HLc)); last = rng.integers(0, 4, B)
     cv, ch, ca = [], [], []
+    if CH:   # channel latches (user 2026-12-11): 2 latches (dx, dy) of ND channels; choice stay / set channel i
+        Wc = rng.normal(0, 0.5, (2, ND + 1, HW)); bc = np.zeros((2, ND + 1)); bc[:, 0] = 2.0
+        cl = rng.integers(0, ND, (B, 2))
+        ec = np.zeros((B, 2, ND + 1, HW)); ewc = np.zeros((B, 2, HW, NU))
     hv = nv = hh = nh = apples = 0
     for it in range(batches):
         GWin = np.zeros_like(Win); GWl = np.zeros_like(Wl); GWrs = np.zeros_like(Wrs); GWrx = np.zeros_like(Wrx)
         GWo = np.zeros_like(Wo)
+        if CH:
+            GWc = np.zeros_like(Wc); GWin = np.zeros_like(Win)
         E = np.zeros((B, HL, HW, NU)) if arm == "tag" else None
         Tt = np.zeros((B, HL, HW)); ew = np.zeros((B, HW, NU)); S = np.zeros((B, HL, HW))
         hist = []
@@ -124,12 +132,24 @@ def run(args):
             pw = sig((u @ Win.T + bw) / NOISE)
             zw = (rng.random((B, HW)) < pw).astype(float)
             psi_w = pw * (1 - pw) / NOISE
+            if CH:
+                lg = (np.einsum("lij,bj->bli", Wc, zw) + bc[None]) / NOISE          # (B, 2, ND + 1)
+                pc = np.exp(lg - lg.max(2, keepdims=True)); pc /= pc.sum(2, keepdims=True)
+                chz = (rng.random((B, 2, 1)) < np.cumsum(pc, 2)).argmax(2)          # 0 stay, i + 1 set i
+                cl = np.where(chz > 0, chz - 1, cl)
+                onec = np.zeros((B, 2, ND + 1)); onec[np.arange(B)[:, None], np.arange(2)[None], chz] = 1
+                sc = (onec - pc) / NOISE                                             # d log p / d logit
+                ec = LAM * ec + sc[..., None] * zw[:, None, None, :]
+                gwz = np.einsum("bli,lij->blj", sc, Wc)                              # d log p / d z_w
+                ewc = LAM * ewc + (gwz * psi_w[:, None, :])[..., None] * u[:, None, None, :]
+                s = np.zeros((B, HLc)); s[np.arange(B), cl[:, 0]] = 1; s[np.arange(B), ND + cl[:, 1]] = 1
+            sL = np.zeros((B, HL)) if CH else s
             a = zw @ Wl.T + bl
             up = a[:, None, :] + Wl.T[None] * (1 - zw)[:, :, None]
             dn = a[:, None, :] - Wl.T[None] * zw[:, :, None]
-            dlt = p_on(s[:, None, :], up) - p_on(s[:, None, :], dn)
+            dlt = p_on(sL[:, None, :], up) - p_on(sL[:, None, :], dn)
             son, soff = sig((a - TH_ON) / NOISE), sig((-a - TH_OFF) / NOISE)
-            slope = np.where(s == 0, son * (1 - son), soff * (1 - soff)) / NOISE
+            slope = np.where(sL == 0, son * (1 - son), soff * (1 - soff)) / NOISE
             if arm == "bptt":
                 pers = (1 - soff) - son                                       # dE[s(t)] / ds(t-1)
                 hu = u @ Win.T + bw                                           # writers' drive; latch inputs NIN..
@@ -137,7 +157,8 @@ def run(args):
                 dw_ = sig((hu[:, :, None] + Wsl[None] * (1 - s)[:, None, :]) / NOISE) \
                     - sig((hu[:, :, None] - Wsl[None] * s[:, None, :]) / NOISE)   # (B, HW, HL): s(t-1) -> writer at t
             s_prev = s
-            s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
+            if not CH:
+              s = (rng.random((B, HL)) < p_on(s, a)).astype(float)
             if GROUP > 1:   # exclusion latches (user 2026-12-11): a latch switching on resets the rest of its group
                 new = ((s == 1) & (s_prev == 0)).reshape(B, HL // GROUP, GROUP)
                 win = (new * rng.random(new.shape)).argmax(2)                      # one newcomer per group wins
@@ -174,7 +195,12 @@ def run(args):
                 ru = ar[:, :, None] + Wrs[None] * (1 - s)[:, None, :]
                 rd = ar[:, :, None] - Wrs[None] * s[:, None, :]
                 Ck = np.einsum("brk,br->bk", sig(ru / NOISE) - sig(rd / NOISE), Cr)
-                if arm == "bptt":
+                if CH:   # the held channel's value relative to the latch's mean channel credit, into the choice traces
+                    Ck2 = Ck.reshape(B, 2, ND)
+                    Rv = Ck2[np.arange(B)[:, None], np.arange(2)[None], cl] - Ck2.mean(2)          # (B, 2)
+                    GWc += np.einsum("bl,blij->lij", Rv, ec)
+                    GWin += np.einsum("bl,blji->ji", Rv, ewc)
+                elif arm == "bptt":
                     hist.append((dlt, pers, dw_, Ck, psi_w, u, slope, zw))
                 elif arm == "out":
                     GWin += (np.einsum("bjk,bk->bj", dlt, Ck) * psi_w).T @ u
@@ -195,6 +221,8 @@ def run(args):
                 pa = npa
             else:
                 d = d - MOVES[act]
+                if CH and arm == "chan":   # built-in shift: the channels move with the agent (efference)
+                    cl = np.clip(cl - MOVES[act], 0, ND - 1)
             eat = (d == 0).all(1)
             apples += eat.sum()
             if eat.any():
@@ -216,6 +244,8 @@ def run(args):
         Wo += eta * unit(GWo); Wrs += eta * unit(GWrs); Wrx += eta * unit(GWrx)
         if arm not in ("frozen", "oracle"):
             Win += eta * unit(GWin)
+            if CH:
+                Wc += eta * unit(GWc)
             if learn_l:
                 Wl += eta * unit(GWl) * mask_l
         if (it + 1) % 25 == 0:

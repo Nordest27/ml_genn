@@ -419,13 +419,21 @@ def jacobian_debug(compiled_net, ep, every=10):
                 gp.vars[k].values = np.zeros_like(gp.vars[k].values)
                 gp.vars[k].push_to_device()
             n = max(1, int(np.size(gp.vars["JacSCC"].values)))
+            extra = ""
+            if "JacSLL" in gp.vars:   # relay carriers: sum of L^2 per neuron since the last print
+                gp.vars["JacSLL"].pull_from_device()
+                extra = f"  sum carrier^2 {float(np.mean(gp.vars['JacSLL'].values)):.3g}"
+                gp.vars["JacSLL"].values = np.zeros_like(gp.vars["JacSLL"].values)
+                gp.vars["JacSLL"].push_to_device()
             print(f"[jac] ep {ep} {gp.name}: sum C^2 {v['JacSCC'] / n:.3g}  sum Back^2 {v['JacSBB'] / n:.3g} "
-                  f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}",
+                  f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}{extra}",
                   flush=True)
     for c, sg in compiled_net.connection_populations.items():
         if getattr(c, "is_jac_fb", False) and not c.jac_norm and not getattr(c, "jac_car", False):
             sg.vars["g"].pull_from_device()
-            print(f"[jac] ep {ep} {c.name}: |B| {np.abs(np.asarray(sg.vars['g'].values)).mean():.3g}", flush=True)
+            _gv = np.asarray(sg.vars['g'].values)
+            print(f"[jac] ep {ep} {c.name}: |B| {np.abs(_gv).mean():.3g} max {np.abs(_gv).max():.3g} n {_gv.size} "
+                  f"nan {int(np.isnan(_gv).sum())}", flush=True)
 
 
 def build_compiled_network(connectivity_type="fixed"):
