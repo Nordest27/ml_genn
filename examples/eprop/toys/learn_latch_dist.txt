@@ -1,0 +1,37 @@
+# TOY_TH_OFF=3.5, TOY_DIST=0.05
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+out      0.510+-0.005 -> 0.504+-0.002
+tag      0.516+-0.008 -> 0.846+-0.022
+tag+L    0.559+-0.015 -> 0.961+-0.005
+tagsepg+L 0.556+-0.016 -> 0.962+-0.008
+act      0.487+-0.004 -> 0.561+-0.032
+act+L    0.492+-0.006 -> 0.832+-0.020
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+out      0.513+-0.004 -> 0.501+-0.002
+tag      0.510+-0.006 -> 0.669+-0.018
+tag+L    0.521+-0.008 -> 0.880+-0.016
+tagsepg+L 0.525+-0.009 -> 0.888+-0.021
+act      0.509+-0.004 -> 0.505+-0.004
+act+L    0.512+-0.005 -> 0.628+-0.031
+
+# TOY_TH_OFF=3.5, TOY_DIST=0.1
+latch source learning toy  writers 32 latches 16  cue 5  batches 3000 x 16  eta 0.01  seeds 8
+
+== hold D 40   accuracy: first 50 batches -> last 20%
+out      0.496+-0.005 -> 0.510+-0.004
+tag      0.514+-0.008 -> 0.854+-0.019
+tag+L    0.544+-0.017 -> 0.963+-0.006
+tagsepg+L 0.533+-0.014 -> 0.966+-0.006
+act      0.488+-0.007 -> 0.563+-0.028
+act+L    0.495+-0.008 -> 0.780+-0.028
+
+== hold D 80   accuracy: first 50 batches -> last 20%
+out      0.503+-0.007 -> 0.499+-0.002
+tag      0.504+-0.008 -> 0.672+-0.019
+tag+L    0.506+-0.009 -> 0.894+-0.017
+tagsepg+L 0.502+-0.005 -> 0.888+-0.020
+act      0.499+-0.009 -> 0.504+-0.003
+act+L    0.500+-0.008 -> 0.565+-0.030
