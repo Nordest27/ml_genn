@@ -39,7 +39,10 @@ import sys
 import numpy as np
 from multiprocessing import Pool
 
-NIN, HW, HL = 8, 32, 16
+DIST = float(os.environ.get("TOY_DIST", 0.0))   # distractors (user 2026-12-11: inputs overwrite the latches all the
+# time, the latches must learn which input matters): 8 more channels; bursts of a random label (one of two 4-channel
+# groups at rate 0.6 for TC steps) start with probability DIST per step over the whole trial, cue window included
+NIN, HW, HL = (16 if DIST > 0 else 8), 32, 16
 TC, NOISE, NOISE_O, TH_ON = 5, 0.4, 0.3, 1.5
 TH_OFF = float(os.environ.get("TOY_TH_OFF", 2.5))   # larger: stickier latches (fewer hold-time losses)
 R_KIND = os.environ.get("TOY_R", "l2")             # act reward: "l2" -L^2/2 | "logp" log p(correct)
@@ -103,6 +106,10 @@ def run(args):
         r_in = np.full((B, T, NIN), 0.02)
         for b in range(B):
             r_in[b, :TC, 4 * c[b]: 4 * c[b] + 4] = 0.6
+            if DIST > 0:
+                for t0 in np.nonzero(rng.random(T) < DIST)[0]:
+                    g = 8 + 4 * int(rng.integers(0, 2))
+                    r_in[b, t0:t0 + TC, g:g + 4] = 0.6
         x = (rng.random((B, T, NIN)) < r_in).astype(float)
         s = np.zeros((B, HL))
         zs, ps, dl, sl, acred = [], [], [], np.zeros((B, HL, HW)), []
