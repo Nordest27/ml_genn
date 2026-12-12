@@ -84,7 +84,7 @@ def run(method, seed):
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
-    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern")   # links into the unit vector U = [L, C or carrier]
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern", "relayk")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -104,6 +104,17 @@ def run(method, seed):
                 else:                                   # relay: the next layer's carriers (top layer: the outputs)
                     pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
                 uidx[l, j] = rng.choice(pool, RL, replace=False)
+        if method == "relayk":   # user 2026-12-12 (credit embeddings): K independent relay channels per neuron, each with its
+            # own random sparse links into the SAME channel of the layer above (top: R random outputs' L); the neuron's B
+            # reads all K x R gated links jointly to predict its one Back (local: its own links, its own Back)
+            KCH = int(E("TOY_K", 2))
+            uidxk = np.zeros((DEPTH, N, KCH, RL), int)
+            for l in range(DEPTH):
+                for j in range(N):
+                    for c in range(KCH):
+                        pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
+                        uidxk[l, j, c] = rng.choice(pool, RL, replace=False)
+            nreg = KCH * RL
     links = np.zeros((DEPTH, N, nreg))
     rsrc = np.zeros((DEPTH, N, NCAR, 2), int)
     rcar = rng.integers(0, NCAR, (DEPTH, N, NCAR, 2))
@@ -130,6 +141,9 @@ def run(method, seed):
     if gen:
         uidx = xp.asarray(uidx)
         car1 = xp.zeros((S, DEPTH, N), f32)
+        if method == "relayk":
+            uidxk = xp.asarray(uidxk)
+            car1 = xp.zeros((S, DEPTH, N, KCH), f32)
         P_al = xp.zeros((S, DEPTH, N), f32)
         T_al = None
     same = xp.asarray(sp[1:, :, None] == sp[:-1, None, :], dtype=f32)          # (DEPTH - 1, k, j) same specialty
@@ -269,6 +283,16 @@ def run(method, seed):
             car_prev, car = car, v.sum(-1) / np.sqrt(2)
             Cn = (B[None] * car_prev).sum(-1)
             reg = car_prev
+        elif method == "relayk":
+            reg = xp.stack([xp.concatenate([L, car1[..., c].reshape(S, -1)], 1)[:, uidxk[:, :, c]] for c in range(KCH)], 3)
+            gp = float(E("TOY_GP", 0.5))
+            gate = (gp * rs.standard_exponential(reg.shape)).astype(f32)
+            car1 = (reg * gate).sum(-1)                                  # (S, DEPTH, N, K)
+            if E("TOY_CCLIP"):
+                cc = float(E("TOY_CCLIP"))
+                car1 = cc * xp.tanh(car1 / cc)
+            reg = (reg * gate).reshape(S, DEPTH, N, -1)
+            Cn = (B[None] * reg).sum(-1)
         elif gen:
             pub = (P_al if method == "alpha" else C) if method in ("chain", "alpha") else car1     # what hidden units publish: their C (chain) or carrier (relay)
             U = xp.concatenate([L, pub.reshape(S, -1)], 1)
