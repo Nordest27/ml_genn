@@ -586,7 +586,7 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
                 model_copy.add_var("JacZBar", "scalar", 0.0)
                 expr = ("TdE * (jz - JacZBar)" if signal == "contrast" else "(jz - JacZBar)")
             zbar = (f"JacZBar = {decay!r} * JacZBar + {1.0 - decay!r} * jz;" if signal != "bern" else "")
-            pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {float(source_gain)!r} * ({expr}); {zbar} }}"
+            pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr if source_gain == 1.0 else f'{float(source_gain)!r} * ({expr})'}; {zbar} }}"
     model_copy.prepend_sim_code(pre)
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
