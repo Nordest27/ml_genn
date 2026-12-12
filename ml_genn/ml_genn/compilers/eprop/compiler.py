@@ -1036,10 +1036,11 @@ StepRec[srI + 2] = PrevVal;
                 seed = (int.from_bytes(f"{conn.source().name}->{target_pop.name}".encode()[-4:].ljust(4, b"\0"), "little")
                         + 2654435761 * jch) % (2 ** 24)   # a param (exact in float): the groups share one model and merge
 
-                def gate(var, k):   # inline: var = the gate of step n - k
+                def gate(var, k, salt=0):   # inline: var = the gate of step n - k (salt: an independent draw)
                     d = f"(-log({var}u))" if gate_kind == "exp" else f"(2.0 * {var}u)"
                     return (f"unsigned int {var}h = (id_pre * 73856093u) ^ (id_post * 19349663u) ^ "
-                            f"(((unsigned int)rint(t / dt) - {int(k)}u) * 83492791u) ^ ((unsigned int)JSeed * 2654435761u);\n"
+                            f"(((unsigned int)rint(t / dt) - {int(k)}u) * 83492791u) ^ ((unsigned int)JSeed * 2654435761u)"
+                            + (f" ^ {int(salt)}u" if salt else "") + ";\n"
                             f"{var}h = {var}h ^ ({var}h / 65536u); {var}h = {var}h * 2146121005u; "
                             f"{var}h = {var}h ^ ({var}h / 32768u); {var}h = {var}h * 2221713035u; "
                             f"{var}h = {var}h ^ ({var}h / 65536u);\n"
@@ -1062,7 +1063,8 @@ StepRec[srI + 2] = PrevVal;
                            "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
                                                     ("JacNLPrev_post", "scalar")],
                            "synapse_dynamics_code": (
-                               gate("jg0", 0) + gate("jgr", 1 if relay_al else 2) + "addToPost(jg0 * g * PG_pre);\n"
+                               gate("jg0", 0) + gate("jgr", 1 if relay_al else 2, 0x5bd1e995 if self.rule_for(target_pop).jacobian_relay_iv else 0)
+                               + "addToPost(jg0 * g * PG_pre);\n"
                                "g += Eta * (JacBack_post - JacCPrev_post) * jgr * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")},
                     param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta), "JSeed": float(seed)}, var_vals={"g": 0.0},
                     pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)

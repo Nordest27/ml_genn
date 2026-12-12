@@ -403,7 +403,11 @@ class HiddenRuleConfig:
                                      # cost x clip((r - f) / f, 0, 1), r the neuron's running rate (spike_cost_floor_tau).
                                      # Silence stops being absorbing (ALIF toy, D1000, lambda 1, 80k trials: |delta| cost
                                      # alone 1/3 seeds stable, 2/3 slowly silenced; + floor 0.02: 3/3 0.92-0.93, rates kept)
-    spike_cost_floor_tau: float = 1000.0   # ms, the running rate's time constant
+    spike_cost_floor_tau: float = 1000.0   # ms, the running rate's time constant (also spike_cost_band's)
+    spike_cost_band: Optional[Tuple[float, float]] = None   # (lo, hi) spikes per step (user 2026-12-12): a two-sided
+                                     # spike_cost_det - zero inside the band; above hi each spike is taxed (x clip((r -
+                                     # hi) / hi, 0, 1)), below lo each spike is rewarded (x -clip((lo - r) / lo, 0, 1)),
+                                     # r the neuron's running rate (spike_cost_floor_tau). Replaces spike_cost_floor
     eprop_mod: str = "td"            # eprop_broadcast's learning signal: "td" (the TD error) or "surprise": |delta| minus
                                      # its running mean, w += lr * eprop * (|delta| - mean|delta|) * lambda-trace(e):
                                      # writes made around surprising outcomes become more likely (salience storage).
@@ -686,6 +690,10 @@ class HiddenRuleConfig:
                                        # carrier, r gated links) with its own independent random links into the SAME
                                        # channel of the population above (from a source: its L); the neuron's B reads all
                                        # K r links jointly (one C, one NLMS normaliser, one Back). 1: the plain relay
+    jacobian_relay_iv: bool = False    # with jacobian_relay_gate (user 2026-12-12; toy TOY_IV): instrumental-variable NLMS - a
+                                       # link's B step uses a second, independent gate draw instead of the gate its
+                                       # regressor was delivered with, removing the errors-in-variables shrink of B from
+                                       # the gate noise (toy: deep credit size x2, direction 0.87 -> 0.92 at 4 below)
     jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
                                        # carriers (they compound ~16x in power per layer with exp gates); 0: off
     jacobian_credit_norm: float = 0.0  # >0 (user 2026-12-12, credit vanishing at depth; toy TOY_CSEND var): tau (steps) of
@@ -1033,6 +1041,13 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_credit_clip must be >= 0 and needs jacobian")
         if self.jacobian_relay_clip < 0 or (self.jacobian_relay_clip > 0 and not self.jacobian_relay):
             raise ValueError("jacobian_relay_clip must be >= 0 and needs jacobian_relay")
+        if self.spike_cost_band is not None:
+            object.__setattr__(self, "spike_cost_band", tuple(float(v) for v in self.spike_cost_band))
+            lo, hi = self.spike_cost_band
+            if not (0 < lo < hi) or self.spike_cost_det == 0 or self.spike_cost_floor:
+                raise ValueError("spike_cost_band (lo, hi): 0 < lo < hi, needs spike_cost_det, not with spike_cost_floor")
+        if self.jacobian_relay_iv and not self.jacobian_relay_gate:
+            raise ValueError("jacobian_relay_iv needs jacobian_relay_gate")
         if self.jacobian_relay_channels < 1 or (self.jacobian_relay_channels > 1 and not self.jacobian_relay):
             raise ValueError("jacobian_relay_channels must be >= 1 and > 1 needs jacobian_relay")
         if self.jacobian_relay_channels > 1 and self.jacobian_relay_pick:

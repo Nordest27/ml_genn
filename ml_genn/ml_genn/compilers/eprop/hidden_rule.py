@@ -22,7 +22,12 @@ from .variants import (HiddenRuleConfig, NoisePlacement, Estimator, LocalRoute, 
 
 
 def _floor_gate(cfg):
-    """spike_cost_floor: the cost only taxes the running rate above the floor, clip((SCRate - f) / f, 0, 1)."""
+    """spike_cost_floor: the cost only taxes the running rate above the floor, clip((SCRate - f) / f, 0, 1).
+    spike_cost_band (lo, hi): two-sided, zero inside the band - clip((SCRate - hi) / hi, 0, 1) above it (a cost),
+    -clip((lo - SCRate) / lo, 0, 1) below it (the sign flips: spikes are rewarded)."""
+    if getattr(cfg, "spike_cost_band", None):
+        lo, hi = (_f(v) for v in cfg.spike_cost_band)
+        return (f"(fmin(fmax((SCRate - {hi}) / {hi}, 0.0), 1.0) - fmin(fmax(({lo} - SCRate) / {lo}, 0.0), 1.0)) * ")
     if not cfg.spike_cost_floor:
         return ""
     f = _f(cfg.spike_cost_floor)
@@ -397,8 +402,9 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         post_vars.append(("SCZ", "scalar")); post_var_vals["SCZ"] = 0.0
         if sc_mean:
             post_vars.append(("SCZMean", "scalar")); post_var_vals["SCZMean"] = 0.0
-        if use_scdet and cfg.spike_cost_floor:
-            post_vars.append(("SCRate", "scalar")); post_var_vals["SCRate"] = float(cfg.spike_cost_floor)
+        if use_scdet and (cfg.spike_cost_floor or cfg.spike_cost_band):
+            post_vars.append(("SCRate", "scalar"))
+            post_var_vals["SCRate"] = float(cfg.spike_cost_floor or 0.5 * sum(cfg.spike_cost_band))
     if prop_hold:
         post_vars.append(("PropL", "scalar")); post_var_vals["PropL"] = 0.0
     if prop_back:
@@ -505,7 +511,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         if sc_mean:
             dsc = float(np.exp(-1.0 / cfg.spike_cost_det_tau))
             post_dyn.append(f"SCZMean = {dsc!r} * SCZMean + {1.0 - dsc!r} * SCZ;")
-        if use_scdet and cfg.spike_cost_floor:
+        if use_scdet and (cfg.spike_cost_floor or cfg.spike_cost_band):
             dfl = float(np.exp(-1.0 / cfg.spike_cost_floor_tau))
             post_dyn.append(f"SCRate = {dfl!r} * SCRate + {1.0 - dfl!r} * SCZ;")
         post_dyn.append("SCZ = 0.0;")

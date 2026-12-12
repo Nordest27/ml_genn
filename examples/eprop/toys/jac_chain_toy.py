@@ -246,6 +246,7 @@ def run(method, seed):
                       for h in hops[:-1]], dtype=f32)[None, :, None, None]
     Ttag = None
     Cst = None
+    Gk = None
     for t in range(STEPS):
         if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
             spn = xp.argmax(xp.abs(B), 2)
@@ -287,11 +288,21 @@ def run(method, seed):
         elif method == "relayk":
             reg = xp.stack([xp.concatenate([L, car1[..., c].reshape(S, -1)], 1)[:, uidxk[:, :, c]] for c in range(KCH)], 3)
             gp = float(E("TOY_GP", 0.5))
-            gate = (gp * rs.standard_exponential(reg.shape)).astype(f32)
+            gnew = (gp * rs.standard_exponential(reg.shape)).astype(f32)
+            ghold = float(E("TOY_GHOLD", 1))   # user 2026-12-12: temporally correlated gates - each link redraws its gate
+            if ghold <= 1 or Gk is None:       # with probability 1 / GHOLD per step (mean hold GHOLD, unsynchronised)
+                Gk = gnew
+            else:
+                Gk = xp.where(rs.random_sample(reg.shape) < 1.0 / ghold, gnew, Gk)
+            gate = Gk
             car1 = (reg * gate).sum(-1)                                  # (S, DEPTH, N, K)
             if E("TOY_CCLIP"):
                 cc = float(E("TOY_CCLIP"))
                 car1 = cc * xp.tanh(car1 / cc)
+            if E("TOY_IV"):   # instrumental variable: the NLMS step uses a second, independently gated copy (removes
+                # the errors-in-variables shrink of B from the gate noise in the regressor)
+                reg_iv = ((reg * gp) if E("TOY_IV") == "mean"   # the gate's mean: a noise-free instrument
+                          else (reg * (gp * rs.standard_exponential(reg.shape)).astype(f32))).reshape(S, DEPTH, N, -1)
             reg = (reg * gate).reshape(S, DEPTH, N, -1)
             Cn = (B[None] * reg).sum(-1)
         elif gen:
@@ -449,7 +460,10 @@ def run(method, seed):
             B += ETA * (upd.mean(0) * ancx[0][..., None])
         elif method not in ("live", "speclive", "livex", "livetag", "livedx", "livectr") and not method.startswith("livecas"):
             pred = (B[None] * reg).sum(-1)
-            upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
+            if method == "relayk" and E("TOY_IV"):
+                upd = ((bk - pred)[..., None] * reg_iv) / ((reg * reg_iv).sum(-1, keepdims=True) + 1e-6)
+            else:
+                upd = ((bk - pred)[..., None] * reg) / ((reg ** 2).sum(-1, keepdims=True) + 1e-6)
             B += ETA * upd.mean(0)
         C, back = Cn, bk
         if E("TOY_CSTAT") and method == "relaybern" and t in (STEPS // 4, STEPS - 1):   # carrier tails per layer
