@@ -27,6 +27,13 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 (r - rbar)(z_k - p_k) / (p_k (1 - p_k)) on the state that reached the readout now (L - mid steps ago),
                 r = -|err|^2 / 2 (an unbiased estimate of dE[r]/dp_k, the units of C). src0 = fbl; src1 = a pure
                 REINFORCE source. Tests what a noisy source costs where it carries no extra (temporal) information
+   sp{w}        (user 2026-12-12, self-prediction heads) fbl plus H = TOY_SP_H head neurons reading E_{TOY_SP_LAYER} (default
+                L//2) with their own weights (local delta rule, rate TOY_SP_ETA); each predicts one random target bit
+                one step ahead: TOY_SP_TARGET in (the next input spike) | top (the top layer's next spike - the network
+                predicting itself). Heads are extra sources: L = [task err, w x head err], B over M + H columns, the
+                heads' error enters Back through their own synapses (flip effects). Never touch the output
+TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
+TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
 jac and of the random feedback, per E layer (alignment: does the network come to match its feedback?).
 Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_eval] [arm,arm,...]
@@ -96,9 +103,24 @@ def run(args):
     eval_steps = set(np.linspace(T.WARM, steps - 2, n_eval).astype(int))
     Sbar = None
     src_a = float(arm[3:]) if arm.startswith("src") else None
-    fbl = arm in FBL or src_a is not None
+    sp_w = float(arm[2:]) if arm.startswith("sp") else None
+    fbl = arm in FBL or src_a is not None or sp_w is not None
+    task_q = float(os.environ.get("TOY_TASK_Q", 1.0))
+    H = int(os.environ.get("TOY_SP_H", 8)) if sp_w is not None else 0
+    if sp_w is not None:
+        sp_l = f"E{int(os.environ.get('TOY_SP_LAYER', max(1, L // 2)))}"
+        sp_tgt = os.environ.get("TOY_SP_TARGET", "in")
+        sp_eta = float(os.environ.get("TOY_SP_ETA", 0.05))
+        rng_h = np.random.default_rng(2000 + seed)
+        n_h = net["size"][sp_l]
+        Wh = rng_h.normal(0, T.P["out"] / np.sqrt(n_h), (H, n_h))
+        bh = np.zeros(H)
+        tgt_pop = "IN" if sp_tgt == "in" else f"E{L}"
+        h_idx = rng_h.choice(net["size"][tgt_pop], H, replace=False)
+        sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
+        ybar = np.zeros((B, H))
     if fbl:
-        Bfb = {q: np.zeros((net["size"][q], T.M)) for q in net["pops"][1:]}
+        Bfb = {q: np.zeros((net["size"][q], T.M + H)) for q in net["pops"][1:]}
         EL = f"E{L}"
     if src_a is not None:
         mid_l = max(1, L // 2)
@@ -143,7 +165,18 @@ def run(args):
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / tau_s
         if fbl:
-            Cf = {q: np.einsum("jm,bm->bj", Bfb[q], err) for q in Bfb}          # C_j = B_j . L (fast)
+            errT = err * (rng.random((B, 1)) < task_q) if task_q < 1.0 else err   # the task error that reaches the net
+            Lall = errT
+            if H:
+                ah = z[sp_l] @ Wh.T + bh
+                ph = T.sig(ah / T.NOISE)
+                ynext = znew[tgt_pop][:, h_idx]
+                if sp_tau > 0:
+                    ybar += (ynext - ybar) / sp_tau
+                    ynext = ybar
+                eh = ynext - ph                                       # next-step prediction error of each head
+                Lall = np.concatenate([errT, sp_w * eh], 1)
+            Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             send = Cf
             if src_a is not None:
                 hist.append((z[mid], p[mid]))
@@ -161,10 +194,14 @@ def run(args):
                 if src != "IN":
                     back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), send[tgt])
             ao = z[EL] @ net["Wo"].T
-            back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err)
-            nl = (err ** 2).sum(1)[:, None, None] + 1e-6
+            back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), errT)
+            if H:
+                back[sp_l] += np.einsum("bhj,bh->bj", delta(Wh, z[sp_l], ah), sp_w * eh)
+                Wh += sp_eta * eh.T @ z[sp_l] / B
+                bh += sp_eta * eh.mean(0)
+            nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
-                Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * err[:, None, :] / nl, 0)
+                Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
         if t in eval_steps:
             z0 = {q: z[q][:1] for q in net["pops"]}
             a0 = {q: a[q][:1] for q in a}
@@ -174,7 +211,7 @@ def run(args):
                 align.setdefault("jac", {}).setdefault(l, []).append(T.cos(Cj[f"E{l}"][0], J))
                 align.setdefault("fa", {}).setdefault(l, []).append(T.cos(R[f"E{l}"], J))
                 if fbl:
-                    align.setdefault("online", {}).setdefault(l, []).append(T.cos(Bfb[f"E{l}"], J))
+                    align.setdefault("online", {}).setdefault(l, []).append(T.cos(Bfb[f"E{l}"][:, :T.M], J))
                 if arm in ONLINE:
                     Jp = J if arm == "vec" else (J @ (np.ones(T.M) if arm == "sc_one" else err[0]))[:, None]
                     align.setdefault("online", {}).setdefault(l, []).append(T.cos(msg[f"E{l}"][0], Jp))
