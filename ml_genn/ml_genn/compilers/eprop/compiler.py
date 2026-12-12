@@ -1259,6 +1259,7 @@ StepRec[srI + 2] = PrevVal;
                 neuron_logic.add_jacobian(model_copy, source=pop_rule.jacobian_source,
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm,
+                                          source_gain=pop_rule.jacobian_source_gain,
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
                                           relay_pick=relay_pick,
                                           relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0,

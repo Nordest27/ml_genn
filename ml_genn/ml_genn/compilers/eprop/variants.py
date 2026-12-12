@@ -659,6 +659,8 @@ class HiddenRuleConfig:
                                      # z - zbar (no TD error: selection only). z, p of the previous step, zbar a running
                                      # mean (jacobian_source_decay); "ve" its VE, the value error fed back through
                                      # the value readout (user 2026-12-12: the value field as a source)
+    jacobian_source_gain: float = 1.0   # a source publishes gain x its signal (user 2026-12-12: the value field's credit
+                                     # overtook the pools' ~14x in amplitude; the source speaks more quietly)
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
     jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward

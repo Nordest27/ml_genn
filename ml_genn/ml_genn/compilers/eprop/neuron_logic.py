@@ -552,7 +552,7 @@ def add_bernoulli_score(model_copy):
         """)
 
 
-def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, relay_norm=None, chain_pub=False, relay_pick=0,
+def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, source_gain=1.0, relay_norm=None, chain_pub=False, relay_pick=0,
                  relay_clip=0.0, relay_aligned=False, credit_clip=0.0, relay_channels=1,
                  credit_norm=0.0):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
@@ -586,17 +586,18 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
                 model_copy.add_var("JacZBar", "scalar", 0.0)
                 expr = ("TdE * (jz - JacZBar)" if signal == "contrast" else "(jz - JacZBar)")
             zbar = (f"JacZBar = {decay!r} * JacZBar + {1.0 - decay!r} * jz;" if signal != "bern" else "")
-            pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr}; {zbar} }}"
+            pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {float(source_gain)!r} * ({expr}); {zbar} }}"
     model_copy.prepend_sim_code(pre)
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
             "JacCPrev = JacC;"]
     if source:
         code += ["JacC = JacLOld;"]
+        sg = "" if source_gain == 1.0 else f"{float(source_gain)!r} * "
         if signal == "pg":
-            code += ["JacL = PG;"]
+            code += [f"JacL = {sg}PG;"]
         elif signal == "ve":
-            code += ["JacL = VE;"]
+            code += [f"JacL = {sg}VE;"]
         elif signal == "bern":
             code += ["JacBP = BernP;"]
         code += ["JacLOld = JacL;"]
