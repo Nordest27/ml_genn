@@ -693,10 +693,12 @@ class HiddenRuleConfig:
                                        # carrier, r gated links) with its own independent random links into the SAME
                                        # channel of the population above (from a source: its L); the neuron's B reads all
                                        # K r links jointly (one C, one NLMS normaliser, one Back). 1: the plain relay
-    jacobian_relay_iv: bool = False    # with jacobian_relay_gate (user 2026-12-12; toy TOY_IV): instrumental-variable NLMS - a
-                                       # link's B step uses a second, independent gate draw instead of the gate its
-                                       # regressor was delivered with, removing the errors-in-variables shrink of B from
-                                       # the gate noise (toy: deep credit size x2, direction 0.87 -> 0.92 at 4 below)
+    jacobian_relay_iv: Union[bool, str] = False   # with jacobian_relay_gate (user 2026-12-12; toy TOY_IV): instrumental-
+                                       # variable NLMS - a link's B step uses a second, independent gate draw (True) or the
+                                       # gate's mean ("mean": 1, the B step ungated - noise for delivery, expectation for
+                                       # learning) instead of the gate its regressor was delivered with, removing the
+                                       # errors-in-variables shrink of B from the gate noise (toy: deep credit size x2,
+                                       # direction 0.87 -> 0.92 rand / 0.89 mean at 4 below)
     jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
                                        # carriers (they compound ~16x in power per layer with exp gates); 0: off
     jacobian_credit_norm: float = 0.0  # >0 (user 2026-12-12, credit vanishing at depth; toy TOY_CSEND var): tau (steps) of
@@ -1049,6 +1051,8 @@ class HiddenRuleConfig:
             lo, hi = self.spike_cost_band
             if not (0 < lo < hi) or self.spike_cost_det == 0 or self.spike_cost_floor:
                 raise ValueError("spike_cost_band (lo, hi): 0 < lo < hi, needs spike_cost_det, not with spike_cost_floor")
+        if self.jacobian_relay_iv not in (False, True, "mean"):
+            raise ValueError("jacobian_relay_iv: False, True (independent draw) or 'mean'")
         if self.jacobian_relay_iv and not self.jacobian_relay_gate:
             raise ValueError("jacobian_relay_iv needs jacobian_relay_gate")
         if self.jacobian_relay_channels < 1 or (self.jacobian_relay_channels > 1 and not self.jacobian_relay):

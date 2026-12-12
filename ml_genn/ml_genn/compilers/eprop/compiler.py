@@ -1063,7 +1063,8 @@ StepRec[srI + 2] = PrevVal;
                            "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
                                                     ("JacNLPrev_post", "scalar")],
                            "synapse_dynamics_code": (
-                               gate("jg0", 0) + gate("jgr", 1 if relay_al else 2, 0x5bd1e995 if self.rule_for(target_pop).jacobian_relay_iv else 0)
+                               gate("jg0", 0) + ("const scalar jgr = 1.0;\n" if self.rule_for(target_pop).jacobian_relay_iv == "mean"   # both gate kinds: mean 1
+                                                else gate("jgr", 1 if relay_al else 2, 0x5bd1e995 if self.rule_for(target_pop).jacobian_relay_iv else 0))
                                + "addToPost(jg0 * g * PG_pre);\n"
                                "g += Eta * (JacBack_post - JacCPrev_post) * jgr * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")},
                     param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta), "JSeed": float(seed)}, var_vals={"g": 0.0},
