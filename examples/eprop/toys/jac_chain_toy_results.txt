@@ -122,3 +122,12 @@ sends down instead of its raw C. relayk K 4, pooled M 64 / 4 pools, DEPTH 8, 3 s
   -> dividing by the neuron's own scale (rms / abs / sign) erases the relative sizes ACROSS neurons, which are part of the
      direction (0.87 -> ~0.5 at 4 below). Variance matching to the neuron's own Back undoes only the regression shrink
      (C^2 ~ R^2 Back^2): size ~exact at every depth, direction 0.87 -> 0.81. Device: jacobian_credit_norm = tau.
+
+Instrumental-variable NLMS (TOY_IV, user 2026-12-12) and slow gates (TOY_GHOLD: each link redraws its exp gate with prob 1/H
+per step); relayk K 4, pooled M 64 / 4 pools, DEPTH 8, 3 seeds (4 2 1 0 below):
+  B step with the delivery gate (current)  biascos 0.87+-0.03 0.96 0.98  size 0.14 0.46 0.76   | + var:100  0.81+-0.03 / 0.87 0.95 0.98
+  IV, second independent gate              biascos 0.92+-0.03 0.97 0.98  size 0.26 0.79 0.94   | + var:100  0.86+-0.02 / 0.87 0.95 0.98
+  IV, the gate's mean (ungated regressor)  biascos 0.89+-0.03 0.97 0.98  size 0.24 0.74 0.93   | + var:100  0.83+-0.02 / 0.87 0.95 0.98
+  slow gates, hold 4 / 16 / 64 / 256       biascos 0.88 / 0.89 / 0.88 / 0.89 (+-0.02)  size unchanged (0.14 0.46 0.76)
+  -> the gate noise in the regressor shrinks B (errors in variables); an instrument (independent draw or the mean) halves
+     the deep size loss and lifts direction. Noise for delivery, the expectation for learning. Slow gates: no effect.
