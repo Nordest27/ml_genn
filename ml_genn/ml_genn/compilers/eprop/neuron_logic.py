@@ -578,7 +578,7 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
     if source:
         model_copy.add_var("JacL", "scalar", 0.0)
         model_copy.add_var("JacLOld", "scalar", 0.0)
-        if signal != "pg":
+        if signal not in ("pg", "ve"):
             if signal == "bern":
                 model_copy.add_var("JacBP", "scalar", 0.5)
                 expr = "TdE * (jz - JacBP) / (JacBP * (1.0 - JacBP) + 1e-3)"
@@ -595,6 +595,8 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
         code += ["JacC = JacLOld;"]
         if signal == "pg":
             code += ["JacL = PG;"]
+        elif signal == "ve":
+            code += ["JacL = VE;"]
         elif signal == "bern":
             code += ["JacBP = BernP;"]
         code += ["JacLOld = JacL;"]
