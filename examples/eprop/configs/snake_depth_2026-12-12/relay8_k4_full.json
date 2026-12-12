@@ -1,0 +1,202 @@
+{
+ "ei_layers": 8,
+ "episodic_traces": false,
+ "hidden_rule": {
+  "preset": "proposed",
+  "drift": 0.0,
+  "gradient": 0.0,
+  "center_drift": false,
+  "center_gradient": false,
+  "local": {
+   "route": "GRADIENT_INSTANT",
+   "dv": 0.0,
+   "vreg": 0.0,
+   "rate": 0.0,
+   "decorr": 0.0,
+   "spike_cost": 0.0,
+   "contrast": 0.0,
+   "contrast_route": "GRADIENT_TRACE"
+  },
+  "spike_cost_det": 0.01,
+  "spike_cost_det_tau": 1000,
+  "eprop": 1.0,
+  "noise_site": "soma",
+  "jacobian": 4,
+  "jacobian_credit": "back",
+  "log_syn_sigma": -5,
+  "trace_lambda": 0.9647197946949139,
+  "jacobian_relay": true,
+  "jacobian_relay_gate": "exp",
+  "jacobian_relay_clip": 5.0,
+  "jacobian_credit_clip": 5.0,
+  "jacobian_relay_channels": 4,
+  "jacobian_credit_norm": 0
+ },
+ "local": {
+  "sigma_cells": 1.009,
+  "p_max": 0.753,
+  "input_sigma_cells": 2.428,
+  "inhibition_scale": 3.5,
+  "feedforward_inhibition": false,
+  "p_global": 0.01,
+  "inhibition_sigma_ratio": 3.0
+ },
+ "lr": 1e-05,
+ "dale": null,
+ "network": {
+  "fields": {
+   "conn": {
+    "p_global": 0.01,
+    "sigma_cells": 0.8,
+    "mean_scale": 0.6205776944756594,
+    "sd_scale": 0.06241155388951319
+   },
+   "shape": 20,
+   "conn_i": {
+    "sigma_cells": 0.6,
+    "mean_scale": 0.25,
+    "sd_scale": 0.05,
+    "p_global": 0.0
+   },
+   "value_rule": {
+    "preset": "proposed",
+    "drift": 0.9952229525428418,
+    "gradient": 1.315512185710892e-08,
+    "center_drift": false,
+    "center_gradient": false,
+    "local": {
+     "route": "GRADIENT_INSTANT",
+     "dv": 0.0,
+     "vreg": 0.0365916404452799,
+     "rate": 0.05742821164402446,
+     "decorr": 0.0010823618071527479,
+     "contrast": 2.30002203544354,
+     "contrast_route": "GRADIENT_TRACE"
+    },
+    "log_syn_sigma": -3.1441108518872927,
+    "hebb": 0.29782511920098526,
+    "hebb_gate": "none",
+    "trace_lambda": 0.9647197946949139
+   }
+  },
+  "input": {
+   "mean_scale": 0.16789556605999592,
+   "sd_scale": 0.18394778302999795
+  },
+  "layers": [
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8962792218320149,
+     "sd_scale": 0.1896279221832015
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.6946442290485155,
+     "sd_scale": 0.16946442290485156
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8631457274064128,
+     "sd_scale": 0.18631457274064128
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8468311991016344,
+     "sd_scale": 0.18468311991016345
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8468311991016344,
+     "sd_scale": 0.18468311991016345
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8468311991016344,
+     "sd_scale": 0.18468311991016345
+    }
+   },
+   {
+    "to_next": {
+     "p_global": 0.0,
+     "sigma_cells": 0.545,
+     "mean_scale": 0.8468311991016344,
+     "sd_scale": 0.18468311991016345
+    }
+   },
+   {}
+  ]
+ },
+ "optimiser": "adabelief",
+ "optimiser_betas": [
+  0.99,
+  0.99999
+ ],
+ "c_reg": 0.0,
+ "vreg_gradient": 0.0,
+ "toroidal": "local",
+ "headless": {
+  "seed": 0,
+  "pool_credit": true,
+  "motor_rule": {
+   "eprop": 1.0,
+   "gradient": 0.0,
+   "drift": 0.0,
+   "center_drift": false,
+   "center_gradient": false,
+   "local": null,
+   "noise_site": "soma",
+   "log_syn_sigma": -5.134998281213169,
+   "trace_lambda": 0.854549775515421,
+   "jacobian": 0,
+   "jacobian_source": true,
+   "jacobian_relay": false,
+   "jacobian_relay_gate": "",
+   "jacobian_relay_clip": 0.0,
+   "jacobian_credit_clip": 0.0,
+   "jacobian_relay_channels": 1,
+   "jacobian_credit_norm": 0.0
+  },
+  "motor_optimiser": {
+   "lr": 0.0,
+   "epsilon": 0.0001594187031026429,
+   "type": "adam",
+   "betas": [
+    0.95,
+    0.9999
+   ]
+  },
+  "pool_homeo": 0.0001,
+  "surrogate_tau": "auto"
+ },
+ "csv_prefix": "learn_r8k4_full",
+ "seed": 0,
+ "_meta": {
+  "local_config": false,
+  "note": "Depth learning test (2026-12-12): input-transporting relay8 arch (the user's depth8_relaygate settings, pools frozen), all hidden layers learn; jacobian_relay_channels 4"
+ },
+ "max_timesteps": 8000000.0,
+ "hid_e": 20,
+ "hid_i": 15,
+ "fan_in": 300,
+ "probe": {
+  "moves": 3000
+ },
+ "min_episodes": 0
+}

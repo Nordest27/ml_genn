@@ -553,7 +553,8 @@ def add_bernoulli_score(model_copy):
 
 
 def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, relay_norm=None, chain_pub=False, relay_pick=0,
-                 relay_clip=0.0, relay_aligned=False, credit_clip=0.0):
+                 relay_clip=0.0, relay_aligned=False, credit_clip=0.0, relay_channels=1,
+                 credit_norm=0.0):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
     Every jacobian neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A)
     (very negative while refractory: no flip possible), its noise amplitude JacSig, whether it spiked last step (JacZ,
@@ -610,6 +611,13 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
             code += ["JacLReg = JacLOld;", "JacLOld = JacL;", (f"JacL = {float(relay_clip)!r} * tanh(ISynCar * {float(relay_norm)!r} / {float(relay_clip)!r});" if relay_clip > 0
                       else f"JacL = ISynCar * {float(relay_norm)!r};"),
                      "JacSLL += JacL * JacL;"]
+            for ch in range(1, int(relay_channels)):   # extra relay channels: the same carrier, own links
+                for v in ("JacL", "JacLOld", "JacLReg"):
+                    model_copy.add_var(f"{v}{ch}", "scalar", 0.0)
+                model_copy.add_additional_input_var(f"ISynCar{ch}", "scalar", 0.0)
+                code += [f"JacLReg{ch} = JacLOld{ch};", f"JacLOld{ch} = JacL{ch};",
+                         (f"JacL{ch} = {float(relay_clip)!r} * tanh(ISynCar{ch} * {float(relay_norm)!r} / {float(relay_clip)!r});"
+                          if relay_clip > 0 else f"JacL{ch} = ISynCar{ch} * {float(relay_norm)!r};")]
             if relay_pick:   # relay pick: draw next step's carrier slot (the carrier synapses read it)
                 model_copy.add_var("JacPick", "scalar", 0.0)
                 code += [f"JacPick = fmin(floor(gennrand_uniform() * {int(relay_pick)}), {float(relay_pick - 1)!r});"]
@@ -619,14 +627,32 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, rel
             code += ["JacLReg = JacLOld;", "JacLOld = JacL;", "JacL = ISynC;"]
         # debug stats (RL_JAC_DEBUG): C against the Back carrying the same L - one step later for links from sources,
         # the same step for links from relay carriers (see the NLMS timing in compiler.py)
-        if credit_clip > 0:   # the saturated copy of C the Back synapses read
+        if credit_clip > 0 or credit_norm > 0:   # the saturated / normalised copy of C the Back synapses read
             model_copy.add_var("JacCs", "scalar", 0.0)
+        if credit_norm > 0:
+            model_copy.add_var("JacCRms", "scalar", 0.0)
+            model_copy.add_var("JacBRms", "scalar", 0.0)
         cs = "ISynC" if relay_aligned else "JacCPrev"
         code += [f"JacSCC += {cs} * {cs};", "JacSBB += ISynJ * ISynJ;", f"JacSCB += {cs} * ISynJ;",
-                 "JacC = ISynC;"] + ([f"JacCs = {float(credit_clip)!r} * tanh(JacC / {float(credit_clip)!r});"]
-                                     if credit_clip > 0 else []) + ["JacBack = ISynJ;", "JacNLPrev = JacNL;", "JacNL = ISynNL;",
+                 "JacC = ISynC;"] + _credit_send(credit_clip, credit_norm) + ["JacBack = ISynJ;", "JacNLPrev = JacNL;", "JacNL = ISynNL;",
                  "PG = JacBack;" if credit == "back" else "PG = JacC;"]
     model_copy.append_sim_code("\n".join(code))
+
+
+def _credit_send(clip, norm_tau):
+    """The copy of C a hidden neuron sends back (JacCs): C sqrt(<Back^2> / <C^2>) (credit_norm: running means over
+    tau steps, both the neuron's own - undoes only the regression shrink C^2 ~ R^2 Back^2, keeps the relative sizes
+    across neurons), then c tanh(x / c) (credit_clip)."""
+    if clip <= 0 and norm_tau <= 0:
+        return []
+    out, x = [], "JacC"
+    if norm_tau > 0:
+        d = float(np.exp(-1.0 / norm_tau))
+        out += [f"JacCRms = {d!r} * JacCRms + {1.0 - d!r} * JacC * JacC;",
+                f"JacBRms = {d!r} * JacBRms + {1.0 - d!r} * ISynJ * ISynJ;"]
+        x = "(JacC * sqrt(JacBRms / (JacCRms + 1e-36)))"
+    out.append(f"JacCs = {float(clip)!r} * tanh({x} / {float(clip)!r});" if clip > 0 else f"JacCs = {x};")
+    return out
 
 
 def add_input_noise_code(model_copy):

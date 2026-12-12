@@ -679,7 +679,7 @@ class EPropCompiler(Compiler):
         wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         tr = self.rule_for(conn.target()) if type(getattr(conn.target(), "neuron", None)) in _JAC_NEURONS else None
         csend = "JacCs" if (tr is not None and tr.jacobian and not tr.jacobian_source
-                            and tr.jacobian_credit_clip > 0) else "JacC"   # saturated credit (jacobian_credit_clip)
+                            and (tr.jacobian_credit_clip > 0 or tr.jacobian_credit_norm > 0)) else "JacC"   # saturated / normalised credit
         for v in ("JacM", "JacSig", "JacC"):
             wum.add_post_neuron_var_ref(f"{v}_post", "scalar", csend if v == "JacC" else v)
         rt = self.rule_for(conn.target())
@@ -779,17 +779,22 @@ class EPropCompiler(Compiler):
                 continue
             r, n_h = int(rule(h).jacobian), int(np.prod(h.shape))
             grp = []
-            for s in plan.get(h, sources):
-                name = f"JacFb_{s.name}_{h.name}"
-                if name in made:
-                    continue
-                n_s = int(np.prod(s.shape))
-                k = min(r, n_s)
-                seed = int.from_bytes(f"{s.name}->{h.name}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
-                rng = np.random.default_rng(seed)
-                pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
-                post = np.repeat(np.arange(n_h), k)
-                grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, None])
+            nch = int(rule(h).jacobian_relay_channels) if h in plan else 1
+            for ch in range(nch):   # relay channels (channel 0: the original names and links)
+                sfx = f"_k{ch}" if ch else ""
+                for s in plan.get(h, sources):
+                    name = f"JacFb_{s.name}_{h.name}{sfx}"
+                    if name in made:
+                        continue
+                    n_s = int(np.prod(s.shape))
+                    k = min(r, n_s)
+                    seed = int.from_bytes(f"{s.name}->{h.name}{sfx}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+                    if ch:
+                        seed = (seed * 2654435761 + ch * 40503) % (2 ** 32)
+                    rng = np.random.default_rng(seed)
+                    pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
+                    post = np.repeat(np.arange(n_h), k)
+                    grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, None, ch])
             if h in plan and rule(h).jacobian_relay_pick and grp:
                 # relay pick (user 2026-12-11): each step the neuron relays ONE of its incoming carriers, drawn at random
                 # every step (all are relayed over time, never averaged). The carrier twin's weight is the link's slot
@@ -803,7 +808,7 @@ class EPropCompiler(Compiler):
             new += [tuple(g) for g in grp]
         if new:
             with network:
-                for s, h, name, pre, post, relay, hidden_pre, car in new:
+                for s, h, name, pre, post, relay, hidden_pre, car, *chx in new:
                     for twin in ((False, True, "car") if relay else (False, True)):
                         suffix = {False: "", True: "_n", "car": "_r"}[twin]
                         wv = car if (twin == "car" and car is not None) else 0.0
@@ -812,6 +817,7 @@ class EPropCompiler(Compiler):
                         c.jac_norm = twin is True
                         c.jac_car = twin == "car"
                         c.jac_relay_pre = hidden_pre   # the pre is a relay carrier / chain neuron, not a source
+                        c.jac_ch = chx[0] if chx else 0   # relay channel (jacobian_relay_channels)
             print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan and not chain else "")
                   + (f" (chain: {sum(len(g[4]) for g in new)} links, {len(self._jac_chain_pub)} hidden populations read)" if chain else ""))
 
@@ -1019,44 +1025,47 @@ StepRec[srI + 2] = PrevVal;
             # both carry L(s-2) = the carrier's JacLOld, so the error is Back - C with this step's NL and the gate of
             # step s (fix 2026-12-11: JacCPrev / JacLReg was one step off, exactly 0 with a pulsed L as in snake)
             relay_al = relay_pre and self.rule_for(target_pop).jacobian_relay and not self.rule_for(target_pop).jacobian_chain
-            reg_pre = "JacLOld" if relay_al else ("JacLReg" if relay_pre else "JacCPrev")
+            jch = getattr(conn, "jac_ch", 0)
+            csfx = str(jch) if (jch and relay_pre) else ""   # a relay pre's channel carrier (a source: its one L)
+            reg_pre = "JacLOld" + csfx if relay_al else ("JacLReg" if relay_pre else "JacCPrev")
             post_refs = ({"JacBack_post": "JacBack", "JacCPrev_post": "JacC", "JacNLPrev_post": "JacNL"} if relay_al
                          else {"JacBack_post": "JacBack", "JacCPrev_post": "JacCPrev", "JacNLPrev_post": "JacNLPrev"})
             if gate_kind:
                 # one random gate per link per step, a hash of (pre, post, step, group pair): identical in the twin
                 # groups (same links), nothing stored. JG(k): the gate of step n - k
-                seed = int.from_bytes(f"{conn.source().name}->{target_pop.name}".encode()[-4:].ljust(4, b"\0"), "little")
+                seed = (int.from_bytes(f"{conn.source().name}->{target_pop.name}".encode()[-4:].ljust(4, b"\0"), "little")
+                        + 2654435761 * jch) % (2 ** 24)   # a param (exact in float): the groups share one model and merge
 
                 def gate(var, k):   # inline: var = the gate of step n - k
                     d = f"(-log({var}u))" if gate_kind == "exp" else f"(2.0 * {var}u)"
                     return (f"unsigned int {var}h = (id_pre * 73856093u) ^ (id_post * 19349663u) ^ "
-                            f"(((unsigned int)rint(t / dt) - {int(k)}u) * 83492791u) ^ {seed}u;\n"
+                            f"(((unsigned int)rint(t / dt) - {int(k)}u) * 83492791u) ^ ((unsigned int)JSeed * 2654435761u);\n"
                             f"{var}h = {var}h ^ ({var}h / 65536u); {var}h = {var}h * 2146121005u; "
                             f"{var}h = {var}h ^ ({var}h / 32768u); {var}h = {var}h * 2221713035u; "
                             f"{var}h = {var}h ^ ({var}h / 65536u);\n"
                             f"const scalar {var}u = ((scalar)({var}h / 256u) + 0.5) * (1.0 / 16777216.0);\n"
                             f"const scalar {var} = {d};\n")
             if getattr(conn, "jac_car", False) and gate_kind:   # gated carrier: plain gated sum, no normalisation
-                return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                return WeightUpdateModel(model={"params": [("JSeed", "scalar")], "vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": gate("jg0", 0) + "addToPost(jg0 * PG_pre);\n"},
-                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
+                                         param_vals={"JSeed": float(seed)}, var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
             if conn.jac_norm and gate_kind:
-                return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                return WeightUpdateModel(model={"params": [("JSeed", "scalar")], "vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": gate("jg0", 0) + "addToPost(jg0 * jg0 * PG_pre * PG_pre);\n"},
-                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
+                                         param_vals={"JSeed": float(seed)}, var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
             if gate_kind:
                 return WeightUpdateModel(
-                    model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")],
+                    model={"params": [("Eta", "scalar"), ("JSeed", "scalar")], "vars": [("g", "scalar")],
                            "pre_neuron_var_refs": [("PG_pre", "scalar"), ("JacCPrev_pre", "scalar")],
                            "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
                                                     ("JacNLPrev_post", "scalar")],
                            "synapse_dynamics_code": (
                                gate("jg0", 0) + gate("jgr", 1 if relay_al else 2) + "addToPost(jg0 * g * PG_pre);\n"
                                "g += Eta * (JacBack_post - JacCPrev_post) * jgr * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")},
-                    param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                    pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
+                    param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta), "JSeed": float(seed)}, var_vals={"g": 0.0},
+                    pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
             if getattr(conn, "jac_car", False):   # jacobian_relay: the received carriers into ISynCar
                 if self.rule_for(target_pop).jacobian_relay_pick:   # only the slot the neuron drew this step (g = slot)
                     return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -1065,17 +1074,17 @@ StepRec[srI + 2] = PrevVal;
                                                     "synapse_dynamics_code":
                                                         "if (fabs(g - Pick_post) < 0.5) addToPost(PG_pre);"},
                                              var_vals={"g": connect_snippet.weight},
-                                             pre_neuron_var_refs={"PG_pre": "JacL"},
+                                             pre_neuron_var_refs={"PG_pre": "JacL" + csfx},
                                              post_neuron_var_refs={"Pick_post": "JacPick"})
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": "addToPost(PG_pre);"},
-                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
             if conn.jac_norm:   # the NLMS normaliser: sum of the linked sources' L^2 into ISynNL
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": "addToPost(PG_pre * PG_pre);"},
-                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL"})
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
             # learned feedback link: C_j += B L_m (L one step late); NLMS on the first hop, both sides on the L of
             # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
             return WeightUpdateModel(
@@ -1087,7 +1096,7 @@ StepRec[srI + 2] = PrevVal;
                            "addToPost(g * PG_pre);\n"
                            "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")},
                 param_vals={"Eta": float(self.rule_for(target_pop).jacobian_eta)}, var_vals={"g": 0.0},
-                pre_neuron_var_refs={"PG_pre": "JacL", "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
+                pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
         if getattr(conn, "is_relay", False):   # shadow relay: one count per transmitting input, nothing learned
             compile_state.relay_connections.append(conn)
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -1251,8 +1260,12 @@ StepRec[srI + 2] = PrevVal;
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
                                           relay_pick=relay_pick,
                                           relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0,
+                                          relay_channels=(int(pop_rule.jacobian_relay_channels)
+                                                          if relay_norm is not None else 1),
                                           relay_aligned=relay_aligned,
                                           credit_clip=(pop_rule.jacobian_credit_clip
+                                                       if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0),
+                                          credit_norm=(pop_rule.jacobian_credit_norm
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
@@ -1527,7 +1540,8 @@ StepRec[srI + 2] = PrevVal;
         for c in getattr(compile_state, "pivot_shadow_connections", []):
             connection_populations[c].pre_target_var = "ISynRp"
         for c in getattr(compile_state, "jac_fb_connections", []):
-            connection_populations[c].post_target_var = ("ISynCar" if getattr(c, "jac_car", False)
+            connection_populations[c].post_target_var = ("ISynCar" + (str(c.jac_ch) if getattr(c, "jac_ch", 0) else "")
+                                                         if getattr(c, "jac_car", False)
                                                          else "ISynNL" if c.jac_norm else "ISynC")
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"

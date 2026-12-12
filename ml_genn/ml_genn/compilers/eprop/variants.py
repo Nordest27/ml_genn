@@ -681,8 +681,18 @@ class HiddenRuleConfig:
                                      # and the carrier, which is the plain gated sum of the linked carriers, no
                                      # normalisation) and its NLMS step (the gate of the delivery the regressor came from).
                                      # The gate is a hash of (pre, post, step): the same in all twin groups, nothing stored
+    jacobian_relay_channels: int = 1   # with jacobian_relay (user 2026-12-12, credit embeddings; toys/jac_chain_toy.py
+                                       # "relayk"): K relay channels per neuron. Each channel is the same relay (one scalar
+                                       # carrier, r gated links) with its own independent random links into the SAME
+                                       # channel of the population above (from a source: its L); the neuron's B reads all
+                                       # K r links jointly (one C, one NLMS normaliser, one Back). 1: the plain relay
     jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
                                        # carriers (they compound ~16x in power per layer with exp gates); 0: off
+    jacobian_credit_norm: float = 0.0  # >0 (user 2026-12-12, credit vanishing at depth; toy TOY_CSEND var): tau (steps) of
+                                       # per-neuron running means of C^2 and Back^2; the C a hidden neuron sends back is
+                                       # C sqrt(<Back^2> / <C^2>) (then the credit clip, if any). Undoes the regression
+                                       # shrink (C^2 ~ R^2 Back^2, ~x1e-4 per hop on relay8) but keeps relative sizes
+                                       # across neurons (C / own RMS lost direction in the toy). B learns on the raw C; 0: off
     jacobian_credit_clip: float = 0.0  # >0 (user 2026-12-11): the C a hidden neuron sends back through its synapses saturates,
                                        # c tanh(C / c) (a separate copy JacCs; B still learns on the raw C) - a safety bound
                                        # on Back, which can grow layer by layer going down; 0: off
@@ -1017,10 +1027,16 @@ class HiddenRuleConfig:
             raise ValueError("jacobian replaces the e-prop learning signal: set eprop on the hidden rule")
         if self.jacobian_chain and not self.jacobian:
             raise ValueError("jacobian_chain needs jacobian (the links per neuron)")
+        if self.jacobian_credit_norm < 0 or (self.jacobian_credit_norm > 0 and not self.jacobian):
+            raise ValueError("jacobian_credit_norm must be >= 0 and needs jacobian")
         if self.jacobian_credit_clip < 0 or (self.jacobian_credit_clip > 0 and not self.jacobian):
             raise ValueError("jacobian_credit_clip must be >= 0 and needs jacobian")
         if self.jacobian_relay_clip < 0 or (self.jacobian_relay_clip > 0 and not self.jacobian_relay):
             raise ValueError("jacobian_relay_clip must be >= 0 and needs jacobian_relay")
+        if self.jacobian_relay_channels < 1 or (self.jacobian_relay_channels > 1 and not self.jacobian_relay):
+            raise ValueError("jacobian_relay_channels must be >= 1 and > 1 needs jacobian_relay")
+        if self.jacobian_relay_channels > 1 and self.jacobian_relay_pick:
+            raise ValueError("jacobian_relay_channels > 1: not with jacobian_relay_pick")
         if self.jacobian_relay_gate not in ("", "exp", "unif"):
             raise ValueError("jacobian_relay_gate: '', 'exp' or 'unif'")
         if self.jacobian_relay_gate and (not self.jacobian_relay or self.jacobian_relay_pick):
