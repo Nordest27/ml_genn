@@ -245,6 +245,7 @@ def run(method, seed):
     lam = xp.asarray([(2 * h / (2 * h + 1.0)) if E("TOY_TAGLAM", "") == "" else float(E("TOY_TAGLAM"))
                       for h in hops[:-1]], dtype=f32)[None, :, None, None]
     Ttag = None
+    Cst = None
     for t in range(STEPS):
         if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
             spn = xp.argmax(xp.abs(B), 2)
@@ -415,7 +416,29 @@ def run(method, seed):
             Ttag = D if Ttag is None else lam * Ttag + (1 - lam) * D
             bk[:, :-1] = xp.einsum("slkj,slk->slj", Ttag, Cn[:, 1:])
         else:
-            bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Cn[:, 1:])
+            # scale-free send (user 2026-12-12, local to the neuron): TOY_CSEND rms:tau (C / running RMS of its own C),
+            # abs:tau (C / running mean |C|), sign (sign C); default the raw C
+            cs = E("TOY_CSEND", "")
+            Csd = Cn
+            if cs:
+                kind, _, tau = cs.partition(":")
+                if kind == "sign":
+                    Csd = xp.sign(Cn)
+                elif kind == "var":   # undo the regression shrink only: C sqrt(<Back^2> / <C^2>), both the neuron's own
+                    dd = float(np.exp(-1.0 / float(tau)))
+                    if Cst is None:
+                        Cst = [xp.zeros_like(Cn), xp.zeros_like(Cn)]
+                    Cst[0] = dd * Cst[0] + (1 - dd) * Cn * Cn
+                    Cst[1] = dd * Cst[1] + (1 - dd) * back * back
+                    Csd = Cn * xp.sqrt(Cst[1] / (Cst[0] + 1e-30))
+                else:
+                    dd = float(np.exp(-1.0 / float(tau)))
+                    if Cst is None:
+                        Cst = xp.zeros_like(Cn)
+                    Cst = dd * Cst + (1 - dd) * (Cn * Cn if kind == "rms" else xp.abs(Cn))
+                    den = xp.sqrt(Cst) if kind == "rms" else Cst
+                    Csd = Cn / (den + 1e-30)
+            bk[:, :-1] = xp.einsum("slkj,slk->slj", D * same if masked else D, Csd[:, 1:])
         if khop:
             pass
         elif anc:   # anchors' B: NLMS on their Back against the L their Back is about (lagged)

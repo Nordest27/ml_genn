@@ -109,3 +109,16 @@ reads all K x R gated links jointly to predict its one Back. Pooled M 64 / 4 poo
   (ideal full rank, src R64: biascos 0.95 0.99 0.99, corr 0.25 0.49 0.72)
   -> K 2 already closes most of the gap (0.62 -> 0.88 at 4 below); K 4-8 ~ the full-rank ideal in direction. Size shrinks
      more with K (0.47 -> 0.14 at 4 below): more regressors share the fit -> scale-free credit (per-neuron norm) still needed.
+
+Scale-free credit (user 2026-12-12: drop the size, keep the direction, local to the neuron): TOY_CSEND = what a hidden neuron
+sends down instead of its raw C. relayk K 4, pooled M 64 / 4 pools, DEPTH 8, 3 seeds (4 2 1 0 below):
+  raw C          corr 0.12 0.34 0.63  biascos 0.87+-0.03 0.96+-0.01 0.98+-0.01  size 0.14 0.46 0.76
+  rms:100        corr 0.07 0.28 0.57  biascos 0.49+-0.03 0.73+-0.09 0.90+-0.01  size 1.68 1.50 1.42   (C / own running RMS)
+  rms:1000       corr 0.07 0.28 0.58  biascos 0.58+-0.06 0.73+-0.10 0.91+-0.01  size 1.27 1.36 1.58
+  abs:1000       corr 0.05 0.27 0.58  biascos 0.56+-0.10 0.72+-0.10 0.90+-0.01  size 1.44 1.33 2.04   (C / running mean |C|)
+  sign           corr 0.06 0.27 0.52  biascos 0.50+-0.07 0.69+-0.09 0.84+-0.03  size 1.71 1.52 1.42
+  var:100        corr 0.11 0.34 0.62  biascos 0.81+-0.03 0.93+-0.02 0.97+-0.01  size 0.87 0.95 0.98   (C sqrt(<Back^2>/<C^2>))
+  var:1000       corr 0.10 0.33 0.62  biascos 0.81+-0.02 0.93+-0.03 0.97+-0.01  size 1.23 1.13 1.05
+  -> dividing by the neuron's own scale (rms / abs / sign) erases the relative sizes ACROSS neurons, which are part of the
+     direction (0.87 -> ~0.5 at 4 below). Variance matching to the neuron's own Back undoes only the regression shrink
+     (C^2 ~ R^2 Back^2): size ~exact at every depth, direction 0.87 -> 0.81. Device: jacobian_credit_norm = tau.
