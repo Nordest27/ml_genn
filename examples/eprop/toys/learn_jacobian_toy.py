@@ -35,6 +35,7 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
 TOY_SP_MODE (heads): dend = no separate heads, every neuron of E_{TOY_SP_LAYER} has a sparse (TOY_SP_P 0.3) lateral
    prediction dendrite and predicts one input bit; its error is its own source
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
+TOY_IN_INFO (1): fraction of input neurons carrying the context; the rest are distractors with their own slow random on/off
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
 jac and of the random feedback, per E layer (alignment: does the network come to match its feedback?).
@@ -145,11 +146,20 @@ def run(args):
         tau_s = 50 if arm == "sc_err_fast" else TAU_S
         Son = {q: np.zeros((B, net["size"][q], K)) for q in net["pops"][1:]}
         EL = f"E{L}"
-    loss, acc, curve, align = [], [], [], {}
+    in_info = float(os.environ.get("TOY_IN_INFO", 1.0))   # fraction of input neurons that carry the context
+    if in_info < 1.0:
+        rng_d = np.random.default_rng(3000 + seed)
+        info_mask = rng_d.random(T.S * T.S) < in_info
+        dstate = rng_d.random(T.S * T.S) < 0.5
+        loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
         a, pnew, znew = T.step(net, z, ctx, rng)
         rin = T.in_rate(ctx)
+        if in_info < 1.0:   # distractors: inputs outside the informative set follow their own slow random on/off state
+            flip = rng_d.random(dstate.shape) < 1.0 / T.BLOCK
+            dstate[flip] = ~dstate[flip]
+            rin = np.where(info_mask, rin, np.where(dstate, 0.4, 0.05))
         pnew["IN"] = np.broadcast_to(rin, (B, T.S * T.S))
         znew["IN"] = (rng.random((B, T.S * T.S)) < rin).astype(T.DT)
         po = T.p_out(net, z)
