@@ -36,6 +36,8 @@ TOY_SP_MODE (heads): dend = no separate heads, every neuron of E_{TOY_SP_LAYER} 
    prediction dendrite and predicts one input bit; its error is its own source
 TOY_SP_REL (0): 1 = targeted prediction - each predictor's error (as a source) is weighted by its target's relevance,
    R = |slow cov(target - mean, delivered task error)|, normalised by the mean R (its own prediction still learns unweighted)
+TOY_SP_RETARGET (0): N > 0 - every N steps the predictors re-pick their targets with probability proportional to each
+   input's relevance |slow cov(input low-pass, delivered task error)| (an input-local quantity)
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
 TOY_IN_INFO (1): fraction of input neurons carrying the context; the rest are distractors with their own slow random on/off
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
@@ -134,8 +136,13 @@ def run(args):
         h_idx = (rng_h.permutation(net["size"][tgt_pop])[:H] if H <= net["size"][tgt_pop]
                  else rng_h.choice(net["size"][tgt_pop], H, replace=True))
         sp_rel = os.environ.get("TOY_SP_REL", "0") == "1"   # user 2026-12-13 "targeted / useful prediction"
+        sp_host = os.environ.get("TOY_SP_REL", "0") == "host"   # dend: weight by the host neuron's own task credit
+        host_c2 = np.zeros(net["size"][sp_l])
         sp_rel_tau = float(os.environ.get("TOY_SP_REL_TAU", 2000))
         ymu = np.zeros(H); rel_cov = np.zeros((H, T.M))
+        sp_retarget = int(os.environ.get("TOY_SP_RETARGET", 0))   # >0: every N steps the predictors re-pick their targets
+        n_tgt = net["size"][tgt_pop]                                  # with prob. proportional to each input's relevance
+        ybar_all = np.zeros((B, n_tgt)); yall_mu = np.zeros(n_tgt); rel_all = np.zeros((n_tgt, T.M))
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
     if fbl:
@@ -198,12 +205,25 @@ def run(args):
             if H:
                 ah = z[sp_l] @ Wh.T + bh
                 ph = T.sig(ah / T.NOISE)
-                ynext = (rng_h.random((B, H)) < 0.2).astype(float) if sp_tgt == "rand" else znew[tgt_pop][:, h_idx]
-                if sp_tau > 0:
-                    ybar += (ynext - ybar) / sp_tau
-                    ynext = ybar
+                if sp_retarget:   # every input keeps its own low-pass and relevance; dendrites re-pick targets by relevance
+                    ybar_all += (znew[tgt_pop] - ybar_all) / max(sp_tau, 1.0)
+                    yall_mu += (ybar_all.mean(0) - yall_mu) / sp_rel_tau
+                    rel_all += (np.einsum("bi,bm->im", ybar_all - yall_mu, errT) / B - rel_all) / sp_rel_tau
+                    if t > T.WARM and t % sp_retarget == 0:
+                        Ra = np.sqrt((rel_all ** 2).sum(1)) + 1e-12
+                        h_idx = rng_h.choice(len(Ra), H, replace=True, p=Ra / Ra.sum())
+                    ynext = ybar_all[:, h_idx]
+                else:
+                    ynext = (rng_h.random((B, H)) < 0.2).astype(float) if sp_tgt == "rand" else znew[tgt_pop][:, h_idx]
+                    if sp_tau > 0:
+                        ybar += (ynext - ybar) / sp_tau
+                        ynext = ybar
                 eh = ynext - ph                                       # next-step prediction error of each head
                 eh_learn = eh
+                if sp_host and sp_dend:   # host k's slow mean task credit^2 (the task columns of its learned feedback)
+                    ct = np.einsum("jm,bm->bj", Bfb[sp_l][:, :T.M], errT)
+                    host_c2 += ((ct ** 2).mean(0) - host_c2) / sp_rel_tau
+                    eh = eh * (host_c2 / (host_c2.mean() + 1e-30))[None]
                 if sp_rel:   # targeted prediction: weight each error by its target's relevance to the task
                     ymu += (ynext.mean(0) - ymu) / sp_rel_tau
                     rel_cov += (np.einsum("bh,bm->hm", ynext - ymu, errT) / B - rel_cov) / sp_rel_tau
