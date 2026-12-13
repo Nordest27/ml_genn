@@ -1349,7 +1349,8 @@ StepRec[srI + 2] = PrevVal;
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
                 if pop in getattr(self, "_jac_pd_pops", set()):
                     neuron_logic.add_jacobian_predict(model_copy, pop_rule.jacobian_predict, pop_rule.jacobian_predict_tau,
-                                                      pop_rule.jacobian_predict_eta, relay=relay_norm is not None)
+                                                      pop_rule.jacobian_predict_eta, relay=relay_norm is not None,
+                                                      task=pop_rule.jacobian_predict_task)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)

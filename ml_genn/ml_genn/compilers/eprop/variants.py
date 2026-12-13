@@ -728,6 +728,9 @@ class HiddenRuleConfig:
     jacobian_predict_p: float = 0.3
     jacobian_predict_tau: float = 20.0
     jacobian_predict_eta: float = 0.01
+    jacobian_predict_task: float = 1.0   # with jacobian_predict (user 2026-12-13: self-supervised bottom, task top): scale of
+                                     # the task credit in this population's own e-prop signal, PG = task x Back + w PdBack
+                                     # (0: it learns from its prediction errors only; what it sends down is unchanged)
     jacobian_predict_from: str = ""  # the input population predicted ("": the only Input population feeding the network)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each

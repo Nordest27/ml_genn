@@ -643,7 +643,7 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
     model_copy.append_sim_code("\n".join(code))
 
 
-def add_jacobian_predict(model_copy, weight, tau, eta, relay):
+def add_jacobian_predict(model_copy, weight, tau, eta, relay, task=1.0):
     """rule.jacobian_predict (2026-12-13): the prediction dendrite of a jacobian hidden neuron (after add_jacobian).
     ISynPd = sum w z_pre (its lateral dendrite, last step's spikes), ISynPt = its target input's spike (one-to-one),
     ISynPdB = sum over the dendrites it feeds of flip effect x error (PdBack). PdY low-passes the target, PdP =
@@ -666,7 +666,7 @@ def add_jacobian_predict(model_copy, weight, tau, eta, relay):
             f"PdBias += {float(eta)!r} * PdE;",
             "PdSEE += PdE * PdE;", "PdSYY += (PdY - PdYM) * (PdY - PdYM);",
             "PdBack = ISynPdB;", "PdSBB += PdBack * PdBack;",
-            f"PG += {w!r} * PdBack;"]
+            (f"PG += {w!r} * PdBack;" if task == 1.0 else f"PG = {float(task)!r} * PG + {w!r} * PdBack;")]
     if model_copy.has_var("JacCs"):
         code.append(f"JacCs += {w!r} * PdBack;")
     else:
