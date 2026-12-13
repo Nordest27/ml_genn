@@ -36,8 +36,11 @@ TOY_SP_MODE (heads): dend = no separate heads, every neuron of E_{TOY_SP_LAYER} 
    prediction dendrite and predicts one input bit; its error is its own source
 TOY_SP_REL (0): 1 = targeted prediction - each predictor's error (as a source) is weighted by its target's relevance,
    R = |slow cov(target - mean, delivered task error)|, normalised by the mean R (its own prediction still learns unweighted)
+TOY_SP_REL=bw (dend): each dendrite's error weighted by its host's |task feedback weights|^2 / mean (timing-free)
 TOY_SP_RETARGET (0): N > 0 - every N steps the predictors re-pick their targets with probability proportional to each
    input's relevance |slow cov(input low-pass, delivered task error)| (an input-local quantity)
+TOY_SP_TARGET reward | mix (dend): value dendrites - linear local reward predictors, discounts 0.5/0.8/0.95/0.99, TD(0);
+   their rms-normalised TD error is their source signal (mix: every other neuron predicts input instead)
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
 TOY_IN_INFO (1): fraction of input neurons carrying the context; the rest are distractors with their own slow random on/off
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
@@ -137,12 +140,25 @@ def run(args):
                  else rng_h.choice(net["size"][tgt_pop], H, replace=True))
         sp_rel = os.environ.get("TOY_SP_REL", "0") == "1"   # user 2026-12-13 "targeted / useful prediction"
         sp_host = os.environ.get("TOY_SP_REL", "0") == "host"   # dend: weight by the host neuron's own task credit
+        sp_bw = os.environ.get("TOY_SP_REL", "0") == "bw"   # dend (user 2026-12-13): weight by the size of the host's task
+        # feedback weights |B_k,task|^2 - a learned, delay-integrated (timing-free) task relevance
         host_c2 = np.zeros(net["size"][sp_l])
         sp_rel_tau = float(os.environ.get("TOY_SP_REL_TAU", 2000))
         ymu = np.zeros(H); rel_cov = np.zeros((H, T.M))
         sp_retarget = int(os.environ.get("TOY_SP_RETARGET", 0))   # >0: every N steps the predictors re-pick their targets
         n_tgt = net["size"][tgt_pop]                                  # with prob. proportional to each input's relevance
         ybar_all = np.zeros((B, n_tgt)); yall_mu = np.zeros(n_tgt); rel_all = np.zeros((n_tgt, T.M))
+        vmask = np.zeros(H, bool)
+        if sp_tgt == "reward":
+            vmask[:] = True
+        elif sp_tgt == "mix":
+            vmask[1::2] = True
+        gam = np.array([0.5, 0.8, 0.95, 0.99])[np.arange(H) % 4][vmask]
+        sp_eta_v = float(os.environ.get("TOY_SP_ETA_V", 0.01))
+        v_prev = r_prev = zsp_prev = None
+        d_rms = np.ones(int(vmask.sum()))
+        if sp_tgt in ("reward", "mix"):
+            tgt_pop = "IN"
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
     if fbl:
@@ -200,7 +216,8 @@ def run(args):
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / tau_s
         if fbl:
-            errT = err * (rng.random((B, 1)) < task_q) if task_q < 1.0 else err   # the task error that reaches the net
+            dmask = (rng.random((B, 1)) < task_q) if task_q < 1.0 else np.ones((B, 1), bool)
+            errT = err * dmask                                                  # the task error that reaches the net
             Lall = errT
             if H:
                 ah = z[sp_l] @ Wh.T + bh
@@ -219,11 +236,29 @@ def run(args):
                         ybar += (ynext - ybar) / sp_tau
                         ynext = ybar
                 eh = ynext - ph                                       # next-step prediction error of each head
-                eh_learn = eh
+                if vmask.any():   # value dendrites (user 2026-12-13: local reward prediction, many value heads with
+                    # their own discounts): linear v = ah, TD error of the previous step d = r + g v(t) - v(t-1), where
+                    # r is the delivered reward (-|err|^2 / 2 on delivered steps, / q: unbiased); d (rms-normalised) is
+                    # their error / source signal
+                    r_obs = (-0.5 * (err ** 2).sum(1, keepdims=True)) * dmask / task_q
+                    v = ah[:, vmask]
+                    if v_prev is not None:
+                        d = r_prev + gam[None] * v - v_prev
+                        Wh[vmask] += sp_eta_v * (d.T @ zsp_prev) / B * Wmask[vmask]
+                        bh[vmask] += sp_eta_v * d.mean(0)
+                        d_rms += ((d ** 2).mean(0) - d_rms) / 1000.0
+                        eh[:, vmask] = 0.2 * d / np.sqrt(d_rms + 1e-12)
+                    else:
+                        eh[:, vmask] = 0.0
+                    v_prev, r_prev, zsp_prev = v, r_obs, z[sp_l].copy()
+                eh_learn = np.where(vmask[None], 0.0, eh)   # value dendrites learn by TD above
                 if sp_host and sp_dend:   # host k's slow mean task credit^2 (the task columns of its learned feedback)
                     ct = np.einsum("jm,bm->bj", Bfb[sp_l][:, :T.M], errT)
                     host_c2 += ((ct ** 2).mean(0) - host_c2) / sp_rel_tau
                     eh = eh * (host_c2 / (host_c2.mean() + 1e-30))[None]
+                if sp_bw and sp_dend:
+                    bw = (Bfb[sp_l][:, :T.M] ** 2).sum(1)
+                    eh = eh * (bw / (bw.mean() + 1e-30))[None]
                 if sp_rel:   # targeted prediction: weight each error by its target's relevance to the task
                     ymu += (ynext.mean(0) - ymu) / sp_rel_tau
                     rel_cov += (np.einsum("bh,bm->hm", ynext - ymu, errT) / B - rel_cov) / sp_rel_tau
@@ -250,7 +285,10 @@ def run(args):
             ao = z[EL] @ net["Wo"].T
             back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), errT)
             if H:
-                back[sp_l] += np.einsum("bhj,bh->bj", delta(Wh, z[sp_l], ah), sp_w * eh)
+                Dh = delta(Wh, z[sp_l], ah)
+                if vmask.any():
+                    Dh[:, vmask, :] = Wh[vmask][None]   # linear value readout: the flip effect is the weight itself
+                back[sp_l] += np.einsum("bhj,bh->bj", Dh, sp_w * eh)
                 Wh += sp_eta * (eh_learn.T @ z[sp_l] / B) * Wmask
                 bh += sp_eta * eh_learn.mean(0)
             nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
