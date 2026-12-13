@@ -32,6 +32,8 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 one step ahead: TOY_SP_TARGET in (the next input spike) | top (the top layer's next spike - the network
                 predicting itself). Heads are extra sources: L = [task err, w x head err], B over M + H columns, the
                 heads' error enters Back through their own synapses (flip effects). Never touch the output
+TOY_SP_MODE (heads): dend = no separate heads, every neuron of E_{TOY_SP_LAYER} has a sparse (TOY_SP_P 0.3) lateral
+   prediction dendrite and predicts one input bit; its error is its own source
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
 Recorded: task loss (mse of p_out) and accuracy over training; at n_eval points the cosine with the intervention truth of
@@ -106,17 +108,28 @@ def run(args):
     sp_w = float(arm[2:]) if arm.startswith("sp") else None
     fbl = arm in FBL or src_a is not None or sp_w is not None
     task_q = float(os.environ.get("TOY_TASK_Q", 1.0))
-    H = int(os.environ.get("TOY_SP_H", 8)) if sp_w is not None else 0
+    sp_dend = os.environ.get("TOY_SP_MODE", "heads") == "dend"   # user 2026-12-13: no separate heads - every neuron of
+    # the layer has a second, sparse set of lateral input synapses (a prediction dendrite that never drives its spikes);
+    # each neuron predicts one input bit (a random permutation) and is itself the source of its prediction error
+    H = (int(os.environ.get("TOY_SP_H", 8)) if not sp_dend else 0) if sp_w is not None else 0
     if sp_w is not None:
         sp_l = f"E{int(os.environ.get('TOY_SP_LAYER', max(1, L // 2)))}"
         sp_tgt = os.environ.get("TOY_SP_TARGET", "in")
         sp_eta = float(os.environ.get("TOY_SP_ETA", 0.05))
         rng_h = np.random.default_rng(2000 + seed)
         n_h = net["size"][sp_l]
+        if sp_dend:
+            H = n_h
         Wh = rng_h.normal(0, T.P["out"] / np.sqrt(n_h), (H, n_h))
+        Wmask = np.ones_like(Wh)
+        if sp_dend:   # sparse lateral prediction synapses, no self-connection
+            Wmask = (rng_h.random((H, n_h)) < float(os.environ.get("TOY_SP_P", 0.3))).astype(float)
+            np.fill_diagonal(Wmask, 0.0)
+            Wh *= Wmask / np.sqrt(float(os.environ.get("TOY_SP_P", 0.3)))
         bh = np.zeros(H)
         tgt_pop = "IN" if sp_tgt in ("in", "rand") else f"E{L}"   # rand: placebo, an unpredictable Bernoulli(0.2) bit
-        h_idx = rng_h.choice(net["size"][tgt_pop], H, replace=False)
+        h_idx = (rng_h.permutation(net["size"][tgt_pop])[:H] if H <= net["size"][tgt_pop]
+                 else rng_h.choice(net["size"][tgt_pop], H, replace=True))
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
     if fbl:
@@ -197,7 +210,7 @@ def run(args):
             back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), errT)
             if H:
                 back[sp_l] += np.einsum("bhj,bh->bj", delta(Wh, z[sp_l], ah), sp_w * eh)
-                Wh += sp_eta * eh.T @ z[sp_l] / B
+                Wh += sp_eta * (eh.T @ z[sp_l] / B) * Wmask
                 bh += sp_eta * eh.mean(0)
             nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
