@@ -596,8 +596,9 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
         sg = "" if source_gain == 1.0 else f"{float(source_gain)!r} * "
         if signal == "pg":
             code += [f"JacL = {sg}PG;"]
-        elif signal == "ve":
-            code += [f"JacL = {sg}VE;"]
+        elif signal == "ve":   # minus: the critic term enters e-prop as PG - eprop_value VE (fixed 2026-12-13; it was +VE,
+            # which pushed the hidden layers to increase the value error)
+            code += [f"JacL = -{sg}VE;"]
         elif signal == "bern":
             code += ["JacBP = BernP;"]
         code += ["JacLOld = JacL;"]
