@@ -294,3 +294,34 @@ cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 
 sp0.03   jac  +0.19->+0.07+-0.04  -0.06->-0.05+-0.09  +0.18->-0.06+-0.05  +0.12->+0.37+-0.03  +0.96->+0.95+-0.00
 sp0.03   fa   -0.04->-0.01+-0.02  +0.02->+0.03+-0.02  +0.00->-0.00+-0.03  +0.01->-0.06+-0.03  +0.03->+0.05+-0.02
 sp0.03   online -0.05->+0.07+-0.14  -0.05->+0.15+-0.14  -0.07->+0.06+-0.06  +0.14->+0.26+-0.06  +0.74->+0.82+-0.01
+
+## Timing-free relevance (TOY_SP_REL=bw, |B_task|^2 of the host), q 0.05, 3 seeds: clean 0.944+-0.017 (uniform 0.966), distractors 0.550+-0.035 (uniform 0.659) - also below uniform.
+## Direct value regression (TOY_SP_VDIRECT=1: 8 value heads on all of E6 regress on low-passes 20/100/400/1000 of the delivered reward, no TD): sp0.1 0.694+-0.033, sp0.3 0.650+-0.037 vs fbl 0.61, TD heads 0.43 - delay-free targets fix the TD failure, modest gain.
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+sp0.03   loss 0.221+-0.009 -> 0.043+-0.009   acc 0.333+-0.003 -> 0.944+-0.017   rate 0.277+-0.015
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+sp0.03   jac  +0.25->-0.00+-0.09  -0.01->-0.02+-0.11  -0.01->+0.24+-0.06  +0.15->+0.39+-0.09  +0.98->+0.96+-0.01
+sp0.03   fa   -0.02->+0.01+-0.04  +0.01->+0.04+-0.02  +0.03->+0.05+-0.04  -0.04->+0.00+-0.04  +0.04->+0.05+-0.01
+sp0.03   online -0.09->+0.32+-0.03  -0.02->+0.03+-0.01  -0.11->+0.22+-0.08  +0.04->+0.36+-0.06  +0.74->+0.85+-0.02
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+sp0.03   loss 0.220+-0.011 -> 0.169+-0.008   acc 0.332+-0.004 -> 0.550+-0.035   rate 0.279+-0.020
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+sp0.03   jac  -0.07->+0.17+-0.19  +0.07->+0.06+-0.05  +0.02->+0.15+-0.04  +0.10->+0.23+-0.01  +0.95->+0.87+-0.04
+sp0.03   fa   +0.05->+0.00+-0.02  -0.01->-0.03+-0.03  +0.05->+0.01+-0.01  +0.05->-0.02+-0.02  +0.03->+0.06+-0.02
+sp0.03   online +0.00->+0.12+-0.08  -0.08->+0.15+-0.05  +0.03->+0.02+-0.03  +0.09->+0.38+-0.02  +0.75->+0.74+-0.05
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+sp0.1    loss 0.225+-0.011 -> 0.120+-0.011   acc 0.329+-0.004 -> 0.694+-0.033   rate 0.233+-0.006
+sp0.3    loss 0.225+-0.011 -> 0.132+-0.010   acc 0.328+-0.004 -> 0.650+-0.037   rate 0.234+-0.013
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+sp0.1    jac  +0.05->-0.11+-0.12  +0.13->+0.09+-0.14  +0.15->+0.08+-0.01  +0.12->+0.29+-0.10  +0.99->+0.92+-0.01
+sp0.1    fa   -0.03->-0.00+-0.04  -0.01->-0.02+-0.03  +0.04->+0.00+-0.02  -0.02->-0.02+-0.01  +0.04->+0.05+-0.03
+sp0.1    online -0.04->+0.20+-0.06  +0.01->+0.01+-0.10  -0.04->+0.18+-0.04  +0.06->+0.35+-0.08  +0.75->+0.78+-0.01
+sp0.3    jac  +0.09->+0.20+-0.11  +0.08->+0.23+-0.07  -0.00->+0.23+-0.04  +0.07->+0.44+-0.09  +0.99->+0.93+-0.01
+sp0.3    fa   +0.03->+0.02+-0.01  -0.01->+0.01+-0.03  +0.01->+0.03+-0.03  -0.00->-0.05+-0.01  +0.03->+0.04+-0.04
+sp0.3    online -0.06->+0.19+-0.06  +0.01->-0.08+-0.02  -0.01->+0.04+-0.08  +0.01->+0.44+-0.03  +0.76->+0.76+-0.03
