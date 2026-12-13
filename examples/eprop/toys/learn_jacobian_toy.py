@@ -34,6 +34,8 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 heads' error enters Back through their own synapses (flip effects). Never touch the output
 TOY_SP_MODE (heads): dend = no separate heads, every neuron of E_{TOY_SP_LAYER} has a sparse (TOY_SP_P 0.3) lateral
    prediction dendrite and predicts one input bit; its error is its own source
+TOY_SP_REL (0): 1 = targeted prediction - each predictor's error (as a source) is weighted by its target's relevance,
+   R = |slow cov(target - mean, delivered task error)|, normalised by the mean R (its own prediction still learns unweighted)
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
 TOY_IN_INFO (1): fraction of input neurons carrying the context; the rest are distractors with their own slow random on/off
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
@@ -131,6 +133,9 @@ def run(args):
         tgt_pop = "IN" if sp_tgt in ("in", "rand") else f"E{L}"   # rand: placebo, an unpredictable Bernoulli(0.2) bit
         h_idx = (rng_h.permutation(net["size"][tgt_pop])[:H] if H <= net["size"][tgt_pop]
                  else rng_h.choice(net["size"][tgt_pop], H, replace=True))
+        sp_rel = os.environ.get("TOY_SP_REL", "0") == "1"   # user 2026-12-13 "targeted / useful prediction"
+        sp_rel_tau = float(os.environ.get("TOY_SP_REL_TAU", 2000))
+        ymu = np.zeros(H); rel_cov = np.zeros((H, T.M))
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
     if fbl:
@@ -151,7 +156,7 @@ def run(args):
         rng_d = np.random.default_rng(3000 + seed)
         info_mask = rng_d.random(T.S * T.S) < in_info
         dstate = rng_d.random(T.S * T.S) < 0.5
-        loss, acc, curve, align = [], [], [], {}
+    loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
         a, pnew, znew = T.step(net, z, ctx, rng)
@@ -198,6 +203,12 @@ def run(args):
                     ybar += (ynext - ybar) / sp_tau
                     ynext = ybar
                 eh = ynext - ph                                       # next-step prediction error of each head
+                eh_learn = eh
+                if sp_rel:   # targeted prediction: weight each error by its target's relevance to the task
+                    ymu += (ynext.mean(0) - ymu) / sp_rel_tau
+                    rel_cov += (np.einsum("bh,bm->hm", ynext - ymu, errT) / B - rel_cov) / sp_rel_tau
+                    Rrel = np.sqrt((rel_cov ** 2).sum(1))
+                    eh = eh * (Rrel / (Rrel.mean() + 1e-12))[None]
                 Lall = np.concatenate([errT, sp_w * eh], 1)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             send = Cf
@@ -220,8 +231,8 @@ def run(args):
             back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), errT)
             if H:
                 back[sp_l] += np.einsum("bhj,bh->bj", delta(Wh, z[sp_l], ah), sp_w * eh)
-                Wh += sp_eta * (eh.T @ z[sp_l] / B) * Wmask
-                bh += sp_eta * eh.mean(0)
+                Wh += sp_eta * (eh_learn.T @ z[sp_l] / B) * Wmask
+                bh += sp_eta * eh_learn.mean(0)
             nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
                 Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
