@@ -115,7 +115,7 @@ def run(args):
         n_h = net["size"][sp_l]
         Wh = rng_h.normal(0, T.P["out"] / np.sqrt(n_h), (H, n_h))
         bh = np.zeros(H)
-        tgt_pop = "IN" if sp_tgt == "in" else f"E{L}"
+        tgt_pop = "IN" if sp_tgt in ("in", "rand") else f"E{L}"   # rand: placebo, an unpredictable Bernoulli(0.2) bit
         h_idx = rng_h.choice(net["size"][tgt_pop], H, replace=False)
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
@@ -170,7 +170,7 @@ def run(args):
             if H:
                 ah = z[sp_l] @ Wh.T + bh
                 ph = T.sig(ah / T.NOISE)
-                ynext = znew[tgt_pop][:, h_idx]
+                ynext = (rng_h.random((B, H)) < 0.2).astype(float) if sp_tgt == "rand" else znew[tgt_pop][:, h_idx]
                 if sp_tau > 0:
                     ybar += (ynext - ybar) / sp_tau
                     ynext = ybar
