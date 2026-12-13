@@ -523,10 +523,13 @@ class EPropCompiler(Compiler):
         self._add_pivot_shadows(network)
         self._mark_jac_back(network)
         self._add_jac_feedback(network)
+        self._add_jac_predict(network)
         compile_state = CompileState(self.losses, readouts)
         compile_state.pivot_shadow_connections = []
         compile_state.jac_back_connections = []
         compile_state.jac_fb_connections = []
+        compile_state.jac_pd_connections = []
+        compile_state.jac_pt_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.relevance_connections = []
@@ -581,7 +584,7 @@ class EPropCompiler(Compiler):
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
-                    or getattr(c, "is_jac_fb", False)
+                    or getattr(c, "is_jac_fb", False) or getattr(c, "is_jac_pd", False) or getattr(c, "is_jac_pt", False)
                     or getattr(c, "is_reward", False) or getattr(c, "is_signal", False) or getattr(c, "is_back", False)
                     or getattr(c, "is_route", False) or getattr(c, "is_pool", False) or c.is_feedback
                     or c in self.plastic_inhibition
@@ -679,7 +682,8 @@ class EPropCompiler(Compiler):
         wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         tr = self.rule_for(conn.target()) if type(getattr(conn.target(), "neuron", None)) in _JAC_NEURONS else None
         csend = "JacCs" if (tr is not None and tr.jacobian and not tr.jacobian_source
-                            and (tr.jacobian_credit_clip > 0 or tr.jacobian_credit_norm > 0)) else "JacC"   # saturated / normalised credit
+                            and (tr.jacobian_credit_clip > 0 or tr.jacobian_credit_norm > 0
+                                 or tr.jacobian_predict > 0)) else "JacC"   # saturated / normalised credit
         for v in ("JacM", "JacSig", "JacC"):
             wum.add_post_neuron_var_ref(f"{v}_post", "scalar", csend if v == "JacC" else v)
         rt = self.rule_for(conn.target())
@@ -820,6 +824,54 @@ class EPropCompiler(Compiler):
                         c.jac_ch = chx[0] if chx else 0   # relay channel (jacobian_relay_channels)
             print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan and not chain else "")
                   + (f" (chain: {sum(len(g[4]) for g in new)} links, {len(self._jac_chain_pub)} hidden populations read)" if chain else ""))
+
+    def _add_jac_predict(self, network: Network):
+        """rule.jacobian_predict (2026-12-13): for every jacobian hidden population with it, a sparse lateral prediction
+        dendrite (itself -> itself, p = jacobian_predict_p, no self-connections, weights N(0, 0.5 / sqrt(n p)), seeded by
+        the name) into ISynPd, and a one-to-one target link from the predicted input population (each neuron a random
+        input neuron, a permutation when it is large enough) into ISynPt."""
+        from ...connectivity import Explicit
+        self._jac_pd_pops = set()
+        if self.gamma_lambda is None:
+            return
+        made = {c.name for c in network.connections}
+        inputs = [p for p in network.populations if isinstance(p.neuron, Input)]
+        new = []
+        for h in network.populations:
+            if type(h.neuron) not in _JAC_NEURONS:
+                continue
+            rule = self.rule_for(h)
+            if rule is None or not rule.jacobian or rule.jacobian_source or rule.jacobian_predict <= 0:
+                continue
+            if rule.jacobian_predict_from:
+                src = [p for p in inputs if p.name == rule.jacobian_predict_from]
+            else:
+                feeding = {c.source() for c in network.connections if isinstance(c.source().neuron, Input)
+                           and not c.is_feedback and not any(getattr(c, a, False) for a in self._SPECIAL_CONNS)}
+                src = [p for p in inputs if p in feeding]
+            if len(src) != 1:
+                raise ValueError(f"jacobian_predict on {h.name}: {len(src)} candidate input populations "
+                                 f"({[p.name for p in src]}); set jacobian_predict_from")
+            src = src[0]
+            n, n_in, pp = int(np.prod(h.shape)), int(np.prod(src.shape)), float(rule.jacobian_predict_p)
+            seed = int.from_bytes(f"pred->{h.name}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+            rng = np.random.default_rng(seed)
+            mask = rng.random((n, n)) < pp            # [pre, post]
+            np.fill_diagonal(mask, False)
+            pre, post = np.nonzero(mask)
+            w = rng.normal(0.0, 0.5 / np.sqrt(n * pp), len(pre))
+            tpre = rng.permutation(n_in)[:n] if n_in >= n else rng.integers(0, n_in, n)
+            self._jac_pd_pops.add(h)
+            if f"JacPd_{h.name}" not in made:
+                new.append((h, src, pre, post, w, tpre))
+        if new:
+            with network:
+                for h, src, pre, post, w, tpre in new:
+                    c = Connection(h, h, Explicit(pre, post, w), name=f"JacPd_{h.name}")
+                    c.is_jac_pd = True
+                    c = Connection(src, h, Explicit(tpre, np.arange(len(tpre)), 1.0), name=f"JacPt_{h.name}")
+                    c.is_jac_pt = True
+                    print(f"[jac_predict] {h.name}: {len(pre)} dendrite synapses, targets from {src.name}")
 
     def build_neuron_model(self, pop: Population, model: NeuronModel,
                            compile_state: CompileState) -> NeuronModel:
@@ -1016,6 +1068,30 @@ StepRec[srI + 2] = PrevVal;
                 var_vals={"g": 0.0},
                 post_neuron_var_refs={"RefracTime_post": "RefracTime", "V_post": "V", "A_post": "A",
                                       "Beta_post": "Beta", "RpR_post": "RpR"})
+        if getattr(conn, "is_jac_pt", False):   # prediction target: the input neuron's spike into ISynPt
+            compile_state.jac_pt_connections.append(conn)
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "pre_spike_syn_code": "addToPost(g);"},
+                                     var_vals={"g": connect_snippet.weight})
+        if getattr(conn, "is_jac_pd", False):
+            # prediction dendrite j -> h (same population): drives h's prediction with j's last spike (into ISynPd); sends
+            # the flip effect of j's spike on h's prediction x h's error back to j (into ISynPdB); delta rule. At step s+1
+            # the post's PdA / PdE are from step s, whose prediction used z_j(s-1) = PdZ_pre
+            compile_state.jac_pd_connections.append(conn)
+            return WeightUpdateModel(
+                model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")],
+                       "pre_neuron_var_refs": [("JacZ_pre", "scalar"), ("PdZ_pre", "scalar")],
+                       "post_neuron_var_refs": [("PdA_post", "scalar"), ("PdE_post", "scalar")],
+                       "synapse_dynamics_code": (
+                           "addToPost(g * JacZ_pre);\n"
+                           "const scalar pd1 = 1.0 / (1.0 + exp(-(PdA_post + g * (1.0 - PdZ_pre))));\n"
+                           "const scalar pd0 = 1.0 / (1.0 + exp(-(PdA_post - g * PdZ_pre)));\n"
+                           "addToPre((pd1 - pd0) * PdE_post);\n"
+                           "g += Eta * PdE_post * PdZ_pre;\n")},
+                param_vals={"Eta": float(self.rule_for(target_pop).jacobian_predict_eta)},
+                var_vals={"g": connect_snippet.weight},
+                pre_neuron_var_refs={"JacZ_pre": "JacZ", "PdZ_pre": "PdZ"},
+                post_neuron_var_refs={"PdA_post": "PdA", "PdE_post": "PdE"})
         if getattr(conn, "is_jac_fb", False):
             compile_state.jac_fb_connections.append(conn)
             relay_pre = getattr(conn, "jac_relay_pre", False)
@@ -1271,6 +1347,9 @@ StepRec[srI + 2] = PrevVal;
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0),
                                           credit_norm=(pop_rule.jacobian_credit_norm
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
+                if pop in getattr(self, "_jac_pd_pops", set()):
+                    neuron_logic.add_jacobian_predict(model_copy, pop_rule.jacobian_predict, pop_rule.jacobian_predict_tau,
+                                                      pop_rule.jacobian_predict_eta, relay=relay_norm is not None)
             if pop_rule.frustration_noise > 0 and isinstance(pop.neuron, _HIDDEN):
                 neuron_logic.add_frustration_noise(model_copy, pop_rule.frustration_noise,
                                                    pop_rule.frustration_tau, self.dt)
@@ -1547,6 +1626,11 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = ("ISynCar" + (str(c.jac_ch) if getattr(c, "jac_ch", 0) else "")
                                                          if getattr(c, "jac_car", False)
                                                          else "ISynNL" if c.jac_norm else "ISynC")
+        for c in getattr(compile_state, "jac_pd_connections", []):
+            connection_populations[c].post_target_var = "ISynPd"
+            connection_populations[c].pre_target_var = "ISynPdB"
+        for c in getattr(compile_state, "jac_pt_connections", []):
+            connection_populations[c].post_target_var = "ISynPt"
         for c in getattr(compile_state, "relevance_placebo_connections", []):
             connection_populations[c].post_target_var = "ISynRelP"
         for c in getattr(compile_state, "reward_connections", []):
@@ -1651,7 +1735,7 @@ StepRec[srI + 2] = PrevVal;
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
                       "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
-                      "is_jac_fb")
+                      "is_jac_fb", "is_jac_pd", "is_jac_pt")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection

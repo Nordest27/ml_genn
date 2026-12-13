@@ -715,6 +715,20 @@ class HiddenRuleConfig:
                                      # never itself). A source link reads its L, a hidden link that neuron's C (published
                                      # as JacL, the regressor two steps late as for relay carriers). NLMS and Back unchanged
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
+    jacobian_predict: float = 0.0    # >0 (user 2026-12-13, self-prediction dendrites; toy learn_jacobian_toy TOY_SP_MODE=dend:
+                                     # 0.966 vs fbl 0.61): every neuron of this population gets a sparse lateral PREDICTION
+                                     # dendrite (synapses from its own population, p = jacobian_predict_p, no self, never
+                                     # drives spikes) predicting one input neuron (a fixed random pick, one-to-one link): the
+                                     # low-pass (jacobian_predict_tau) of its spikes, p = sigmoid(sum w z + b), error
+                                     # e = ybar - p, delta rule (jacobian_predict_eta). The errors are extra credit sources of
+                                     # weight w (this value): the dendrite synapses send their flip effect x e back to their
+                                     # presynaptic neurons (PdBack, exact first hop); a neuron's credit is Back + w PdBack, the
+                                     # C it sends down is C + w PdBack, and (relay) its carrier is relay + w e so the layers
+                                     # below can learn to carry it. 0: off. Needs jacobian (hidden, not a source)
+    jacobian_predict_p: float = 0.3
+    jacobian_predict_tau: float = 20.0
+    jacobian_predict_eta: float = 0.01
+    jacobian_predict_from: str = ""  # the input population predicted ("": the only Input population feeding the network)
     spike_back_gain: float = 1.0     # scale of the spike_back send (uniform control for relevance_terms "send")
     prop_back: bool = False          # propagated learning signal (2026-12-08, user: online backprop with delay). Each
                                      # neuron holds its learning signal L <- clip(prop_kappa L + Back, +-prop_bound)
@@ -1077,6 +1091,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_tag_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
+        if self.jacobian_predict < 0 or (self.jacobian_predict > 0 and (not self.jacobian or self.jacobian_source)):
+            raise ValueError("jacobian_predict: >= 0, and needs jacobian on a hidden (not source) population")
+        if self.jacobian_predict > 0 and not (0 < self.jacobian_predict_p <= 1 and self.jacobian_predict_tau >= 1):
+            raise ValueError("jacobian_predict_p in (0, 1], jacobian_predict_tau >= 1")
         if self.jacobian_relay and not self.jacobian:
             raise ValueError("jacobian_relay needs jacobian (the number of links per neuron)")
         if self.jacobian_latch_learn and self.eprop == 0:

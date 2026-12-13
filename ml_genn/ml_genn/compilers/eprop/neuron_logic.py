@@ -643,6 +643,40 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
     model_copy.append_sim_code("\n".join(code))
 
 
+def add_jacobian_predict(model_copy, weight, tau, eta, relay):
+    """rule.jacobian_predict (2026-12-13): the prediction dendrite of a jacobian hidden neuron (after add_jacobian).
+    ISynPd = sum w z_pre (its lateral dendrite, last step's spikes), ISynPt = its target input's spike (one-to-one),
+    ISynPdB = sum over the dendrites it feeds of flip effect x error (PdBack). PdY low-passes the target, PdP =
+    sigmoid(ISynPd + PdBias), PdE = PdY - PdP (the dendrite synapses learn on it). PdZ = the neuron's spike of the
+    step before (the z the current prediction used: the synapses' delta rule and flip effect read it). Credit PG +=
+    weight PdBack, the sent C (JacCs) = C + weight PdBack, the relay carrier += weight PdE. PdSEE / PdSYY: running
+    sums of PdE^2 and (PdY - its mean)^2 (diagnostics)."""
+    for v, init in (("PdZ", 0.0), ("PdY", 0.0), ("PdYM", 0.0), ("PdBias", 0.0), ("PdA", 0.0), ("PdP", 0.5), ("PdE", 0.0),
+                    ("PdBack", 0.0), ("PdSEE", 0.0), ("PdSYY", 0.0), ("PdSBB", 0.0)):
+        model_copy.add_var(v, "scalar", init)
+    for v in ("ISynPd", "ISynPdB", "ISynPt"):
+        model_copy.add_additional_input_var(v, "scalar", 0.0)
+    model_copy.prepend_sim_code("PdZ = JacZ;")   # before add_jacobian's "JacZ = 0.0;" (prepended earlier, so later)
+    d = float(np.exp(-1.0 / tau))
+    w = float(weight)
+    code = [f"PdY = {d!r} * PdY + {1.0 - d!r} * ISynPt;",
+            "PdYM = 0.999 * PdYM + 0.001 * PdY;",
+            "PdA = ISynPd + PdBias;", "PdP = 1.0 / (1.0 + exp(-PdA));",
+            "PdE = PdY - PdP;",
+            f"PdBias += {float(eta)!r} * PdE;",
+            "PdSEE += PdE * PdE;", "PdSYY += (PdY - PdYM) * (PdY - PdYM);",
+            "PdBack = ISynPdB;", "PdSBB += PdBack * PdBack;",
+            f"PG += {w!r} * PdBack;"]
+    if model_copy.has_var("JacCs"):
+        code.append(f"JacCs += {w!r} * PdBack;")
+    else:
+        model_copy.add_var("JacCs", "scalar", 0.0)
+        code.append(f"JacCs = JacC + {w!r} * PdBack;")
+    if relay:
+        code.append(f"JacL += {w!r} * PdE;")
+    model_copy.append_sim_code("\n".join(code))
+
+
 def _credit_send(clip, norm_tau):
     """The copy of C a hidden neuron sends back (JacCs): C sqrt(<Back^2> / <C^2>) (credit_norm: running means over
     tau steps, both the neuron's own - undoes only the regression shrink C^2 ~ R^2 Back^2, keeps the relative sizes

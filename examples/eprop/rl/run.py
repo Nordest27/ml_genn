@@ -425,6 +425,16 @@ def jacobian_debug(compiled_net, ep, every=10):
                 extra = f"  sum carrier^2 {float(np.mean(gp.vars['JacSLL'].values)):.3g}"
                 gp.vars["JacSLL"].values = np.zeros_like(gp.vars["JacSLL"].values)
                 gp.vars["JacSLL"].push_to_device()
+            if "PdSEE" in gp.vars:   # prediction dendrites: 1 - sum e^2 / sum var(target) since the last print
+                pv = {}
+                for k in ("PdSEE", "PdSYY", "PdSBB"):
+                    gp.vars[k].pull_from_device()
+                    pv[k] = float(np.sum(gp.vars[k].values))
+                    gp.vars[k].values = np.zeros_like(gp.vars[k].values)
+                    gp.vars[k].push_to_device()
+                gp.vars["PdP"].pull_from_device()
+                extra += (f"  pred R2 {1.0 - pv['PdSEE'] / (pv['PdSYY'] + 1e-30):.3f}"
+                          f" (mean p {float(np.mean(gp.vars['PdP'].values)):.3f})  sum PdBack^2 {pv['PdSBB'] / n:.3g}")
             print(f"[jac] ep {ep} {gp.name}: sum C^2 {v['JacSCC'] / n:.3g}  sum Back^2 {v['JacSBB'] / n:.3g} "
                   f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}{extra}",
                   flush=True)
