@@ -131,3 +131,8 @@ per step); relayk K 4, pooled M 64 / 4 pools, DEPTH 8, 3 seeds (4 2 1 0 below):
   slow gates, hold 4 / 16 / 64 / 256       biascos 0.88 / 0.89 / 0.88 / 0.89 (+-0.02)  size unchanged (0.14 0.46 0.76)
   -> the gate noise in the regressor shrinks B (errors in variables); an instrument (independent draw or the mean) halves
      the deep size loss and lifts direction. Noise for delivery, the expectation for learning. Slow gates: no effect.
+
+=== 2026-12-14 TOY_RSIGN: positive (relay1) vs signed relay links, pooled M 64 / 4 pools, DEPTH 16, 3 seeds (8 4 2 1 0 below) ===
+positive: biascos 0.50+-0.29 0.78+-0.07 0.77+-0.09 0.83+-0.03 0.98 | gradcos 0.45 0.71 0.74 0.81 0.95
+signed  : biascos 0.30+-0.24 0.46+-0.08 0.66+-0.07 0.83+-0.03 0.98 | gradcos 0.24 0.43 0.64 0.81 0.95
+-> signed WORSE deep, against relay_rank_toy (generic isotropic sources). Pooled credit is low rank (4 pools): positive sums add the shared component coherently.
