@@ -1,0 +1,89 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop7[L4_E]_Pop9[policy_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop8[L4_I]_Pop9[policy_field] (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+  DeltaG: scalar
+  epsilonA: scalar
+  eFiltered: scalar
+  LogSynSig: scalar
+  SynSig: scalar
+  NoiseTrace: scalar
+  RLTrace: scalar
+
+## pre_vars
+  ZFilter: scalar
+
+## post_vars
+  Psi: scalar
+  FAvg: scalar
+
+## post_neuron_var_refs
+  RefracTime_post: scalar
+  V_post: scalar
+  A_post: scalar
+  Beta_post: scalar
+  TdE_post: scalar
+  PRew_post: scalar
+  Noise1: scalar
+  NoiseAmp_post: scalar
+  PoolNoise_post: scalar
+  PG_post: scalar
+  VE_post: scalar
+
+## pre_spike_code
+
+ZFilter += 1.0;
+
+## pre_dynamics_code
+
+ZFilter *= Alpha;
+
+## post_spike_code
+
+FAvg += (1.0 - AlphaFAv);
+
+## post_dynamics_code
+
+FAvg *= AlphaFAv;
+if (RefracTime_post > 0.0) {
+    Psi = 0.0;
+}
+else {
+    Psi = (1.0 / Vthresh_post) * 0.3 * fmax(0.0, 1.0 - fabs((V_post - (Vthresh_post + (Beta_post * A_post))) / Vthresh_post));
+}
+
+## pre_spike_syn_code
+
+SynSig = exp(LogSigBase + LogSynSig);
+const scalar eps = SynSig * SynSig * Noise1 / (NoiseAmp_post + 1e-12);
+const scalar epsT = SynSig * SynSig * PoolNoise_post / (NoiseAmp_post + 1e-12);
+addToPost(g);
+NoiseTrace += epsT;
+
+## synapse_dynamics_code
+
+const scalar reward = TdE_post + PRew_post;
+const scalar epsA = epsilonA;
+SynSig = exp(LogSigBase + LogSynSig);
+DeltaG += (reward * RLTrace);
+const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;
+epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;
+eFiltered = (eFiltered * Kappa) + e;
+RLTrace = Lambda * RLTrace + eFiltered * PG_post;
+NoiseTrace *= Alpha;
+
+## params
+  CReg: scalar
+  Alpha: scalar
+  Rho: scalar
+  FTarget: scalar
+  AlphaFAv: scalar
+  Vthresh_post: scalar
+  Lambda: scalar
+  Kappa: scalar
+  LogSigBase: scalar
+

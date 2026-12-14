@@ -1,0 +1,108 @@
+# neuron model: NeuronModel
+
+Used by:
+  neuron population: Pop10[value_field] (675 neurons)
+  neuron population: Pop1[L1_E] (1200 neurons)
+  neuron population: Pop2[L1_I] (675 neurons)
+  neuron population: Pop3[L2_E] (1200 neurons)
+  neuron population: Pop4[L2_I] (675 neurons)
+  neuron population: Pop5[L3_E] (1200 neurons)
+  neuron population: Pop6[L3_I] (675 neurons)
+  neuron population: Pop7[L4_E] (1200 neurons)
+  neuron population: Pop8[L4_I] (675 neurons)
+
+## vars
+  V: scalar
+  A: scalar
+  Beta: scalar
+  PertEpsTrace: scalar
+  PertEpsTraceDivSigma: scalar
+  PertEps: scalar
+  Sigma: scalar
+  LogSigma: scalar
+  TdE: scalar
+  RefracTime: scalar
+  E: scalar (READ_WRITE)
+  Ebase: scalar (READ_WRITE)
+  Noise1: scalar (READ_WRITE)
+  Noise2: scalar (READ_WRITE)
+  Noise3: scalar (READ_WRITE)
+  Noise4: scalar (READ_WRITE)
+  PG: scalar (READ_WRITE)
+  PRew: scalar (READ_WRITE)
+  VE: scalar (READ_WRITE)
+  PR: scalar (READ_WRITE)
+  VR: scalar (READ_WRITE)
+  PGEps: scalar (READ_WRITE)
+  NoiseAmp: scalar (READ_WRITE)
+
+## threshold_condition_code
+
+V >= (Vthresh + (Beta * A)) && RefracTime <= 0.0
+
+## reset_code
+
+                V -= (Vthresh - Vreset);
+                A += 1.0;
+
+                RefracTime = TauRefrac;
+
+
+## sim_code
+
+
+                // State-independent learned sigma
+                Sigma = 0.0 * exp(LogSigma);
+                PertEps = Sigma * gennrand_normal();
+                PertEpsTrace = PertEpsTrace * Alpha + PertEps;
+                // PertEpsTraceDivSigma = PertEpsTraceDivSigma * 0.993 + (PertEpsTrace * PertEpsTrace * (1.0 - Alpha * Alpha) / (Sigma * Sigma)) - 1.0;
+
+                // Score function update + entropy regularization
+                // LogSigma = fmax(fmin(
+                //     LogSigma + SigmaLR * TdE * PertEpsTraceDivSigma
+                //     , 0.0), -15.0);
+
+                V = Alpha * V + Isyn + NoiseAmp * Noise1 + 0.0 * PertEps;
+                A *= Rho;
+
+                if (RefracTime > 0.0) {
+                    RefracTime -= dt;
+                }
+
+
+E = ISynFeedback;
+Ebase = Ebase * 0.999 + E * 0.001;
+Noise1 = gennrand_normal();
+Noise2 = gennrand_uniform();
+Noise3 = gennrand_normal();
+Noise4 = gennrand_normal();
+
+
+
+PG = ISynPolicyGradient;
+VE = ISynValueError;
+PR = ISynPolicyRegularisation;
+VR = ISynValueRegularisation;
+TdE = ISynTdE;
+PRew = ISynPolicyReward;
+PGEps = ISynPertEps;
+
+## additional_input_vars
+  ISynFeedback: scalar (0.0)
+  ISynSigmaEps: scalar (0.0)
+  ISynPolicyGradient: scalar (0.0)
+  ISynValueError: scalar (0.0)
+  ISynPolicyRegularisation: scalar (0.0)
+  ISynValueRegularisation: scalar (0.0)
+  ISynTdE: scalar (0.0)
+  ISynPolicyReward: scalar (0.0)
+  ISynPertEps: scalar (0.0)
+
+## params
+  Vthresh: scalar
+  Vreset: scalar
+  Alpha: scalar
+  Rho: scalar
+  SigmaLR: scalar
+  TauRefrac: scalar
+

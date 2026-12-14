@@ -1,0 +1,15 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: pool_relay (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+
+## pre_neuron_var_refs
+  Noise1_pre: scalar
+
+## synapse_dynamics_code
+
+addToPost(g * Noise1_pre);
+

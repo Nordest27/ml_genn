@@ -57,6 +57,28 @@ def _prune_unused_eligibility(syn, vars_, var_vals, others):
     return syn
 
 
+def _prune_unused_noise_trace(syn, pre_spike_syn, vars_, var_vals, others):
+    """Drops the synapse noise trace where nothing reads it (e.g. e-prop / learned feedback with soma noise: no drift
+    or gradient term): the normXi definition if unused, then NoiseTrace (its decay, its accumulation at a spike, the
+    variable) and the spike's eps if nothing else uses it. Same arithmetic for everything that remains (2026-12-14,
+    readable generated rules). Returns (syn, pre_spike_syn); `vars_` / `var_vals` are edited in place."""
+    import re
+    is_def = lambda l: l.startswith("const scalar normXi = ")
+    if any(is_def(l) for l in syn) and not any(re.search(r"\bnormXi\b", l) for l in syn + others if not is_def(l)):
+        syn = [l for l in syn if not is_def(l)]
+    own_syn, own_spk = "NoiseTrace *= Alpha;", "NoiseTrace += eps;"
+    spk = pre_spike_syn.split("\n")
+    if (own_spk in spk and not any(re.search(r"\bNoiseTrace\b", l) for l in syn + others if l != own_syn)
+            and not any(re.search(r"\bNoiseTrace\b", l) for l in spk if l != own_spk)):
+        syn = [l for l in syn if l != own_syn]
+        spk = [l for l in spk if l != own_spk]
+        vars_[:] = [v for v in vars_ if v[0] != "NoiseTrace"]
+        var_vals.pop("NoiseTrace", None)
+        if not any(re.search(r"\beps\b", l) for l in spk if not l.startswith("const scalar eps = ")):
+            spk = [l for l in spk if not l.startswith("const scalar eps = ")]
+    return syn, "\n".join(spk)
+
+
 def _f(x: float) -> str:
     """Float literal for generated code (12 significant digits, always with a decimal point)."""
     t = f"{float(x):.12g}"
@@ -1104,6 +1126,8 @@ else {
     if cfg.prune_unused_traces:
         syn = _prune_unused_eligibility(syn, vars_, var_vals,
                                         others=[pre_dyn, "\n".join(post_dyn), "\n".join(post_spike), pre_spike_syn])
+        syn, pre_spike_syn = _prune_unused_noise_trace(syn, pre_spike_syn, vars_, var_vals,
+                                                       others=[pre_dyn, "\n".join(post_dyn), "\n".join(post_spike)])
     model = {
         "params": params,
         "vars": vars_,

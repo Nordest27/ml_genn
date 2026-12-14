@@ -1,0 +1,46 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop1[L1_E]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[L2_E]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop4[L2_I]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop5[L3_E]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop6[L3_I]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop7[L4_E]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop8[L4_I]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop9[policy_field]_Pop11[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+  DeltaG: scalar
+  RLTrace: scalar
+
+## pre_vars
+  ZFilter: scalar
+
+## post_neuron_var_refs
+  E_post: scalar
+  PG_post: scalar
+  TdE_post: scalar
+  F_post: scalar
+
+## pre_spike_code
+
+ZFilter += 1.0;
+
+## pre_dynamics_code
+
+ZFilter *= Alpha;
+
+## synapse_dynamics_code
+
+    DeltaG += TdE_post * RLTrace + ZFilter * E_post;
+    RLTrace = Lambda * RLTrace + ZFilter * PG_post;
+
+    addToPre(g * F_post);
+
+## params
+  Alpha: scalar
+  Lambda: scalar
+

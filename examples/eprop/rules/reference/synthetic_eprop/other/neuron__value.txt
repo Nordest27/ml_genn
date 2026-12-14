@@ -1,0 +1,51 @@
+# neuron model: NeuronModel
+
+Used by:
+  neuron population: Pop12[value] (1 neurons)
+
+## vars
+  V: scalar
+  E: scalar (READ_WRITE)
+  tdError: scalar (READ_WRITE)
+  reward: scalar (READ_WRITE)
+  actionTaken: scalar (READ_WRITE)
+  PRew: scalar (READ_WRITE)
+  ValReg: scalar (READ_WRITE)
+  PrevVal: scalar (READ_WRITE)
+  EpMode: scalar (READ_WRITE)
+
+## sim_code
+
+V = (Alpha * V) + Isyn + Bias;
+
+// wrapped, so continuing (never reset) RL runs with example_timesteps = 1 stay inside YTrue
+const unsigned int timestep = ((unsigned int)round(t / dt)) % 1;
+const unsigned int index = (batch * 1 * num_neurons)
+                           + (timestep * num_neurons) + id;
+const scalar yTrue = YTrue[index];
+
+
+
+const scalar boot = (EpMode > 0.5 && EpMode < 1.5) ? 0.0 : V;
+E = (EpMode > 1.5) ? 0.0 : boot * 0.9771599684342459 + reward - PrevVal; // TD error
+PrevVal = boot;
+reward *= 0.9261187281287935;
+tdError = 0;
+
+
+
+{
+const int srI = ((int)((unsigned int)rint(t / dt) % 184u) * 1 + id) * 3;
+StepRec[srI] = E;
+StepRec[srI + 1] = V;
+StepRec[srI + 2] = PrevVal;
+}
+
+## extra_global_params
+  YTrue: scalar*
+  StepRec: scalar*
+
+## params
+  Alpha: scalar
+  Bias: scalar
+

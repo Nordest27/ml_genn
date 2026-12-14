@@ -1,0 +1,243 @@
+# neuron model: arm_device
+
+Used by:
+  neuron population: ArmDevice (1 neurons)
+
+## vars
+  Th0: scalar
+  Th1: scalar
+  Tx: scalar
+  Ty: scalar
+  Lvl: scalar
+  TSteps: scalar
+  TLimit: scalar
+  RewardW: scalar
+  Tr0: scalar
+  Tr1: scalar
+  Tr2: scalar
+  Tr3: scalar
+  OmSum0: scalar
+  OmSum1: scalar
+  SegReward: scalar
+  SegReaches: scalar
+  SegTimeouts: scalar
+  SegStep: scalar
+  RecOn: scalar
+  RwOut: scalar
+  LastReward: scalar
+  Ux0: scalar
+  Uy0: scalar
+  Ux1: scalar
+  Uy1: scalar
+  Ux2: scalar
+  Uy2: scalar
+  ActIdx: scalar
+  TgtIdx: scalar
+  Bx0: scalar
+  Bx1: scalar
+  PG0: scalar
+  PG1: scalar
+  PG2: scalar
+  PG3: scalar
+  SegSpeed: scalar
+  SegPool: scalar
+  TrS0: scalar
+  TrS1: scalar
+  TrS2: scalar
+  TrS3: scalar
+  Vr0: scalar
+  Vr1: scalar
+  Inside: scalar
+  RadU: scalar
+
+## sim_code
+
+    Tr0 = 0.91405790919122087 * Tr0 + 0.085942090808779126 * P0;
+    Tr1 = 0.91405790919122087 * Tr1 + 0.085942090808779126 * P1;
+    Tr2 = 0.91405790919122087 * Tr2 + 0.085942090808779126 * P2;
+    Tr3 = 0.91405790919122087 * Tr3 + 0.085942090808779126 * P3;
+
+    TrS0 = 0.98999999999999999 * TrS0 + 0.010000000000000009 * Tr0;
+    TrS1 = 0.98999999999999999 * TrS1 + 0.010000000000000009 * Tr1;
+    const scalar q0 = Tr0 + Tr1;
+    const scalar bx0 = (q0 > 0.0) ? fmin(fmax(Tr0 / q0, 1e-6), 1.0 - 1e-6) : 0.5;
+    const scalar ra0 = 1.0 + 50.0 * fmax(TrS0, 0.0), rb0 = 1.0 + 50.0 * fmax(TrS1, 0.0);
+    const scalar ba0 = fmin(ra0, 50.0), bb0 = fmin(rb0, 50.0);
+
+    scalar dga0;
+    {
+        scalar z = ba0, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dga0 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+
+    scalar dgb0;
+    {
+        scalar z = bb0, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dgb0 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+
+    scalar dgs0;
+    {
+        scalar z = ba0 + bb0, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dgs0 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+    Bx0 = bx0;
+    PG0 = (ra0 > 50.0) ? 0.0 : -50.0 * (log(bx0) - dga0 + dgs0);
+    PG1 = (rb0 > 50.0) ? 0.0 : -50.0 * (log(1.0 - bx0) - dgb0 + dgs0);
+    const scalar om0 = (q0 > 0.0) ? fmin(fmax(2.3974788652796786 * (2.0 * bx0 - 1.0), -1.0), 1.0) : 0.0;
+    TrS2 = 0.98999999999999999 * TrS2 + 0.010000000000000009 * Tr2;
+    TrS3 = 0.98999999999999999 * TrS3 + 0.010000000000000009 * Tr3;
+    const scalar q1 = Tr2 + Tr3;
+    const scalar bx1 = (q1 > 0.0) ? fmin(fmax(Tr2 / q1, 1e-6), 1.0 - 1e-6) : 0.5;
+    const scalar ra1 = 1.0 + 50.0 * fmax(TrS2, 0.0), rb1 = 1.0 + 50.0 * fmax(TrS3, 0.0);
+    const scalar ba1 = fmin(ra1, 50.0), bb1 = fmin(rb1, 50.0);
+
+    scalar dga1;
+    {
+        scalar z = ba1, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dga1 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+
+    scalar dgb1;
+    {
+        scalar z = bb1, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dgb1 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+
+    scalar dgs1;
+    {
+        scalar z = ba1 + bb1, acc = 0.0;
+        while (z < 6.0) { acc -= 1.0 / z; z += 1.0; }
+        const scalar iz = 1.0 / z, iz2 = iz * iz;
+        dgs1 = acc + log(z) - 0.5 * iz
+            - iz2 * (1.0 / 12.0 - iz2 * (1.0 / 120.0 - iz2 * (1.0 / 252.0 - iz2 * (1.0 / 240.0 - iz2 / 132.0))));
+    }
+    Bx1 = bx1;
+    PG2 = (ra1 > 50.0) ? 0.0 : -50.0 * (log(bx1) - dga1 + dgs1);
+    PG3 = (rb1 > 50.0) ? 0.0 : -50.0 * (log(1.0 - bx1) - dgb1 + dgs1);
+    const scalar om1 = (q1 > 0.0) ? fmin(fmax(2.3974788652796786 * (2.0 * bx1 - 1.0), -1.0), 1.0) : 0.0;
+    OmSum0 += om0; OmSum1 += om1;
+    SegSpeed += 0.5 * (fabs(om0) + fabs(om1));
+    SegPool += P0 + P1 + P2 + P3;     // the four pools' spikes this step (logged: mean per pool and step)
+    const scalar hx0 = 0.45000000000000001 * cos(Th0) + 0.45000000000000001 * cos(Th0 + Th1);
+    const scalar hy0 = 0.45000000000000001 * sin(Th0) + 0.45000000000000001 * sin(Th0 + Th1);
+    const scalar n0 = sqrt((Tx - hx0) * (Tx - hx0) + (Ty - hy0) * (Ty - hy0));
+    Th0 = Th0 + 0.02 * om0;
+    Th0 = fmod(Th0 + 3.1415926535897931, 6.2831853071795862); if (Th0 < 0.0) { Th0 += 6.2831853071795862; } Th0 -= 3.1415926535897931;
+    Th1 = fmin(fmax(Th1 + 0.02 * om1, -2.6000000000000001), 2.6000000000000001);
+    const scalar hx = 0.45000000000000001 * cos(Th0) + 0.45000000000000001 * cos(Th0 + Th1);
+    const scalar hy = 0.45000000000000001 * sin(Th0) + 0.45000000000000001 * sin(Th0 + Th1);
+    const scalar d1 = sqrt((Tx - hx) * (Tx - hx) + (Ty - hy) * (Ty - hy));
+    scalar reward = 0.0;
+    TSteps += 1.0;
+    SegStep += 1.0;
+    bool newTarget = false;
+    Inside = (d1 < (0.25 + fmin(Lvl / 0.75, 1.0) * -0.14999999999999999 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -0.090000000000000011)) ? Inside + 1.0 : 0.0;     // dwell: consecutive steps inside the radius
+    if (Inside >= 1.0) {
+        reward += 1.0;
+        SegReaches += 1.0;
+        Lvl = fmin(1.0, Lvl + 0.001);
+        newTarget = true;
+    }
+    else if (TSteps >= TLimit) {
+        SegTimeouts += 1.0;
+        Lvl = fmax(0.0, Lvl - 0.001);
+        newTarget = true;
+    }
+    if (newTarget) {
+
+    for (int k = 0; k < 100000; k++) {
+        const scalar a0 = gennrand_uniform() * 6.2831853071795862 - 3.1415926535897931;
+        const scalar a1 = (2.0 * gennrand_uniform() - 1.0) * 2.6000000000000001;
+        Tx = 0.45000000000000001 * cos(a0) + 0.45000000000000001 * cos(a0 + a1);
+        Ty = 0.45000000000000001 * sin(a0) + 0.45000000000000001 * sin(a0 + a1);
+        const scalar dd = sqrt((Tx - hx) * (Tx - hx) + (Ty - hy) * (Ty - hy));
+        if (sqrt(Tx * Tx + Ty * Ty) >= 0.20000000000000001 && dd > (1.2 * (0.25 + fmin(Lvl / 0.75, 1.0) * -0.14999999999999999 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -0.090000000000000011)) && dd <= (1.2 * (0.25 + fmin(Lvl / 0.75, 1.0) * -0.14999999999999999 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -0.090000000000000011) + 0.20000000000000001 + fmin(Lvl / 0.75, 1.0) * 1.6000000000000001)) { break; }
+    }
+        TSteps = 0.0;
+        Inside = 0.0;
+
+{
+    // ideal_steps: every joint at full speed toward the target pose (elbow solution nearest the current pose)
+    const scalar c2 = fmin(fmax((Tx * Tx + Ty * Ty - 0.40500000000000003) / 0.40500000000000003, -1.0), 1.0);
+    const scalar eA = acos(c2);
+    scalar best = 1e30, p0 = Th0, p1 = Th1;
+    for (int k = 0; k < 2; k++) {
+        const scalar e = (k == 0) ? eA : -eA;
+        if (fabs(e) > 2.6000000010000002) { continue; }
+        scalar s1 = atan2(Ty, Tx) - atan2(0.45000000000000001 * sin(e), 0.45000000000000001 + 0.45000000000000001 * cos(e));
+        s1 = fmod(s1 + 3.1415926535897931, 6.2831853071795862); if (s1 < 0.0) { s1 += 6.2831853071795862; } s1 -= 3.1415926535897931;
+        scalar dw = s1 - Th0;
+        dw = fmod(dw + 3.1415926535897931, 6.2831853071795862); if (dw < 0.0) { dw += 6.2831853071795862; } dw -= 3.1415926535897931;
+        const scalar cost = fmax(fabs(dw), fabs(e - Th1));
+        if (cost < best) { best = cost; p0 = s1; p1 = e; }
+    }
+    scalar dj0 = p0 - Th0;
+    dj0 = fmod(dj0 + 3.1415926535897931, 6.2831853071795862); if (dj0 < 0.0) { dj0 += 6.2831853071795862; } dj0 -= 3.1415926535897931;
+    const scalar ideal = fmax(fabs(dj0), fabs(p1 - Th1)) / 0.02;
+    const scalar slack = 6.0 + fmin(Lvl / 0.75, 1.0) * -2.0 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -3.0;
+    TLimit = ceil(slack * ideal + 40.0 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -40.0) + 0.0;
+}
+    }
+    SegReward += reward;
+    LastReward = reward;
+    RwOut = 1.0 * reward;
+    if (RecOn > 0.5 && SegStep <= 3000.0) {
+        const int ri = ((int)SegStep - 1) * 6;
+        Rec[ri] = Th0; Rec[ri + 1] = Th1; Rec[ri + 2] = Tx; Rec[ri + 3] = Ty; Rec[ri + 4] = reward;
+        Rec[ri + 5] = (0.25 + fmin(Lvl / 0.75, 1.0) * -0.14999999999999999 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -0.090000000000000011);
+    }
+
+{
+    // the hand camera (ArmEnv.hand_frame / _edge): hand at the origin, the shoulder straight below
+    const scalar rot = -1.5707963267948966 - atan2(-hy, -hx);
+    const scalar cr = cos(rot), sr = sin(rot);
+    const scalar ex = 0.45000000000000001 * cos(Th0), ey = 0.45000000000000001 * sin(Th0);
+    {
+        const scalar dx = 0.0 - hx, dy = 0.0 - hy;
+        scalar u = (cr * dx - sr * dy) / 0.90000000000000002, v = (sr * dx + cr * dy) / 0.90000000000000002;
+        const scalar m = fmax(fabs(u), fabs(v));
+        if (m > 0.999) { u *= 0.999 / m; v *= 0.999 / m; }
+        Ux0 = u; Uy0 = v;
+    }
+    {
+        const scalar dx = ex - hx, dy = ey - hy;
+        scalar u = (cr * dx - sr * dy) / 0.90000000000000002, v = (sr * dx + cr * dy) / 0.90000000000000002;
+        const scalar m = fmax(fabs(u), fabs(v));
+        if (m > 0.999) { u *= 0.999 / m; v *= 0.999 / m; }
+        Ux1 = u; Uy1 = v;
+    }
+    {
+        const scalar dx = Tx - hx, dy = Ty - hy;
+        scalar u = (cr * dx - sr * dy) / 0.90000000000000002, v = (sr * dx + cr * dy) / 0.90000000000000002;
+        const scalar m = fmax(fabs(u), fabs(v));
+        if (m > 0.999) { u *= 0.999 / m; v *= 0.999 / m; }
+        Ux2 = u; Uy2 = v;
+    }
+    RadU = fmax((0.25 + fmin(Lvl / 0.75, 1.0) * -0.14999999999999999 + (fmax(Lvl - 0.75, 0.0) / 0.25) * -0.090000000000000011), 0.080000000000000002) / 0.90000000000000002;   // hand_image: the target disc's radius
+}
+
+## additional_input_vars
+  P0: scalar (0.0)
+  P1: scalar (0.0)
+  P2: scalar (0.0)
+  P3: scalar (0.0)
+
+## extra_global_params
+  Rec: scalar*
+

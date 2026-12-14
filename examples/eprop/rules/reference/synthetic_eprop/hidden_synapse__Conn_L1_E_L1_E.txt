@@ -1,0 +1,123 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop1[L1_E]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[L2_E]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[L2_E]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[L2_E]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[L2_E]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop4[L2_I]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop4[L2_I]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop4[L2_I]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop4[L2_I]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop5[L3_E]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop5[L3_E]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop5[L3_E]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop5[L3_E]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop6[L3_I]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop6[L3_I]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop6[L3_I]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop6[L3_I]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop7[L4_E]_Pop10[value_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop7[L4_E]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop7[L4_E]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop8[L4_I]_Pop10[value_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop8[L4_I]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop8[L4_I]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+  DeltaG: scalar
+  epsilonA: scalar
+  eFiltered: scalar
+  LogSynSig: scalar
+  SynSig: scalar
+  RLTrace: scalar
+
+## pre_vars
+  ZFilter: scalar
+
+## post_vars
+  Psi: scalar
+  FAvg: scalar
+
+## post_neuron_var_refs
+  RefracTime_post: scalar
+  V_post: scalar
+  A_post: scalar
+  Beta_post: scalar
+  TdE_post: scalar
+  PRew_post: scalar
+  Noise1: scalar
+  NoiseAmp_post: scalar
+  PG_post: scalar
+  VE_post: scalar
+  JacM_post: scalar
+  JacSig_post: scalar
+  JacC_post: scalar
+
+## pre_spike_code
+
+ZFilter += 1.0;
+
+## pre_dynamics_code
+
+ZFilter *= Alpha;
+
+## post_spike_code
+
+FAvg += (1.0 - AlphaFAv);
+
+## post_dynamics_code
+
+FAvg *= AlphaFAv;
+if (RefracTime_post > 0.0) {
+    Psi = 0.0;
+}
+else {
+    Psi = (1.0 / Vthresh_post) * 0.3 * fmax(0.0, 1.0 - fabs((V_post - (Vthresh_post + (Beta_post * A_post))) / Vthresh_post));
+}
+
+## pre_spike_syn_code
+
+SynSig = exp(LogSigBase + LogSynSig);
+addToPost(g);
+
+## synapse_dynamics_code
+
+const scalar reward = TdE_post + PRew_post;
+const scalar epsA = epsilonA;
+SynSig = exp(LogSigBase + LogSynSig);
+DeltaG += (reward * RLTrace);
+const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;
+epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;
+eFiltered = (eFiltered * Kappa) + e;
+RLTrace = Lambda * RLTrace + eFiltered * PG_post;
+
+if (g != 0.0) {
+const scalar jr = 0.70710678f / JacSig_post;
+const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr) - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);
+addToPre(jd * JacC_post);
+}
+
+## pre_neuron_var_refs
+  JacZ_pre: scalar
+
+## params
+  CReg: scalar
+  Alpha: scalar
+  Rho: scalar
+  FTarget: scalar
+  AlphaFAv: scalar
+  Vthresh_post: scalar
+  Lambda: scalar
+  Kappa: scalar
+  LogSigBase: scalar
+

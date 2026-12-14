@@ -1,0 +1,15 @@
+# weight_update model: arm_pool_count
+
+Used by:
+  synapse population: ArmPool0 (SPARSE)
+  synapse population: ArmPool1 (SPARSE)
+  synapse population: ArmPool2 (SPARSE)
+  synapse population: ArmPool3 (SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+
+## pre_spike_syn_code
+
+addToPost(g);
+

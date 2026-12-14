@@ -1,0 +1,12 @@
+# weight_update model: arm_reward
+
+Used by:
+  synapse population: ArmReward (DENSE)
+
+## pre_neuron_var_refs
+  R: scalar
+
+## synapse_dynamics_code
+
+addToPost(R);
+

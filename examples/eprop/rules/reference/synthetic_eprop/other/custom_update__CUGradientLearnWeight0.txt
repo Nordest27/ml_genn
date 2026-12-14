@@ -1,0 +1,87 @@
+# custom_update model: CustomUpdate
+
+Used by:
+  custom update: CUGradientLearnWeight0 (group GradientLearn)
+  custom update: CUGradientLearnWeight1 (group GradientLearn)
+  custom update: CUGradientLearnWeight10 (group GradientLearn)
+  custom update: CUGradientLearnWeight11 (group GradientLearn)
+  custom update: CUGradientLearnWeight12 (group GradientLearn)
+  custom update: CUGradientLearnWeight13 (group GradientLearn)
+  custom update: CUGradientLearnWeight14 (group GradientLearn)
+  custom update: CUGradientLearnWeight15 (group GradientLearn)
+  custom update: CUGradientLearnWeight16 (group GradientLearn)
+  custom update: CUGradientLearnWeight17 (group GradientLearn)
+  custom update: CUGradientLearnWeight18 (group GradientLearn)
+  custom update: CUGradientLearnWeight19 (group GradientLearn)
+  custom update: CUGradientLearnWeight2 (group GradientLearn)
+  custom update: CUGradientLearnWeight20 (group GradientLearn)
+  custom update: CUGradientLearnWeight21 (group GradientLearn)
+  custom update: CUGradientLearnWeight22 (group GradientLearn)
+  custom update: CUGradientLearnWeight23 (group GradientLearn)
+  custom update: CUGradientLearnWeight24 (group GradientLearn)
+  custom update: CUGradientLearnWeight25 (group GradientLearn)
+  custom update: CUGradientLearnWeight26 (group GradientLearn)
+  custom update: CUGradientLearnWeight27 (group GradientLearn)
+  custom update: CUGradientLearnWeight28 (group GradientLearn)
+  custom update: CUGradientLearnWeight29 (group GradientLearn)
+  custom update: CUGradientLearnWeight3 (group GradientLearn)
+  custom update: CUGradientLearnWeight32 (group GradientLearn)
+  custom update: CUGradientLearnWeight33 (group GradientLearn)
+  custom update: CUGradientLearnWeight34 (group GradientLearn)
+  custom update: CUGradientLearnWeight4 (group GradientLearn)
+  custom update: CUGradientLearnWeight5 (group GradientLearn)
+  custom update: CUGradientLearnWeight6 (group GradientLearn)
+  custom update: CUGradientLearnWeight7 (group GradientLearn)
+  custom update: CUGradientLearnWeight8 (group GradientLearn)
+  custom update: CUGradientLearnWeight9 (group GradientLearn)
+
+## vars
+  M: scalar
+  S: scalar
+  Step: scalar
+  Surprise: scalar
+
+## var_refs
+  Gradient: scalar (READ_WRITE)
+  Variable: scalar
+
+## update_code
+
+        // "Gradient" is fully consumed and reset every timestep (see
+        // bottom of this block), so it IS this step's local sample.
+        scalar deltaSample = Gradient;
+
+        Step += 1.0;
+        M = (Beta1 * M) + (1.0 - Beta1) * deltaSample;
+
+        // AdaBelief's core change: track squared deviation from momentum,
+        // not squared raw sample. Epsilon added inside the EMA (as in the
+        // paper) so S can't collapse to exactly zero even if the sample
+        // exactly matches momentum every step.
+        scalar deviation = deltaSample - M;
+        S = (Beta2 * S) + (1.0 - Beta2) * deviation * deviation + Epsilon;
+
+        scalar momentScale1 = 1.0 / (1.0 - pow(Beta1, Step));
+        scalar momentScale2 = 1.0 / (1.0 - pow(Beta2, Step));
+
+        scalar mHat = M * momentScale1;
+        scalar sHat = S * momentScale2;
+
+        // Diagnostic only (does not affect the update): how large the
+        // deviation from momentum was this step, directly analogous in
+        // spirit to CAdam's AlignRate -- a per-synapse trace of how much
+        // this step's sample "surprised" the running trend.
+        Surprise = deviation * deviation;
+
+        Variable -= (Alpha * mHat) / (sqrt(sHat) + Epsilon);
+
+        // Always fully consume the external accumulator.
+        Gradient = 0;
+
+
+## params
+  Beta1: scalar
+  Beta2: scalar
+  Epsilon: scalar
+  Alpha: scalar
+
