@@ -35,6 +35,12 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 with that step's psi and presynaptic spikes. bp (same-time state for every hop) is NOT exact: a bottom
                 spike reaches the readout L steps later, through later states. Credit stacked over the window and
                 scaled to unit rms per layer (sqrt of the window sum of squares), like the other arms
+   oracle       (user 2026-12-15: the ceiling must keep the network invariant and change only the credit) the true
+                per-state Jacobian: counterfactual rollouts from the current state (deep_jacobian_toy.truth: flip each
+                neuron of the layer, common random numbers, REPS rollouts, horizon L - l + 5), credit = J . err.
+                Needs the sparse schedule TOY_ORACLE_EVERY = k: then EVERY arm updates its weights only every k-th
+                step and only from the first TOY_ORACLE_B (default 4) batch elements (the others keep simulating;
+                fbl's links still learn every step), so arms differ only in the credit
    src{a}       fbl with the middle E layer (E_{L//2}) as a partial source (user 2026-12-10, "sources beyond the
                 outputs"): its neurons send back C_k + a (L_k - C_k) instead of C_k, L_k = their own Bernoulli credit
                 (r - rbar)(z_k - p_k) / (p_k (1 - p_k)) on the state that reached the readout now (L - mid steps ago),
@@ -66,7 +72,10 @@ Usage: python learn_jacobian_toy.py seeds L[,L...] [steps] [eta] [all|low] [n_ev
 import sys
 import numpy as np
 from multiprocessing import Pool
+import os
 import deep_jacobian_toy as T
+if os.environ.get("TOY_REPS"):   # rollouts per oracle call (deep_jacobian_toy.REPS, default 32)
+    T.REPS = int(os.environ["TOY_REPS"])
 
 ARMS = ("jac", "fa", "jac+fa", "frozen")
 TAU = 2000        # EMA horizon of the measured links (network is changing)
@@ -80,6 +89,8 @@ ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 FBL = ("fbl", "fbl_c")
 BP = ("bp", "bplive")
 BPTT_W = int(os.environ.get("TOY_BPTT_W", 0))   # 0: L + 3
+ORACLE_EVERY = int(os.environ.get("TOY_ORACLE_EVERY", 0))   # 0: every step, all batch elements (no oracle)
+ORACLE_B = int(os.environ.get("TOY_ORACLE_B", 4))
 ETA_B = 0.002     # fbl: LMS rate of the feedback weights (per step, normalised by |L|^2)
 
 
@@ -370,11 +381,23 @@ def run(args):
                 if arm in ONLINE:
                     Jp = J if arm == "vec" else (J @ (np.ones(T.M) if arm == "sc_one" else err[0]))[:, None]
                     align.setdefault("online", {}).setdefault(l, []).append(T.cos(msg[f"E{l}"][0], Jp))
-        if arm != "frozen" and t >= T.WARM:
+        sched = ORACLE_EVERY == 0 or t % ORACLE_EVERY == 0
+        if arm == "oracle" and t >= T.WARM and sched:
+            rng_o = np.random.default_rng(seed * 7919 + t)
+            Cor = {}
+            for q in lpops:
+                lq = int(q[1:])
+                Cor[q] = np.zeros((B, net["size"][q]))
+                for b in range(min(ORACLE_B, B)):
+                    J = T.truth(net, {qq: z[qq][b] for qq in net["pops"]}, ctx, q, L - lq + 5, rng_o)
+                    Cor[q][b] = J @ err[b]
+        if arm != "frozen" and t >= T.WARM and sched:
             if arm in ("jac", "jac+fa"):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
+                if arm == "oracle":
+                    Ls = Cor[tgt]
                 if arm == "bptt":
                     dW = 0.0
                     for k, ck in enumerate(cred):
@@ -399,10 +422,16 @@ def run(args):
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 else:
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
-                if arm not in ONLINE and not fbl and arm not in BP:
+                if arm not in ONLINE and not fbl and arm not in BP and arm != "oracle":
                     Ls = np.einsum("bkm,bm->bk", C, err)
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
-                dW = (Ls * psi).T @ zprev[src] / B
+                if ORACLE_EVERY:    # sparse schedule: only the first ORACLE_B elements, credit scaled on them
+                    nb_ = min(ORACLE_B, B)
+                    Lsub = Ls[:nb_]
+                    Lsub = Lsub / (np.sqrt((Lsub ** 2).mean()) + 1e-12)
+                    dW = (Lsub * psi[:nb_]).T @ zprev[src][:nb_] / nb_
+                else:
+                    dW = (Ls * psi).T @ zprev[src] / B
                 W += eta * dW * m
                 np.clip(W, -WMAX if SIGNED else 0.0, WMAX, out=W)   # TOY_SIGNED=1: no sign constraint (Dale off)
                 if src == tgt:
