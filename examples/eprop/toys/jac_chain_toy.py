@@ -16,6 +16,8 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
    relaysyn relay1 with the links drawn only among the neuron's real forward targets (2026-12-14)
+   relayrec recurrent relay: links from the own layer, layers above or the outputs, nearer more likely (TOY_RDIST
+            exp / unif, TOY_RLAM); carrier = mean of the linked carriers (TOY_RSIGN: signed sum) (2026-12-14)
    live     C = Back(t-1)
 Reported per layer (from the top): corr(Back, exact credit) at lag 0, accumulated-gradient cosine with the exact
 gradient, and the ceiling: cosine between the exact gradients of two halves of the streams.
@@ -86,7 +88,7 @@ def run(method, seed):
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
-    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern", "relayk", "relaysyn")   # links into the unit vector U = [L, C or carrier]
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern", "relayk", "relaysyn", "relayrec")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -109,6 +111,18 @@ def run(method, seed):
                     pool = tg if l == DEPTH - 1 else M + (l + 1) * N + tg
                     if len(pool) == 0:
                         pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
+                elif method == "relayrec":   # user 2026-12-14: recurrent relay - links from the own layer (not itself),
+                    # any layer above, or the outputs, with probability falling with the layer distance (TOY_RDIST "exp":
+                    # exp(-dist / TOY_RLAM); "unif": all allowed units alike). Carriers of mixed path lengths
+                    pool = np.concatenate([np.arange(M), M + np.arange(l * N, DEPTH * N)])
+                    pool = pool[pool != M + l * N + j]
+                    dist = np.where(pool < M, DEPTH - l, (pool - M) // N - l).astype(float)
+                    if E("TOY_RDIST", "exp") == "exp":
+                        w = np.exp(-dist / float(E("TOY_RLAM", 1.0)))
+                    else:
+                        w = np.ones(len(pool))
+                    uidx[l, j] = rng.choice(pool, RL, replace=False, p=w / w.sum())
+                    continue
                 else:                                   # relay: the next layer's carriers (top layer: the outputs)
                     pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
                 uidx[l, j] = rng.choice(pool, RL, replace=len(pool) < RL)
@@ -346,7 +360,15 @@ def run(method, seed):
                 reg = reg * gate
             else:
                 Cn = (B[None] * reg).sum(-1)
-            if method in ("relay1", "relaysyn"):
+            if method == "relayrec":   # recurrent positive sums must average (1 / R): a cycle would amplify the shared
+                # component sqrt(R) per hop; the average is row-stochastic, stable (TOY_RSIGN: signed, 1 / sqrt(R))
+                if E("TOY_RSIGN"):
+                    if RSGN is None:
+                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
+                    car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
+                else:
+                    car1 = reg.mean(-1)
+            elif method in ("relay1", "relaysyn"):
                 if E("TOY_RSIGN"):   # 2026-12-14 (relay_rank_toy.py): fixed random sign per relay link - the composed
                     # projections stay decorrelated at any depth instead of converging to one weighted mean
                     if RSGN is None:
