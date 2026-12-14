@@ -14,6 +14,8 @@ Wiring (TOY_WIRE):
 Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its real outgoing synapses):
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
+   relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+   relaysyn relay1 with the links drawn only among the neuron's real forward targets (2026-12-14)
    live     C = Back(t-1)
 Reported per layer (from the top): corr(Back, exact credit) at lag 0, accumulated-gradient cosine with the exact
 gradient, and the ceiling: cosine between the exact gradients of two halves of the streams.
@@ -84,7 +86,7 @@ def run(method, seed):
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
-    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern", "relayk")   # links into the unit vector U = [L, C or carrier]
+    gen = method in ("chain", "src1", "relay1", "relaypick", "alpha", "relaygate", "relaybern", "relayk", "relaysyn")   # links into the unit vector U = [L, C or carrier]
     if gen:
         RL = 1 if method in ("chain", "src1") else R
         nreg = RL
@@ -101,9 +103,15 @@ def run(method, seed):
                 elif method == "chain":                 # same distance or closer: outputs, own layer and above
                     pool = np.concatenate([np.arange(M), M + np.arange(l * N, DEPTH * N)])
                     pool = pool[pool != M + l * N + j]
+                elif method == "relaysyn":   # user 2026-12-14: relay links only along j's REAL forward synapses (the
+                    # neurons it drives; top layer: the outputs it projects to) - the connectivity prior kept
+                    tg = np.nonzero(Wo[:, j])[0] if l == DEPTH - 1 else np.nonzero(W[l][:, j])[0]
+                    pool = tg if l == DEPTH - 1 else M + (l + 1) * N + tg
+                    if len(pool) == 0:
+                        pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
                 else:                                   # relay: the next layer's carriers (top layer: the outputs)
                     pool = np.arange(M) if l == DEPTH - 1 else M + (l + 1) * N + np.arange(N)
-                uidx[l, j] = rng.choice(pool, RL, replace=False)
+                uidx[l, j] = rng.choice(pool, RL, replace=len(pool) < RL)
         if method == "relayk":   # user 2026-12-12 (credit embeddings): K independent relay channels per neuron, each with its
             # own random sparse links into the SAME channel of the layer above (top: R random outputs' L); the neuron's B
             # reads all K x R gated links jointly to predict its one Back (local: its own links, its own Back)
@@ -337,7 +345,7 @@ def run(method, seed):
                 reg = reg * gate
             else:
                 Cn = (B[None] * reg).sum(-1)
-            if method == "relay1":
+            if method in ("relay1", "relaysyn"):
                 car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
             elif method == "relaypick":
                 pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
