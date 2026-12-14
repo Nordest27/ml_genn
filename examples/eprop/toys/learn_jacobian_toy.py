@@ -22,6 +22,12 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 output link at the top). B_j learns by LMS on it: B_j += ETA_B (Back_j - C_j) L (fixed point: the mean
                 Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
    fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
+   bp           (user 2026-12-14, the ceiling) exact backprop through the current state, flushed: each step the
+                forward state is frozen and the backward pass is iterated L + 3 times (c <- Delta^T c + the output
+                injection), so every path up to that length is summed with the state of this step; credit = c
+   bplive       backprop with delay (the device's prop_back): ONE backward iteration per step on the current state,
+                carried over between steps, so layer l receives the output error of ~(L - l) steps ago passed
+                through the flip effects of later states; credit = c
    src{a}       fbl with the middle E layer (E_{L//2}) as a partial source (user 2026-12-10, "sources beyond the
                 outputs"): its neurons send back C_k + a (L_k - C_k) instead of C_k, L_k = their own Bernoulli credit
                 (r - rbar)(z_k - p_k) / (p_k (1 - p_k)) on the state that reached the readout now (L - mid steps ago),
@@ -41,6 +47,8 @@ TOY_SP_RETARGET (0): N > 0 - every N steps the predictors re-pick their targets 
    input's relevance |slow cov(input low-pass, delivered task error)| (an input-local quantity)
 TOY_SP_TARGET reward | mix (dend): value dendrites - linear local reward predictors, discounts 0.5/0.8/0.95/0.99, TD(0);
    their rms-normalised TD error is their source signal (mix: every other neuron predicts input instead)
+TOY_SP_VDIRECT (0): 1 = value predictors regress directly on the low-pass of the delivered reward (horizons
+   20/100/400/1000 steps; delay-free, no TD); error = low-pass reward - v is their source
 TOY_SP_SMOOTH (0): >0 the heads predict the low-pass (tau steps) of their bit (less unpredictable noise)
 TOY_IN_INFO (1): fraction of input neurons carrying the context; the rest are distractors with their own slow random on/off
 TOY_TASK_Q (1): the task error reaches the network only on a random fraction q of steps (per stream) - sparse task feedback
@@ -63,6 +71,7 @@ WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 FBL = ("fbl", "fbl_c")
+BP = ("bp", "bplive")
 ETA_B = 0.002     # fbl: LMS rate of the feedback weights (per step, normalised by |L|^2)
 
 
@@ -156,6 +165,9 @@ def run(args):
         gam = np.array([0.5, 0.8, 0.95, 0.99])[np.arange(H) % 4][vmask]
         sp_eta_v = float(os.environ.get("TOY_SP_ETA_V", 0.01))
         v_prev = r_prev = zsp_prev = None
+        sp_vdirect = os.environ.get("TOY_SP_VDIRECT", "0") == "1"
+        vtau = np.array([20.0, 100.0, 400.0, 1000.0])[np.arange(H) % 4][vmask]   # low-pass horizons of the reward
+        rbar_v = np.zeros((B, int(vmask.sum())))
         d_rms = np.ones(int(vmask.sum()))
         if sp_tgt in ("reward", "mix"):
             tgt_pop = "IN"
@@ -173,6 +185,9 @@ def run(args):
         K = T.M if arm == "vec" else 1
         tau_s = 50 if arm == "sc_err_fast" else TAU_S
         Son = {q: np.zeros((B, net["size"][q], K)) for q in net["pops"][1:]}
+        EL = f"E{L}"
+    if arm in BP:
+        cbp = {q: np.zeros((B, net["size"][q])) for q in net["pops"][1:]}
         EL = f"E{L}"
     in_info = float(os.environ.get("TOY_IN_INFO", 1.0))   # fraction of input neurons that carry the context
     if in_info < 1.0:
@@ -215,6 +230,18 @@ def run(args):
             msg[EL] += np.einsum("bmj,bmc->bjc", delta(net["Wo"], z[EL], ao), inj)
             for q in Son:
                 Son[q] += (msg[q] - Son[q]) / tau_s
+        if arm in BP:
+            Dc = [(src, tgt, delta(W, z[src], a[tgt])) for (src, tgt, W, _) in net["conns"] if src != "IN"]
+            ao = z[EL] @ net["Wo"].T
+            inj = np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err)
+            cin = {q: np.zeros_like(v) for q, v in cbp.items()} if arm == "bp" else cbp
+            for _ in range(L + 3 if arm == "bp" else 1):
+                nb = {q: np.zeros_like(v) for q, v in cbp.items()}
+                for (src, tgt, D) in Dc:
+                    nb[src] += np.einsum("bkj,bk->bj", D, cin[tgt])
+                nb[EL] += inj
+                cin = nb
+            cbp = cin
         if fbl:
             dmask = (rng.random((B, 1)) < task_q) if task_q < 1.0 else np.ones((B, 1), bool)
             errT = err * dmask                                                  # the task error that reaches the net
@@ -242,7 +269,14 @@ def run(args):
                     # their error / source signal
                     r_obs = (-0.5 * (err ** 2).sum(1, keepdims=True)) * dmask / task_q
                     v = ah[:, vmask]
-                    if v_prev is not None:
+                    if sp_vdirect:   # user 2026-12-13: delay-free - regress v directly on the low-pass of the reward
+                        rbar_v += (r_obs - rbar_v) / vtau[None]
+                        d = rbar_v - v
+                        Wh[vmask] += sp_eta_v * (d.T @ z[sp_l]) / B * Wmask[vmask]
+                        bh[vmask] += sp_eta_v * d.mean(0)
+                        d_rms += ((d ** 2).mean(0) - d_rms) / 1000.0
+                        eh[:, vmask] = 0.2 * d / np.sqrt(d_rms + 1e-12)
+                    elif v_prev is not None:
                         d = r_prev + gam[None] * v - v_prev
                         Wh[vmask] += sp_eta_v * (d.T @ zsp_prev) / B * Wmask[vmask]
                         bh[vmask] += sp_eta_v * d.mean(0)
@@ -312,7 +346,9 @@ def run(args):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
-                if fbl:
+                if arm in BP:
+                    Ls = unit(cbp[tgt])
+                elif fbl:
                     Ls = unit(Cf[tgt] if arm == "fbl_c" else back[tgt])
                 elif arm in ONLINE:
                     Cu = unit(msg[tgt])
@@ -324,7 +360,7 @@ def run(args):
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 else:
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
-                if arm not in ONLINE and not fbl:
+                if arm not in ONLINE and not fbl and arm not in BP:
                     Ls = np.einsum("bkm,bm->bk", C, err)
                 psi = p[tgt] * (1 - p[tgt]) / T.NOISE
                 dW = (Ls * psi).T @ zprev[src] / B
@@ -337,6 +373,10 @@ def run(args):
         zprev, z, p = z, znew, pnew
     rate = float(np.mean([z[f"E{l}"].mean() for l in range(1, L + 1)]))
     return dict(curve=curve, align={k: {l: v for l, v in d.items()} for k, d in align.items()}, rate=rate)
+
+
+def _run_job(j):
+    return j, run(j)
 
 
 def summary(a):
@@ -354,9 +394,14 @@ if __name__ == "__main__":
     if len(sys.argv) > 7:
         ARMS = tuple(sys.argv[7].split(","))
     jobs = [(s, L, steps, eta, plastic, n_eval, arm) for L in Ls for arm in ARMS for s in range(NS)]
+    res = {}
     with Pool(min(len(jobs), int(__import__("os").environ.get("TOY_POOL", 22)))) as pool:
-        out = pool.map(run, jobs)
-    res = {(j[1], j[6], j[0]): o for j, o in zip(jobs, out)}
+        for j, o in pool.imap_unordered(_run_job, jobs):
+            res[(j[1], j[6], j[0])] = o
+            c = np.array(o["curve"])
+            nb = len(c)
+            print(f"[done] L {j[1]} {j[6]} seed {j[0]}: acc last 20% {c[int(0.8 * nb):, 1].mean():.3f}  "
+                  f"({len(res)}/{len(jobs)})", flush=True)
     print(f"learning toy  seeds {NS}  steps {steps}  eta {eta}  plastic {plastic}  evals {n_eval}  TAU {TAU}")
     for L in Ls:
         nb = len(res[(L, ARMS[0], 0)]["curve"])
