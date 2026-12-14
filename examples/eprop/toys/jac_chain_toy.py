@@ -15,6 +15,7 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+            TOY_KSIGN=1 (relayk): channel 0 positive, the others signed; TOY_KSIGN=all: all channels signed
             TOY_RSIGN_FROM=k: positive relay links in the top k hidden layers, signed below (with TOY_RSIGN)
             TOY_RSIGN_P: probability of a + sign (0.5 default; > 0.5 biased towards positive, user 2026-12-14)
             TOY_RHEBB=eta: Hebbian (Oja) relay-link weights, carrier at unit running RMS (2026-12-14)
@@ -333,6 +334,13 @@ def run(method, seed):
                 RMSH = 0.999 * RMSH + 0.001 * (raw ** 2).mean(0)
                 car1 = raw / xp.sqrt(RMSH[None] + 1e-12)
                 RSGN += float(E("TOY_RHEBB")) * (car1[..., None] * (vg - car1[..., None] * RSGN[None])).mean(0)
+            elif E("TOY_KSIGN"):   # user 2026-12-14: channel 0 positive, channels >= 1 signed (fixed +-1 per link), in
+                # parallel from the top: the signed channels never pass through merged positive carriers
+                if RSGN is None:
+                    RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
+                    if E("TOY_KSIGN") != "all":
+                        RSGN[:, :, 0] = 1.0
+                car1 = (reg * gate * RSGN[None]).sum(-1)
             else:
                 car1 = (reg * gate).sum(-1)                                  # (S, DEPTH, N, K)
             if E("TOY_CCLIP"):
