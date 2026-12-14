@@ -530,6 +530,9 @@ class Compiler:
                 genn_kwargs["block_size_select_method"] = BlockSizeSelect.MANUAL
 
         # Create GeNN model and set basic properties
+        if __import__("os").environ.get("GENN_RUNTIME_DEBUG"):   # debug: GeNN runtime log
+            from pygenn import PlogSeverity
+            genn_kwargs["runtime_log_level"] = PlogSeverity.DEBUG
         genn_model = GeNNModel("float", clean_name, **genn_kwargs)
         genn_model.dt = self.dt
         genn_model.batch_size = self.batch_size
@@ -547,6 +550,9 @@ class Compiler:
                 create_local_var_refs)
             compiled = self.create_compiled_network(genn_model, neuron_populations, connection_populations,
                                                     compile_state)
+            if genn_model.__dict__.get("_collapse_no_wu_fuse"):
+                print("[collapse] pre/post weight-update fusion off (several self-connections per merged group)")
+                genn_model.fuse_pre_post_weight_update_models = False
             compiled.genn_neuron_groups, compiled.genn_synapse_groups = neuron_populations, connection_populations
             compiled.collapse_rep_of, compiled.collapse_crep_of = rep_of, crep_of
             compiled.neuron_populations = {**compiled.neuron_populations, **pop_views}

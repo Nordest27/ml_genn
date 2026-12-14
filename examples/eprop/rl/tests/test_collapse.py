@@ -122,3 +122,20 @@ def test_collapse_same_simulation(tmp_path, monkeypatch):
     y1, c1 = _sim(True, tmp_path)
     assert len(c1.genn_neuron_groups) == 3          # input, merged hidden, output
     assert np.asarray(y0).sum() > 0 and np.array_equal(np.asarray(y0), np.asarray(y1))
+
+
+def test_collapse_partial_merge(tmp_path, monkeypatch):
+    """Only two of the three hidden layers merge (the third stays its own group)."""
+    monkeypatch.chdir(tmp_path)
+    y0, _ = _sim(False, tmp_path)
+    monkeypatch.setattr(Population, "no_collapse", False, raising=False)
+    import ml_genn.compilers.collapse_compile as cc
+    orig = cc.compile_collapsed
+
+    def partial(compiler, network, *a, **k):
+        network.populations[3].no_collapse = True
+        return orig(compiler, network, *a, **k)
+    monkeypatch.setattr(cc, "compile_collapsed", partial)
+    y1, c1 = _sim(True, tmp_path)
+    assert len(c1.genn_neuron_groups) == 4
+    assert np.array_equal(np.asarray(y0), np.asarray(y1))

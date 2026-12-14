@@ -768,6 +768,7 @@ def build_compiled_network(connectivity_type="fixed"):
         },
         value_head=value
     )
+    compiler.collapse = bool(HP.get("collapse", False))   # merge identical groups (ml_genn collapse_compile.py)
 
     if CHECKPOINT_BOARD_SIZE is not None:
         network.load((CHECKPOINT_BOARD_SIZE,), serialiser)

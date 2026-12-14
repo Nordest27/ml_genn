@@ -223,6 +223,9 @@ EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "int
                         # logged statistics (same values, same order; needs the modular compiler and batch 1)
                         "move_steps": 30,   # integration steps per move: a spike needs >= 1 step per layer to
                         # cross the stack, so deep stacks without skips need a longer window (e.g. >= 2-3 x layers)
+                        "collapse": False,   # (user 2026-12-14) compile the network as few big GeNN groups: populations
+                        # with identical built models merge (all hidden layers of one kind), connections between them
+                        # too; the network definition is unchanged (ml_genn/compilers/collapse_compile.py)
                         "exact_speedups": True,   # same arithmetic, less memory traffic per synapse and step:
                         # AdaBelief's bias-correction step from the model time (no per-synapse Step) and no
                         # per-synapse Surprise diagnostic; the hidden rule's SynSig as a constant parameter

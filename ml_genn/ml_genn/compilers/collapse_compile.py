@@ -27,20 +27,52 @@ from ..population import Population
 from ..utils.model import NeuronModel
 
 
-def _canon(v):
+_STD_CONN = {"_source", "_target", "max_delay_steps", "connectivity", "synapse", "name", "post_target_var",
+             "is_feedback", "exc_inh_sign"}
+_STD_POP = {"neuron", "shape", "_incoming_connections", "_outgoing_connections", "record_spikes",
+            "record_spike_events", "name"}
+
+
+def _role(obj, holders, std):
+    """What later compile steps can see of an object: its extra attributes and the compiler / compile-state lists
+    and dicts it is in (they decide per-object wiring after the groups exist, e.g. a connection's target variable)."""
+    extra = tuple(sorted((k, _canon(v)) for k, v in vars(obj).items() if k not in std))
+    member = []
+    for h in holders:
+        skip = set(getattr(h, "_collapse_build_only", ()))   # read only while the models are built (already in them)
+        for k, v in vars(h).items():
+            if k in skip:
+                continue
+            if isinstance(v, (list, tuple)) and any(x is obj or (isinstance(x, tuple) and any(y is obj for y in x))
+                                                    for x in v):
+                member.append(k)
+            elif isinstance(v, dict):
+                try:
+                    if obj in v:
+                        member.append((k, _canon(v[obj])))
+                except TypeError:
+                    pass
+    return extra, tuple(member)
+
+
+def _canon(v, depth=0):
     """A hashable, address-free description of a model value."""
+    if depth > 8:
+        return type(v).__name__
+    if isinstance(v, (Population, Connection)):
+        return (type(v).__name__, v.name)
     if isinstance(v, np.ndarray):
         return ("arr", v.shape, v.dtype.str, v.tobytes())
     if isinstance(v, dict):
-        return ("dict",) + tuple(sorted((str(k), _canon(x)) for k, x in v.items()))
+        return ("dict",) + tuple(sorted((str(k), _canon(x, depth + 1)) for k, x in v.items()))
     if isinstance(v, (list, tuple)):
-        return (type(v).__name__,) + tuple(_canon(x) for x in v)
+        return (type(v).__name__,) + tuple(_canon(x, depth + 1) for x in v)
     if isinstance(v, (set, frozenset)):
         return ("set",) + tuple(sorted(repr(x) for x in v))
     if isinstance(v, (int, float, str, bool, type(None), np.number)):
         return v
     if hasattr(v, "__dict__"):
-        return (type(v).__name__, _canon(vars(v)))
+        return (type(v).__name__, _canon(vars(v), depth + 1))
     return repr(v)
 
 
@@ -209,10 +241,30 @@ def compile_collapsed(compiler, network, genn_model, compile_state, set_dynamic_
     for pop, nm in built.items():
         mergeable = (getattr(pop.neuron, "readout", None) is None and not isinstance(pop.neuron, Input)
                      and not getattr(pop, "no_collapse", False))
+        only = __import__("os").environ.get("COLLAPSE_POPS")   # debug: only these populations may merge
+        if only and pop.name not in only.split(","):
+            mergeable = False
         key = ((type(pop.neuron).__name__, _canon(nm.model), _canon(tuple(sorted(nm.dynamic_param_names))),
                 _canon(nm.egp_vals), nm.output_var_name, tuple(sorted(nm.param_vals)), tuple(sorted(nm.var_vals)),
-                pop.record_spikes, pop.record_spike_events) if mergeable else ("single", id(pop)))
+                pop.record_spikes, pop.record_spike_events, _role(pop, (compiler, compile_state), _STD_POP))
+               if mergeable else ("single", id(pop)))
         groups.setdefault(key, []).append(pop)
+    merged_names = [[p.name for p in g] for g in groups.values() if len(g) > 1]
+    print(f"[collapse] {len(built)} populations -> {len(groups)} groups; merged: {merged_names}")
+    if __import__("os").environ.get("COLLAPSE_DEBUG"):   # what keeps identical models apart
+        by_model = {}
+        for k, pops in groups.items():
+            if k[0] != "single":
+                by_model.setdefault(k[:-1], []).append((pops, k[-1]))
+        for v in by_model.values():
+            if len(v) > 1:
+                roles = [r for _, r in v]
+                diff = set()
+                for r in roles[1:]:
+                    diff |= set(map(repr, r[1])) ^ set(map(repr, roles[0][1]))
+                    if r[0] != roles[0][0]:
+                        diff.add("extra attributes")
+                print("[collapse] same model, split by:", [p[0].name for p, _ in v], sorted(d[:80] for d in diff)[:8])
     neuron_populations, pop_views, rep_of = {}, {}, {}
     for pops in groups.values():
         sizes = [int(np.prod(p.shape)) for p in pops]
@@ -221,6 +273,12 @@ def compile_collapsed(compiler, network, genn_model, compile_state, set_dynamic_
                          _merge_vals([m.param_vals for m in nms], sizes, rng),
                          _merge_vals([m.var_vals for m in nms], sizes, rng), nms[0].egp_vals)
         nm.dynamic_param_names = nms[0].dynamic_param_names
+        if len(pops) > 1:
+            dif = [k for k in nm.param_vals if isinstance(nm.param_vals[k], np.ndarray)
+                   and not isinstance(nms[0].param_vals[k], np.ndarray)]
+            difv = [k for k in nm.var_vals if isinstance(nm.var_vals[k], np.ndarray)
+                    and not isinstance(nms[0].var_vals[k], np.ndarray)]
+            print(f"[collapse] {[p.name for p in pops]}: per-neuron params {dif}, per-neuron vars {difv}")
         model, pvals, dyn, vvals, egps, vegps = nm.process()
         rep = pops[0]
         name = rep.name if len(pops) == 1 else "M_" + "_".join(p.name for p in pops)[:200]
@@ -266,7 +324,10 @@ def compile_collapsed(compiler, network, genn_model, compile_state, set_dynamic_
                _canon(wum.egp_vals), _canon(wum.pre_neuron_var_refs), _canon(wum.post_neuron_var_refs),
                _canon(tuple(sorted(wum.dynamic_param_names))), tuple(sorted(wum.var_vals)), tuple(sorted(wum.pre_var_vals)),
                tuple(sorted(wum.post_var_vals)), tuple(sorted(psm.var_vals)), _canon(snip.delay), conn.max_delay_steps,
-               getattr(conn, "post_target_var", None))
+               getattr(conn, "post_target_var", None), conn.is_feedback, conn.exc_inh_sign,
+               _role(conn, (compiler, compile_state), _STD_CONN))
+        if __import__("os").environ.get("COLLAPSE_SPLIT_CONN"):   # debug: re-index but never merge connections
+            key = key + (id(conn),)
         cgroups.setdefault(key, []).append(conn)
     connection_populations, conn_views, crep_of = {}, {}, {}
     for conns in cgroups.values():
@@ -337,8 +398,35 @@ def compile_collapsed(compiler, network, genn_model, compile_state, set_dynamic_
             crep_of[c] = c0
             conn_views[c] = gs if len(conns) == 1 and not (merged_pop[c.source()] or merged_pop[c.target()]) \
                 else ConnectionSlice(gs, span[c.source()], span[c.target()])
+    # GeNN tells a synapse group's pre side from its post side by "neuron group == source", so two self-connections
+    # (which merging makes out of forward links) get their postsynaptic updates fused by the PRE criteria -> wrong
+    # fusion (missing arrays at load). Pre/post weight-update fusion is turned off when that can happen.
+    self_conns = {}
+    for c0 in connection_populations:
+        if rep_of[c0.source()] is rep_of[c0.target()]:
+            self_conns[rep_of[c0.source()]] = self_conns.get(rep_of[c0.source()], 0) + 1
+    genn_model.__dict__["_collapse_no_wu_fuse"] = any(n > 1 for n in self_conns.values())
     _dedupe_state(compile_state, rep_of, crep_of)
-    return neuron_populations, connection_populations, pop_views, conn_views, rep_of, crep_of
+    _dedupe_state(compiler, rep_of, crep_of)
+    return (_AliasDict(neuron_populations, rep_of), _AliasDict(connection_populations, crep_of), pop_views,
+            conn_views, rep_of, crep_of)
+
+
+class _AliasDict(dict):
+    """The representatives' groups; an original population / connection looks up its representative's group (it is
+    not iterated, so per-group custom updates are made once)."""
+    def __init__(self, d, rep):
+        super().__init__(d)
+        self._rep = rep
+
+    def __missing__(self, k):
+        r = self._rep.get(k)
+        if r is None or r is k:
+            raise KeyError(k)
+        return self[r]
+
+    def __contains__(self, k):
+        return dict.__contains__(self, k) or (self._rep.get(k) is not None and dict.__contains__(self, self._rep[k]))
 
 
 def _dedupe_state(state, rep_of, crep_of):
@@ -361,8 +449,3 @@ def _dedupe_state(state, rep_of, crep_of):
                     seen.add(key)
                     out.append(y)
             setattr(state, k, out)
-        elif isinstance(v, dict) and any(isinstance(x, (Population, Connection)) for x in v):
-            nd = {}
-            for x, y in v.items():
-                nd.setdefault(m(x), y)
-            setattr(state, k, nd)

@@ -704,6 +704,10 @@ class EPropCompiler(Compiler):
             wum.append_synapse_dynamics("\nif (g != 0.0) {\n" + flip + "addToPre(jd * JacC_post);\n}\n")
         compile_state.jac_back_connections.append(conn)
 
+    # per-population tables read only while the models are built (the collapser may merge populations that differ
+    # in them: their effect is already in the built models)
+    _collapse_build_only = ("_jac_dist", "_jac_relay_from")
+
     def _relay_signed(self, pop) -> bool:
         """jacobian_relay_sign, restricted to populations more than jacobian_relay_sign_from steps from the sources."""
         r = self.rule_for(pop)
