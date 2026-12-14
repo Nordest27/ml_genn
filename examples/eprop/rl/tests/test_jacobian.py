@@ -187,3 +187,12 @@ def test_latch_learn_synapse_and_neuron():
     assert "PSlope" not in n0.vars and "PSlope" in n1.vars
     assert "PSlope = pSg * (1.0 - pSg) / (PlatS * PlatTau);" in n1.model["sim_code"]
     assert "V = Alpha * V + PlatG * pOld + PlatGain * (Isyn);" in n1.model["sim_code"]
+
+
+def test_relay_sign_validation():
+    _rule({**BASE, "jacobian_relay": True, "jacobian_relay_sign": True})
+    _rule({**BASE, "jacobian_relay_sign": True})   # no effect without relays (a motor rule inherits it)
+    for bad in ({**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_gate": "exp"},
+                {**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_pick": True}):
+        with pytest.raises(ValueError):
+            _rule(bad)

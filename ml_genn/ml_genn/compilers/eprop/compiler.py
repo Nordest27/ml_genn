@@ -798,7 +798,9 @@ class EPropCompiler(Compiler):
                     rng = np.random.default_rng(seed)
                     pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
                     post = np.repeat(np.arange(n_h), k)
-                    grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, None, ch])
+                    # jacobian_relay_sign: a fixed random sign per carrier link (the carrier twin's weight)
+                    sgn = (rng.choice([-1.0, 1.0], len(pre)) if h in plan and rule(h).jacobian_relay_sign else None)
+                    grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, sgn, ch])
             if h in plan and rule(h).jacobian_relay_pick and grp:
                 # relay pick (user 2026-12-11): each step the neuron relays ONE of its incoming carriers, drawn at random
                 # every step (all are relayed over time, never averaged). The carrier twin's weight is the link's slot
@@ -1155,6 +1157,12 @@ StepRec[srI + 2] = PrevVal;
                                              var_vals={"g": connect_snippet.weight},
                                              pre_neuron_var_refs={"PG_pre": "JacL" + csfx},
                                              post_neuron_var_refs={"Pick_post": "JacPick"})
+                if self.rule_for(target_pop).jacobian_relay_sign:   # signed relay: g = the link's fixed sign
+                    return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                                    "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                                    "synapse_dynamics_code": "addToPost(g * PG_pre);"},
+                                             var_vals={"g": connect_snippet.weight},
+                                             pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
                 return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                 "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                 "synapse_dynamics_code": "addToPost(PG_pre);"},
