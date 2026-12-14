@@ -715,6 +715,8 @@ class HiddenRuleConfig:
                                      # never itself). A source link reads its L, a hidden link that neuron's C (published
                                      # as JacL, the regressor two steps late as for relay carriers). NLMS and Back unchanged
     jacobian_credit: str = "back"    # hidden credit: "back" (first hop into the neighbours' C) or "c" (C_j alone)
+    jacobian_credit_scramble: bool = False   # control (2026-12-14): every neuron's own credit is multiplied by a fixed
+                                     # random sign (a hash of its id): same size, no direction. What it sends down is unchanged
     jacobian_predict: float = 0.0    # >0 (user 2026-12-13, self-prediction dendrites; toy learn_jacobian_toy TOY_SP_MODE=dend:
                                      # 0.966 vs fbl 0.61): every neuron of this population gets a sparse lateral PREDICTION
                                      # dendrite (synapses from its own population, p = jacobian_predict_p, no self, never
@@ -1094,6 +1096,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_tag_decay must be in [0, 1)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
+        if self.jacobian_credit_scramble and (not self.jacobian or self.jacobian_source):
+            raise ValueError("jacobian_credit_scramble needs jacobian on a hidden (not source) population")
         if self.jacobian_predict < 0 or (self.jacobian_predict > 0 and (not self.jacobian or self.jacobian_source)):
             raise ValueError("jacobian_predict: >= 0, and needs jacobian on a hidden (not source) population")
         if self.jacobian_predict > 0 and not (0 < self.jacobian_predict_p <= 1 and self.jacobian_predict_tau >= 1):
