@@ -1,0 +1,53 @@
+# neuron model: NeuronModel
+
+Used by:
+  neuron population: Pop15[policy] (4 neurons)
+
+## vars
+  V: scalar
+  E: scalar (READ_WRITE)
+  tdError: scalar (READ_WRITE)
+  reward: scalar (READ_WRITE)
+  actionTaken: scalar (READ_WRITE)
+  PRew: scalar (READ_WRITE)
+  PG: scalar (READ_WRITE)
+  pre_PG: scalar (READ_WRITE)
+  TdE: scalar (READ_WRITE)
+  pre_E: scalar (READ_WRITE)
+  pre_PRew: scalar (READ_WRITE)
+
+## sim_code
+
+V = (Alpha * V) + Isyn + Bias;
+
+// wrapped, so continuing (never reset) RL runs with example_timesteps = 1 stay inside YTrue
+const unsigned int timestep = ((unsigned int)round(t / dt)) % 1;
+const unsigned int index = (batch * 1 * num_neurons)
+                           + (timestep * num_neurons) + id;
+const scalar yTrue = YTrue[index];
+
+
+
+TdE = ISynTdE;
+
+// Consume CPU-written values for exactly one timestep,
+// then zero the staging vars so they don't accumulate.
+PG = pre_PG;
+pre_PG = 0.0;
+
+E = pre_E;
+pre_E = 0.0;
+
+PRew = pre_PRew;
+pre_PRew = 0;
+
+## extra_global_params
+  YTrue: scalar*
+
+## additional_input_vars
+  ISynTdE: scalar (0.0)
+
+## params
+  Alpha: scalar
+  Bias: scalar
+

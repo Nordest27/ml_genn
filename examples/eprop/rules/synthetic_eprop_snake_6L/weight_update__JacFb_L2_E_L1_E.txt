@@ -1,0 +1,120 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: JacFb_Pop10[L5_I]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop7[L4_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop7[L4_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop7[L4_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop8[L4_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop8[L4_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop10[L5_I]_Pop8[L4_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop10[L5_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop10[L5_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop10[L5_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop10[L5_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop9[L5_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop9[L5_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop9[L5_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop11[L6_E]_Pop9[L5_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop10[L5_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop10[L5_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop10[L5_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop10[L5_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop9[L5_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop9[L5_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop9[L5_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop12[L6_I]_Pop9[L5_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop11[L6_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop11[L6_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop11[L6_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop12[L6_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop12[L6_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop13[policy_field]_Pop12[L6_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop11[L6_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop11[L6_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop11[L6_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop12[L6_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop12[L6_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop14[value_field]_Pop12[L6_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop1[L1_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop1[L1_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop1[L1_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop2[L1_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop2[L1_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop3[L2_E]_Pop2[L1_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop1[L1_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop1[L1_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop1[L1_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop2[L1_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop2[L1_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop4[L2_I]_Pop2[L1_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop3[L2_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop3[L2_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop3[L2_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop4[L2_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop4[L2_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop5[L3_E]_Pop4[L2_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop3[L2_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop3[L2_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop3[L2_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop3[L2_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop4[L2_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop4[L2_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop4[L2_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop6[L3_I]_Pop4[L2_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop5[L3_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop5[L3_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop5[L3_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop6[L3_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop6[L3_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop7[L4_E]_Pop6[L3_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop5[L3_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop5[L3_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop5[L3_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop5[L3_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop6[L3_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop6[L3_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop6[L3_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop8[L4_I]_Pop6[L3_I]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop7[L4_E] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop7[L4_E]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop7[L4_E]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop7[L4_E]_k3 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop8[L4_I] (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop8[L4_I]_k1 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop8[L4_I]_k2 (SynapseMatrixType.SPARSE)
+  synapse population: JacFb_Pop9[L5_E]_Pop8[L4_I]_k3 (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar
+
+## pre_neuron_var_refs
+  PG_pre: scalar
+  JacCPrev_pre: scalar
+
+## post_neuron_var_refs
+  JacBack_post: scalar
+  JacCPrev_post: scalar
+  JacNLPrev_post: scalar
+
+## synapse_dynamics_code
+
+addToPost(g * PG_pre);
+g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);
+
+## params
+  Eta: scalar
+

@@ -1,0 +1,54 @@
+# custom_update model: CustomUpdate
+
+Used by:
+  custom update: CUGradientLearnWeight0 (group GradientLearn)
+  custom update: CUGradientLearnWeight1 (group GradientLearn)
+
+## vars
+  M: scalar
+  S: scalar
+
+## var_refs
+  Gradient: scalar (READ_WRITE)
+  Variable: scalar
+
+## update_code
+
+        // "Gradient" is fully consumed and reset every timestep (see
+        // bottom of this block), so it IS this step's local sample.
+        scalar deltaSample = Gradient;
+
+        const scalar Step = t / dt;
+        M = (Beta1 * M) + (1.0 - Beta1) * deltaSample;
+
+        // AdaBelief's core change: track squared deviation from momentum,
+        // not squared raw sample. Epsilon added inside the EMA (as in the
+        // paper) so S can't collapse to exactly zero even if the sample
+        // exactly matches momentum every step.
+        scalar deviation = deltaSample - M;
+        S = (Beta2 * S) + (1.0 - Beta2) * deviation * deviation + Epsilon;
+
+        scalar momentScale1 = 1.0 / (1.0 - pow(Beta1, Step));
+        scalar momentScale2 = 1.0 / (1.0 - pow(Beta2, Step));
+
+        scalar mHat = M * momentScale1;
+        scalar sHat = S * momentScale2;
+
+        // Diagnostic only (does not affect the update): how large the
+        // deviation from momentum was this step, directly analogous in
+        // spirit to CAdam's AlignRate -- a per-synapse trace of how much
+        // this step's sample "surprised" the running trend.
+
+
+        Variable -= (Alpha * mHat) / (sqrt(sHat) + Epsilon);
+
+        // Always fully consume the external accumulator.
+        Gradient = 0;
+
+
+## params
+  Beta1: scalar
+  Beta2: scalar
+  Epsilon: scalar
+  Alpha: scalar
+

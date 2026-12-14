@@ -1,0 +1,24 @@
+# custom_update model: CustomUpdate
+
+Used by:
+  custom update: CUTraceReset32 (group TraceReset)
+  custom update: CUTraceReset33 (group TraceReset)
+
+## var_refs
+  RLNoisePtrace: scalar (BROADCAST)
+  RLNoiseGtrace: scalar (BROADCAST)
+  RLHebbTrace: scalar (BROADCAST)
+
+## update_code
+
+RLNoisePtrace = RLNoisePtraceReset;
+
+RLNoiseGtrace = RLNoiseGtraceReset;
+
+RLHebbTrace = RLHebbTraceReset;
+
+## params
+  RLNoisePtraceReset: scalar
+  RLNoiseGtraceReset: scalar
+  RLHebbTraceReset: scalar
+

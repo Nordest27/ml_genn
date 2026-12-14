@@ -1,0 +1,25 @@
+# weight_update model: arm_render
+
+Used by:
+  synapse population: ArmRender (DENSE)
+
+## pre_neuron_var_refs
+  U0x: scalar
+  U0y: scalar
+  U1x: scalar
+  U1y: scalar
+  U2x: scalar
+  U2y: scalar
+
+## synapse_dynamics_code
+
+const int ch = id_post % 3;
+const int col = (id_post / 3) % 20;
+const int row = id_post / 60;
+const scalar ux = (ch == 0) ? U0x : ((ch == 1) ? U1x : U2x);
+const scalar uy = (ch == 0) ? U0y : ((ch == 1) ? U1y : U2y);
+const scalar dx = (scalar)col - ((ux + 1.0) / 2.0 * 20.0 - 0.5);
+const scalar dy = (scalar)row - ((1.0 - uy) / 2.0 * 20.0 - 0.5);
+const scalar v = exp(-dy * dy / 8.0) * exp(-dx * dx / 8.0);
+addToPost(fmin(fmax(v, 0.0), 1.0) * 0.69999999999999996);
+

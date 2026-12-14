@@ -1,0 +1,19 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop1[L1_E]_Pop6[value]_tde_transport (SynapseMatrixType.DENSE)
+  synapse population: Conn_Pop2[L1_I]_Pop6[value]_tde_transport (SynapseMatrixType.DENSE)
+  synapse population: Conn_Pop3[policy_field]_Pop6[value]_tde_transport (SynapseMatrixType.DENSE)
+  synapse population: Conn_Pop4[value_field]_Pop6[value]_tde_transport (SynapseMatrixType.DENSE)
+  synapse population: Conn_Pop5[policy]_Pop6[value]_tde_transport (SynapseMatrixType.DENSE)
+
+## vars
+  g: scalar (READ_ONLY)
+
+## post_neuron_var_refs
+  E_post: scalar
+
+## synapse_dynamics_code
+
+addToPre(g * E_post);
+

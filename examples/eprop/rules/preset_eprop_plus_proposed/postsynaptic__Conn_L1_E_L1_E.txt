@@ -1,0 +1,33 @@
+# postsynaptic model: PostsynapticModel
+
+Used by:
+  synapse population (postsynaptic): Conn_Pop0[input]_Pop1[L1_E]
+  synapse population (postsynaptic): Conn_Pop0[input]_Pop2[L1_I]
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop1[L1_E]
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop2[L1_I]
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop3[policy_field]
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop4[value_field]
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop5[policy]_policy_feedback
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop6[value]_tde_transport
+  synapse population (postsynaptic): Conn_Pop1[L1_E]_Pop6[value]_value_feedback
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop1[L1_E]
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop2[L1_I]
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop3[policy_field]
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop4[value_field]
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop5[policy]_policy_feedback
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop6[value]_tde_transport
+  synapse population (postsynaptic): Conn_Pop2[L1_I]_Pop6[value]_value_feedback
+  synapse population (postsynaptic): Conn_Pop3[policy_field]_Pop5[policy]
+  synapse population (postsynaptic): Conn_Pop3[policy_field]_Pop5[policy]_policy_feedback
+  synapse population (postsynaptic): Conn_Pop3[policy_field]_Pop6[value]_tde_transport
+  synapse population (postsynaptic): Conn_Pop4[value_field]_Pop6[value]
+  synapse population (postsynaptic): Conn_Pop4[value_field]_Pop6[value]_tde_transport
+  synapse population (postsynaptic): Conn_Pop4[value_field]_Pop6[value]_value_feedback
+  synapse population (postsynaptic): Conn_Pop5[policy]_Pop6[value]_tde_transport
+
+## sim_code
+
+        injectCurrent(inSyn);
+        inSyn = 0;
+
+

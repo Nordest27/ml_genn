@@ -1,0 +1,30 @@
+# neuron model: NeuronModel
+
+Used by:
+  neuron population: Pop0[input] (1200 neurons)
+
+## sim_code
+
+                const bool spike = gennrand_uniform() >= exp(-fabs(Input) * dt);
+
+
+Noise1 = gennrand_normal();
+Noise2 = gennrand_normal();
+Noise3 = gennrand_normal();
+Noise4 = gennrand_normal();
+
+## threshold_condition_code
+
+                Input > 0.0 && spike
+
+
+## vars
+  Input: scalar (READ_ONLY_DUPLICATE)
+  Noise1: scalar (READ_WRITE)
+  Noise2: scalar (READ_WRITE)
+  Noise3: scalar (READ_WRITE)
+  Noise4: scalar (READ_WRITE)
+
+## additional_input_vars
+  ISynPertEps: scalar (0.0)
+

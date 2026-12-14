@@ -1,0 +1,49 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop10[L5_I]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop10[L5_I]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop11[L6_E]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop11[L6_E]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop12[L6_I]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop12[L6_I]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop9[L5_E]_Pop11[L6_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop9[L5_E]_Pop12[L6_I] (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+
+## pre_spike_syn_code
+
+addToPost(g);
+
+## post_vars
+  FAvg: scalar
+
+## post_spike_code
+
+FAvg += (1.0 - AlphaFAv);
+
+## post_dynamics_code
+
+FAvg *= AlphaFAv;
+
+## pre_neuron_var_refs
+  JacZ_pre: scalar
+
+## post_neuron_var_refs
+  JacM_post: scalar
+  JacSig_post: scalar
+  JacC_post: scalar
+
+## synapse_dynamics_code
+
+if (g != 0.0) {
+const scalar jr = 0.70710678f / JacSig_post;
+const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr) - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);
+addToPre(jd * JacC_post);
+}
+
+## params
+  AlphaFAv: scalar
+

@@ -1,0 +1,138 @@
+# neuron model: NeuronModel
+
+Used by:
+  neuron population: Pop9[policy_field] (675 neurons)
+
+## vars
+  V: scalar
+  A: scalar
+  Beta: scalar
+  PertEpsTrace: scalar
+  PertEpsTraceDivSigma: scalar
+  PertEps: scalar
+  Sigma: scalar
+  LogSigma: scalar
+  TdE: scalar
+  RefracTime: scalar
+  E: scalar (READ_WRITE)
+  Ebase: scalar (READ_WRITE)
+  Noise1: scalar (READ_WRITE)
+  Noise2: scalar (READ_WRITE)
+  Noise3: scalar (READ_WRITE)
+  Noise4: scalar (READ_WRITE)
+  SpkCount: scalar (READ_WRITE)
+  PG: scalar (READ_WRITE)
+  PRew: scalar (READ_WRITE)
+  VE: scalar (READ_WRITE)
+  PR: scalar (READ_WRITE)
+  VR: scalar (READ_WRITE)
+  PGEps: scalar (READ_WRITE)
+  NoiseAmp: scalar (READ_WRITE)
+  BernNz: scalar (READ_WRITE)
+  BernP: scalar (READ_WRITE)
+  BernG: scalar (READ_WRITE)
+  JacM: scalar (READ_WRITE)
+  JacSig: scalar (READ_WRITE)
+  JacZ: scalar (READ_WRITE)
+  JacC: scalar (READ_WRITE)
+  JacCPrev: scalar (READ_WRITE)
+  JacL: scalar (READ_WRITE)
+  JacLOld: scalar (READ_WRITE)
+  PoolNoise: scalar (READ_WRITE)
+  PoolBias: scalar (READ_WRITE)
+
+## threshold_condition_code
+
+V >= (Vthresh + (Beta * A)) && RefracTime <= 0.0
+
+## reset_code
+
+                V -= (Vthresh - Vreset);
+                A += 1.0;
+
+                RefracTime = TauRefrac;
+
+SpkCount += 1.0;
+
+JacZ = 1.0;
+
+## sim_code
+
+PoolNoise = ISynPool;
+JacZ = 0.0;
+
+
+                // State-independent learned sigma
+                Sigma = 0.0 * exp(LogSigma);
+                PertEps = Sigma * gennrand_normal();
+                PertEpsTrace = PertEpsTrace * Alpha + PertEps;
+                // PertEpsTraceDivSigma = PertEpsTraceDivSigma * 0.993 + (PertEpsTrace * PertEpsTrace * (1.0 - Alpha * Alpha) / (Sigma * Sigma)) - 1.0;
+
+                // Score function update + entropy regularization
+                // LogSigma = fmax(fmin(
+                //     LogSigma + SigmaLR * TdE * PertEpsTraceDivSigma
+                //     , 0.0), -15.0);
+
+                V = Alpha * V + Isyn + ISynInh + (BernNz = NoiseAmp * Noise1) + 0.0 * PertEps + PoolBias;
+                A *= Rho;
+
+                if (RefracTime > 0.0) {
+                    RefracTime -= dt;
+                }
+
+
+E = ISynFeedback;
+Ebase = Ebase * 0.999 + E * 0.001;
+Noise1 = gennrand_normal();
+Noise2 = gennrand_uniform();
+Noise3 = gennrand_normal();
+Noise4 = gennrand_normal();
+
+
+
+PG = ISynPolicyGradient;
+VE = ISynValueError;
+PR = ISynPolicyRegularisation;
+VR = ISynValueRegularisation;
+TdE = ISynTdE;
+PRew = ISynPolicyReward;
+PGEps = ISynPertEps;
+
+
+
+{
+const scalar bm = (V - BernNz - (Vthresh + (Beta * A))) / NoiseAmp;
+const scalar bp = fmin(fmax(0.5 * erfc(-bm * 0.70710678f), 1e-6f), 1.0f - 1e-6f);
+BernP = (RefracTime > 0.0) ? 0.0 : bp;
+BernG = (RefracTime > 0.0) ? 0.0 : 0.39894228f * exp(-0.5f * bm * bm) / (NoiseAmp * bp * (1.0 - bp));
+}
+
+
+JacM = (RefracTime > 0.0) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));
+JacSig = NoiseAmp;
+JacCPrev = JacC;
+JacC = JacLOld;
+JacL = PG;
+JacLOld = JacL;
+
+## additional_input_vars
+  ISynFeedback: scalar (0.0)
+  ISynSigmaEps: scalar (0.0)
+  ISynPolicyGradient: scalar (0.0)
+  ISynValueError: scalar (0.0)
+  ISynPolicyRegularisation: scalar (0.0)
+  ISynValueRegularisation: scalar (0.0)
+  ISynTdE: scalar (0.0)
+  ISynPolicyReward: scalar (0.0)
+  ISynPertEps: scalar (0.0)
+  ISynInh: scalar (0.0)
+  ISynPool: scalar (0.0)
+
+## params
+  Vthresh: scalar
+  Vreset: scalar
+  Alpha: scalar
+  Rho: scalar
+  SigmaLR: scalar
+  TauRefrac: scalar
+

@@ -1,0 +1,58 @@
+# custom_update model: CustomUpdate
+
+Used by:
+  custom update: CUTraceReset0 (group TraceReset)
+  custom update: CUTraceReset1 (group TraceReset)
+  custom update: CUTraceReset10 (group TraceReset)
+  custom update: CUTraceReset11 (group TraceReset)
+  custom update: CUTraceReset16 (group TraceReset)
+  custom update: CUTraceReset17 (group TraceReset)
+  custom update: CUTraceReset18 (group TraceReset)
+  custom update: CUTraceReset19 (group TraceReset)
+  custom update: CUTraceReset2 (group TraceReset)
+  custom update: CUTraceReset20 (group TraceReset)
+  custom update: CUTraceReset21 (group TraceReset)
+  custom update: CUTraceReset22 (group TraceReset)
+  custom update: CUTraceReset23 (group TraceReset)
+  custom update: CUTraceReset24 (group TraceReset)
+  custom update: CUTraceReset25 (group TraceReset)
+  custom update: CUTraceReset3 (group TraceReset)
+  custom update: CUTraceReset30 (group TraceReset)
+  custom update: CUTraceReset31 (group TraceReset)
+  custom update: CUTraceReset34 (group TraceReset)
+  custom update: CUTraceReset35 (group TraceReset)
+  custom update: CUTraceReset36 (group TraceReset)
+  custom update: CUTraceReset37 (group TraceReset)
+  custom update: CUTraceReset4 (group TraceReset)
+  custom update: CUTraceReset49 (group TraceReset)
+  custom update: CUTraceReset5 (group TraceReset)
+  custom update: CUTraceReset50 (group TraceReset)
+  custom update: CUTraceReset51 (group TraceReset)
+  custom update: CUTraceReset52 (group TraceReset)
+  custom update: CUTraceReset53 (group TraceReset)
+  custom update: CUTraceReset54 (group TraceReset)
+  custom update: CUTraceReset55 (group TraceReset)
+  custom update: CUTraceReset56 (group TraceReset)
+  custom update: CUTraceReset57 (group TraceReset)
+  custom update: CUTraceReset58 (group TraceReset)
+  custom update: CUTraceReset59 (group TraceReset)
+  custom update: CUTraceReset6 (group TraceReset)
+  custom update: CUTraceReset60 (group TraceReset)
+  custom update: CUTraceReset61 (group TraceReset)
+  custom update: CUTraceReset62 (group TraceReset)
+  custom update: CUTraceReset63 (group TraceReset)
+  custom update: CUTraceReset64 (group TraceReset)
+  custom update: CUTraceReset7 (group TraceReset)
+  custom update: CUTraceReset8 (group TraceReset)
+  custom update: CUTraceReset9 (group TraceReset)
+
+## var_refs
+  RLTrace: scalar (BROADCAST)
+
+## update_code
+
+RLTrace = RLTraceReset;
+
+## params
+  RLTraceReset: scalar
+

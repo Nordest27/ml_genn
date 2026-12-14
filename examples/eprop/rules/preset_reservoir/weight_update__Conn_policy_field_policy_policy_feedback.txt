@@ -1,0 +1,40 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop1[L1_E]_Pop5[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop5[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop3[policy_field]_Pop5[policy]_policy_feedback (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_ONLY)
+  DeltaG: scalar
+  RLTrace: scalar
+
+## pre_vars
+  ZFilter: scalar
+
+## post_neuron_var_refs
+  E_post: scalar
+  PG_post: scalar
+  TdE_post: scalar
+  F_post: scalar
+
+## pre_spike_code
+
+ZFilter += 1.0;
+
+## pre_dynamics_code
+
+ZFilter *= Alpha;
+
+## synapse_dynamics_code
+
+    DeltaG += TdE_post * RLTrace + ZFilter * E_post;
+    RLTrace = Lambda * RLTrace + ZFilter * PG_post;
+
+    addToPre(g * F_post);
+
+## params
+  Alpha: scalar
+  Lambda: scalar
+

@@ -1,0 +1,126 @@
+# weight_update model: WeightUpdateModel
+
+Used by:
+  synapse population: Conn_Pop0[input]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop0[input]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop3[policy_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop1[L1_E]_Pop4[value_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop1[L1_E] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop2[L1_I] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop3[policy_field] (SynapseMatrixType.SPARSE)
+  synapse population: Conn_Pop2[L1_I]_Pop4[value_field] (SynapseMatrixType.SPARSE)
+
+## vars
+  g: scalar (READ_WRITE)
+  DeltaG: scalar
+  epsilonA: scalar
+  eFiltered: scalar
+  RLTrace: scalar
+  OptM: scalar (READ_WRITE)
+  OptS: scalar (READ_WRITE)
+
+## pre_vars
+  ZFilter: scalar
+
+## post_vars
+  Psi: scalar
+  FAvg: scalar
+
+## post_neuron_var_refs
+  RefracTime_post: scalar
+  V_post: scalar
+  A_post: scalar
+  Beta_post: scalar
+  TdE_post: scalar
+  PRew_post: scalar
+  PG_post: scalar
+  VE_post: scalar
+
+## pre_spike_code
+
+ZFilter += 1.0;
+
+## pre_dynamics_code
+
+ZFilter *= Alpha;
+
+## post_spike_code
+
+FAvg += (1.0 - AlphaFAv);
+
+## post_dynamics_code
+
+FAvg *= AlphaFAv;
+if (RefracTime_post > 0.0) {
+    Psi = 0.0;
+}
+else {
+    Psi = (1.0 / Vthresh_post) * 0.3 * fmax(0.0, 1.0 - fabs((V_post - (Vthresh_post + (Beta_post * A_post))) / Vthresh_post));
+}
+
+## pre_spike_syn_code
+
+addToPost(g);
+
+## synapse_dynamics_code
+
+// optimiser step for the DeltaG of the previous timestep (formerly the GradientLearn custom update)
+if (t > (0.5 * dt)) {
+
+
+        // "DeltaG" is fully consumed and reset every timestep (see
+        // bottom of this block), so it IS this step's local sample.
+        scalar deltaSample = DeltaG;
+
+        const scalar Step = t / dt;
+        OptM = (OptBeta1 * OptM) + (1.0 - OptBeta1) * deltaSample;
+
+        // AdaBelief's core change: track squared deviation from momentum,
+        // not squared raw sample. OptEpsilon added inside the EMA (as in the
+        // paper) so OptS can't collapse to exactly zero even if the sample
+        // exactly matches momentum every step.
+        scalar deviation = deltaSample - OptM;
+        OptS = (OptBeta2 * OptS) + (1.0 - OptBeta2) * deviation * deviation + OptEpsilon;
+
+        scalar momentScale1 = 1.0 / (1.0 - pow(OptBeta1, Step));
+        scalar momentScale2 = 1.0 / (1.0 - pow(OptBeta2, Step));
+
+        scalar mHat = OptM * momentScale1;
+        scalar sHat = OptS * momentScale2;
+
+        // Diagnostic only (does not affect the update): how large the
+        // deviation from momentum was this step, directly analogous in
+        // spirit to CAdam's AlignRate -- a per-synapse trace of how much
+        // this step's sample "surprised" the running trend.
+
+
+        g -= (OptAlpha * mHat) / (sqrt(sHat) + OptEpsilon);
+
+        // Always fully consume the external accumulator.
+        DeltaG = 0;
+
+}
+const scalar reward = TdE_post + PRew_post;
+const scalar epsA = epsilonA;
+DeltaG += (reward * RLTrace);
+const scalar e = Psi * ZFilter - Psi * Beta_post * epsA;
+epsilonA = Psi * ZFilter + (Rho * epsA) - Psi * Beta_post * epsA;
+eFiltered = (eFiltered * Kappa) + e;
+RLTrace = Lambda * RLTrace + eFiltered * (PG_post - 1.0 * VE_post);
+
+## params
+  CReg: scalar
+  Alpha: scalar
+  Rho: scalar
+  FTarget: scalar
+  AlphaFAv: scalar
+  Vthresh_post: scalar
+  Lambda: scalar
+  Kappa: scalar
+  OptBeta1: scalar
+  OptBeta2: scalar
+  OptEpsilon: scalar
+  OptAlpha: scalar
+

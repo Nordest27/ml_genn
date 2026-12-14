@@ -1,0 +1,43 @@
+# custom_update model: CustomUpdate
+
+Used by:
+  custom update: CUGradientLearnWeight0 (group GradientLearn)
+  custom update: CUGradientLearnWeight1 (group GradientLearn)
+
+## vars
+  M: scalar
+  V: scalar
+  Step: scalar
+
+## var_refs
+  Gradient: scalar
+  Variable: scalar
+
+## update_code
+
+        Step += 1.0;
+
+        // Update biased first moment estimate
+        M = (Beta1 * M) + ((1.0 - Beta1) * Gradient);
+
+        // Update biased second moment estimate
+        V = (Beta2 * V) + ((1.0 - Beta2) * Gradient * Gradient);
+
+        // Bias-correction computed locally on the GPU from each
+        // synapse's own Step, rather than being pushed in from the
+        // host every timestep via set_dynamic_param_value.
+        scalar momentScale1 = 1.0 / (1.0 - pow(Beta1, Step));
+        scalar momentScale2 = 1.0 / (1.0 - pow(Beta2, Step));
+
+        // Add gradient to variable, scaled by learning rate
+        Variable -= (Alpha * M * momentScale1) / (sqrt(V * momentScale2) + Epsilon);
+
+        Gradient = 0.0;
+
+
+## params
+  Beta1: scalar
+  Beta2: scalar
+  Epsilon: scalar
+  Alpha: scalar
+
