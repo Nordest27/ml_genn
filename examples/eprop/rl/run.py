@@ -446,6 +446,34 @@ def jacobian_debug(compiled_net, ep, every=10):
                   f"nan {int(np.isnan(_gv).sum())}", flush=True)
 
 
+def prop_debug(compiled_net, ep, every=50):
+    """RL_PROP_DEBUG (every `every` episodes): prop_back's held learning signal PropL (a snapshot, per incoming
+    connection: rms over its target neurons, and max |PropL|) - does the propagated signal reach each layer, and does
+    it explode?"""
+    if not os.environ.get("RL_PROP_DEBUG") or ep % every:
+        return
+    for gp in compiled_net.neuron_populations.values():
+        for k in ():
+            if k in gp.vars:
+                gp.vars[k].pull_from_device()
+                v = np.asarray(gp.vars[k].values)
+                print(f"[prop] ep {ep} {gp.name}.{k}: rms {np.sqrt(np.mean(v * v)):.3g} max {np.abs(v).max():.3g}",
+                      flush=True)
+    for c, sg in compiled_net.connection_populations.items():
+        try:
+            pv = sg.post_vars["PropSS"]
+        except (KeyError, AttributeError):
+            continue
+        if getattr(pv, "_array", None) is None:   # fused with another group's post vars (GeNN WU fusion)
+            continue
+        pv.pull_from_device()
+        v = np.asarray(pv.values).copy()
+        pv.values = np.zeros_like(pv.values)
+        pv.push_to_device()
+        print(f"[prop] ep {ep} {c.name} -> {c.target().name}: sum PropL^2 per neuron {v.mean():.3g} "
+              f"max {v.max():.3g} nan {int(np.isnan(v).sum())}", flush=True)
+
+
 def build_compiled_network(connectivity_type="fixed"):
     global dale_l1_reg
     spec = netspec.spec_from_hparams(HP, INPUT_SHAPE, NUM_OUTPUT, channels=INPUT_C)
@@ -2273,6 +2301,7 @@ def train_device_arm(metrics_q=None, best_run_q=None, compress_frames=True, comp
                 from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
                 sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
             jacobian_debug(compiled_net, ep, every=1)
+            prop_debug(compiled_net, ep)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")
@@ -3036,6 +3065,7 @@ def train_agent(episodes=10000,
                 from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
                 sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
             jacobian_debug(compiled_net, ep)
+            prop_debug(compiled_net, ep)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
                 compiled_net.genn_model.custom_update("DaleRewire")

@@ -429,6 +429,8 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
             post_var_vals["SCRate"] = float(cfg.spike_cost_floor or 0.5 * sum(cfg.spike_cost_band))
     if prop_hold:
         post_vars.append(("PropL", "scalar")); post_var_vals["PropL"] = 0.0
+        if __import__("os").environ.get("RL_PROP_DEBUG"):   # debug: sum of PropL^2 over steps (read by run.py)
+            post_vars.append(("PropSS", "scalar")); post_var_vals["PropSS"] = 0.0
     if prop_back:
         post_vars.append(("PropS", "scalar")); post_var_vals["PropS"] = 0.0
         if cfg.prop_psi_decay != 0 and cfg.prop_relay:
@@ -575,6 +577,8 @@ else {
         held = (f"fmax(-{_f(cfg.prop_bound)}, fmin({_f(cfg.prop_bound)}, pPrev + Back_post))"
                 if cfg.prop_bound is not None else "pPrev + Back_post")
         upd = f"{{\nconst scalar pPrev = {k} * PropL;\nPropL = {held};\n"
+        if __import__("os").environ.get("RL_PROP_DEBUG"):
+            upd += "PropSS += PropL * PropL;\n"
         if prop_back and cfg.prop_relay and cfg.prop_psi_decay != 0:
             pd = cfg.prop_psi_decay
             upd += (f"PropPsi = {_f(pd)} * PropPsi + {_f(1.0 - pd)} * Psi;\nPropS = "
