@@ -86,3 +86,39 @@ def test_collapse_materialises_fixed_probability():
     (c,) = new.connections
     assert np.all(c.connectivity.pre_ind < 50) and np.all(c.connectivity.post_ind >= 50)
     assert 150 < len(c.connectivity.pre_ind) < 350 and np.allclose(c.connectivity.weight, 0.5)
+
+
+def _sim(collapse, tmp_path, seed=0):
+    """Compile and run the same small recurrent network (deterministic inputs, no noise) on the CPU."""
+    from ml_genn.compilers import InferenceCompiler
+    from ml_genn.neurons import IntegrateFire, IntegrateFireInput
+    rng = np.random.default_rng(seed)
+    net = Network()
+    with net:
+        inp = Population(IntegrateFireInput(v_thresh=1.0), 16)
+        hid = [Population(IntegrateFire(v_thresh=1.0), 20) for _ in range(3)]
+        out = Population(IntegrateFire(v_thresh=1.0, readout="spike_count"), 5)
+
+        def ex(n_pre, n_post, p=0.4, scale=0.6):
+            pre, post = np.nonzero(rng.random((n_pre, n_post)) < p)
+            return Explicit(pre, post, rng.normal(0.3, scale, len(pre)))
+        Connection(inp, hid[0], ex(16, 20))
+        for k, h in enumerate(hid):
+            Connection(h, h, ex(20, 20, 0.2, 0.3))
+            Connection(h, hid[k + 1] if k + 1 < 3 else out, ex(20, 20 if k + 1 < 3 else 5))
+    comp = InferenceCompiler(dt=1.0, batch_size=1, evaluate_timesteps=60, backend="single_threaded_cpu")
+    comp.collapse = collapse
+    compiled = comp.compile(net, name=f"collapse_{int(collapse)}")
+    x = np.random.default_rng(7).random((1, 16)) * 0.4
+    with compiled:
+        y = compiled.predict({inp: x}, [out])
+    y = y[0] if isinstance(y, tuple) else y
+    return y[out], compiled
+
+
+def test_collapse_same_simulation(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    y0, _ = _sim(False, tmp_path)
+    y1, c1 = _sim(True, tmp_path)
+    assert len(c1.genn_neuron_groups) == 3          # input, merged hidden, output
+    assert np.asarray(y0).sum() > 0 and np.array_equal(np.asarray(y0), np.asarray(y1))

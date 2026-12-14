@@ -540,6 +540,19 @@ class Compiler:
         compile_state = self.pre_compile(network, genn_model,
                                          **kwargs)
 
+        if getattr(self, "collapse", False):   # merge identical groups (collapse_compile.py)
+            from .collapse_compile import compile_collapsed
+            (neuron_populations, connection_populations, pop_views, conn_views, rep_of, crep_of) = compile_collapsed(
+                self, network, genn_model, compile_state, set_dynamic_param, set_egp, set_var_egps,
+                create_local_var_refs)
+            compiled = self.create_compiled_network(genn_model, neuron_populations, connection_populations,
+                                                    compile_state)
+            compiled.genn_neuron_groups, compiled.genn_synapse_groups = neuron_populations, connection_populations
+            compiled.collapse_rep_of, compiled.collapse_crep_of = rep_of, crep_of
+            compiled.neuron_populations = {**compiled.neuron_populations, **pop_views}
+            compiled.connection_populations = {**compiled.connection_populations, **conn_views}
+            return compiled
+
         # Loop through populations
         neuron_populations = {}
         for pop in network.populations:
