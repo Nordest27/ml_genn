@@ -659,6 +659,9 @@ class HiddenRuleConfig:
                                      # z - zbar (no TD error: selection only). z, p of the previous step, zbar a running
                                      # mean (jacobian_source_decay); "ve" its VE, the value error fed back through
                                      # the value readout (user 2026-12-12: the value field as a source)
+    jacobian_source_pooled: bool = False   # a source (soma noise): every pool member injects its pool's shared noise
+                                     # sample (headless pool_credit relay, variance 1 / pool size), so the exploration is a
+                                     # pool-level perturbation of the same size as n independent samples (2026-12-14)
     jacobian_source_gain: float = 1.0   # a source publishes gain x its signal (user 2026-12-12: the value field's credit
                                      # overtook the pools' ~14x in amplitude; the source speaks more quietly)
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
@@ -1088,7 +1091,9 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_chain and jacobian_relay: pick one")
         if self.jacobian_eta < 0:
             raise ValueError("jacobian_eta must be >= 0")
-        if self.jacobian_source_signal not in ("pg", "bern", "hebb", "ve"):
+        if self.jacobian_source_pooled and (not self.jacobian_source or self.noise_site != "soma"):
+            raise ValueError("jacobian_source_pooled needs jacobian_source and noise_site 'soma'")
+        if self.jacobian_source_signal not in ("pg", "bern", "hebb", "ve", "noise_g"):
             raise ValueError("jacobian_source_signal: 'pg', 'bern', 'hebb' or 've' ('contrast' removed 2026-12-14: "
                              "TdE (z - zbar) times the hidden update's own TD error gave TdE^2, no reward sign; "
                              "'hebb' is the TD-modulated contrast once the hidden update applies TdE)")

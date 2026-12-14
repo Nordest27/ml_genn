@@ -554,13 +554,15 @@ def add_bernoulli_score(model_copy):
 
 def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, source_gain=1.0, relay_norm=None, chain_pub=False, relay_pick=0,
                  relay_clip=0.0, relay_aligned=False, credit_clip=0.0, relay_channels=1,
-                 credit_norm=0.0):
+                 credit_norm=0.0, pooled=False):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
     Every jacobian neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A)
     (very negative while refractory: no flip possible), its noise amplitude JacSig, whether it spiked last step (JacZ,
     for its outgoing shadows) and JacC, the value its shadows send back (Delta_kj JacC_k into ISynJ of j).
     source (an output): JacL = its learning signal (signal: "pg" PG; "bern" TdE (z - p) / (p (1 - p)); "contrast"
-    TdE (z - zbar); "hebb" z - zbar; z, p the previous step's, zbar = decay zbar + (1 - decay) z), read by its feedback
+    TdE (z - zbar); "hebb" z - zbar; "noise_g" psibar NzF, the perturbation gradient G of its own soma noise in
+    noise units (NzF = Alpha NzF + n, n the step's unit noise sample; psibar = decay psibar + (1 - decay) psi, psi =
+    NoiseAmp dP/dV from the pre-noise margin: dimensionless, ~ the other sources' scale); z, p the previous step's, zbar = decay zbar + (1 - decay) z), read by its feedback
     links; JacC = JacL one step late (JacCPrev two steps late, for the links' NLMS).
     otherwise: JacC = ISynC = sum_m B_jm L_m (its feedback links, L one step late), JacBack = ISynJ (the first hop
     into the neighbours' C, L two steps late), JacNL = ISynNL = sum_m L_m^2 over its links; JacCPrev / JacNLPrev the
@@ -578,7 +580,15 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
     if source:
         model_copy.add_var("JacL", "scalar", 0.0)
         model_copy.add_var("JacLOld", "scalar", 0.0)
-        if signal not in ("pg", "ve"):
+        if pooled:   # every pool member injects the pool's shared sample (PoolNoise, variance 1 / pool size: the
+            # pool-level perturbation has the variance of n independent samples; add_pool_noise wires ISynPool)
+            if model_copy.model.get("sim_code", "").count("(BernNz = NoiseAmp * Noise1)") != 1:
+                raise RuntimeError("jacobian_source_pooled: the soma noise injection was not found exactly once")
+            model_copy.replace_sim_code("(BernNz = NoiseAmp * Noise1)", "(BernNz = NoiseAmp * PoolNoise)")
+        if signal == "noise_g":
+            model_copy.add_var("JacNzF", "scalar", 0.0)
+            model_copy.add_var("JacPsiBar", "scalar", 0.0)
+        if signal not in ("pg", "ve", "noise_g"):
             if signal == "bern":
                 model_copy.add_var("JacBP", "scalar", 0.5)
                 # no TdE (fixed 2026-12-14): the hidden update multiplies the credit by the TD error itself
@@ -603,6 +613,11 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
             code += [f"JacL = -{sg}VE;"]
         elif signal == "bern":
             code += ["JacBP = BernP;"]
+        elif signal == "noise_g":
+            d = float(decay)
+            code += ["JacNzF = Alpha * JacNzF + BernNz / NoiseAmp;",
+                     f"JacPsiBar = {d!r} * JacPsiBar + {1.0 - d!r} * 0.39894228f * exp(-0.5f * (JacM / NoiseAmp) * (JacM / NoiseAmp));",
+                     f"JacL = {sg}JacPsiBar * JacNzF;"]
         code += ["JacLOld = JacL;"]
     else:
         for v in ("JacBack", "JacNL", "JacNLPrev", "JacSCC", "JacSBB", "JacSCB"):

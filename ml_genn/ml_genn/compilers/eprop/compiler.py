@@ -1337,6 +1337,7 @@ StepRec[srI + 2] = PrevVal;
                                           credit=pop_rule.jacobian_credit, signal=pop_rule.jacobian_source_signal,
                                           decay=pop_rule.jacobian_source_decay, relay_norm=relay_norm,
                                           source_gain=pop_rule.jacobian_source_gain,
+                                          pooled=pop_rule.jacobian_source_pooled,
                                           chain_pub=pop in getattr(self, "_jac_chain_pub", set()),
                                           relay_pick=relay_pick,
                                           relay_clip=pop_rule.jacobian_relay_clip if relay_norm is not None else 0.0,
@@ -1441,7 +1442,10 @@ StepRec[srI + 2] = PrevVal;
                 raise NotImplementedError("relevance_rank supports ALIF neurons only")
             neuron_logic.add_relevance_rank(model_copy, rule.relevance_rank_decay, rule.relevance_rank_k,
                                             source=rule.relevance_rank_source)
-        if self.gamma_lambda is not None and self.rule_for(pop).pool_noise:
+        if self.gamma_lambda is not None and (self.rule_for(pop).pool_noise or self.rule_for(pop).jacobian_source_pooled):
+            if self.rule_for(pop).jacobian_source_pooled and not any(getattr(c(), "is_pool", False)
+                                                                      for c in pop.incoming_connections):
+                raise ValueError("jacobian_source_pooled needs the pool relay (headless pool_credit)")
             neuron_logic.add_pool_noise(model_copy)
         if self.gamma_lambda is not None and self.rule_for(pop).route != 0:
             rule = self.rule_for(pop)
