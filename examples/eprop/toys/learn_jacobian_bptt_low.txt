@@ -1,0 +1,22 @@
+bptt ceiling (2026-12-14): truncated BPTT through the stored states (window L+3), time-aligned; compare with learn_jacobian_bp_low.txt (same seeds/steps/eta, low plastic).
+[done] L 4 bptt seed 3: acc last 20% 0.640  (1/8)
+[done] L 4 bptt seed 1: acc last 20% 0.616  (2/8)
+[done] L 4 bptt seed 2: acc last 20% 0.657  (3/8)
+[done] L 4 bptt seed 0: acc last 20% 0.613  (4/8)
+[done] L 8 bptt seed 3: acc last 20% 0.465  (5/8)
+[done] L 8 bptt seed 0: acc last 20% 0.436  (6/8)
+[done] L 8 bptt seed 2: acc last 20% 0.424  (7/8)
+[done] L 8 bptt seed 1: acc last 20% 0.456  (8/8)
+learning toy  seeds 4  steps 20000  eta 0.01  plastic low  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+bptt     loss 0.207+-0.012 -> 0.135+-0.002   acc 0.408+-0.014 -> 0.632+-0.010   rate 0.154+-0.006
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+bptt     jac  +0.14->+0.40+-0.10  +0.21->+0.28+-0.08  +0.14->+0.18+-0.04  +0.96->+0.95+-0.02
+bptt     fa   +0.00->+0.01+-0.01  -0.04->+0.01+-0.02  +0.02->+0.03+-0.01  +0.03->+0.03+-0.03
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+bptt     loss 0.234+-0.012 -> 0.184+-0.009   acc 0.332+-0.004 -> 0.445+-0.009   rate 0.164+-0.020
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+bptt     jac  +0.03->-0.10+-0.19  +0.12->+0.22+-0.06  +0.07->+0.27+-0.09  +0.19->+0.23+-0.11  +0.92->+0.93+-0.03
+bptt     fa   -0.01->-0.03+-0.03  +0.05->-0.00+-0.01  +0.06->+0.03+-0.01  -0.01->+0.01+-0.03  +0.02->+0.00+-0.04
