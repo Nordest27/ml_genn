@@ -704,6 +704,11 @@ class EPropCompiler(Compiler):
             wum.append_synapse_dynamics("\nif (g != 0.0) {\n" + flip + "addToPre(jd * JacC_post);\n}\n")
         compile_state.jac_back_connections.append(conn)
 
+    def _relay_signed(self, pop) -> bool:
+        """jacobian_relay_sign, restricted to populations more than jacobian_relay_sign_from steps from the sources."""
+        r = self.rule_for(pop)
+        return bool(r.jacobian_relay_sign) and self._jac_dist.get(pop, np.inf) > r.jacobian_relay_sign_from
+
     def _jac_relay_plan(self, network: Network):
         """jacobian_relay: for every relay population, the populations its links come from (its forward targets one step
         closer to a source: distance by the forward connections between jacobian populations, sources at 0) and its
@@ -799,7 +804,7 @@ class EPropCompiler(Compiler):
                     pre = np.concatenate([rng.choice(n_s, k, replace=False) for _ in range(n_h)])
                     post = np.repeat(np.arange(n_h), k)
                     # jacobian_relay_sign: a fixed random sign per carrier link (the carrier twin's weight)
-                    sgn = (rng.choice([-1.0, 1.0], len(pre)) if h in plan and rule(h).jacobian_relay_sign else None)
+                    sgn = (rng.choice([-1.0, 1.0], len(pre)) if h in plan and self._relay_signed(h) else None)
                     grp.append([s, h, name, pre, post, h in plan, not rule(s).jacobian_source, sgn, ch])
             if h in plan and rule(h).jacobian_relay_pick and grp:
                 # relay pick (user 2026-12-11): each step the neuron relays ONE of its incoming carriers, drawn at random
@@ -1157,7 +1162,7 @@ StepRec[srI + 2] = PrevVal;
                                              var_vals={"g": connect_snippet.weight},
                                              pre_neuron_var_refs={"PG_pre": "JacL" + csfx},
                                              post_neuron_var_refs={"Pick_post": "JacPick"})
-                if self.rule_for(target_pop).jacobian_relay_sign:   # signed relay: g = the link's fixed sign
+                if self._relay_signed(target_pop):   # signed relay: g = the link's fixed sign
                     return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                                     "pre_neuron_var_refs": [("PG_pre", "scalar")],
                                                     "synapse_dynamics_code": "addToPost(g * PG_pre);"},

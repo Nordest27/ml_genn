@@ -172,3 +172,9 @@ NLMS rate / steps (biascos):
 -> signed is slow (NLMS step split over 4 directions, compounded down the bootstrap): faster / longer lifts it 0.46 -> 0.62
    (4 below) and it leads 8 below (0.65 vs 0.59), but it plateaus below positive at 4 and 2 below (0.62 vs 0.83) despite
    higher reach. Residual gap unexplained. Biased signs interpolate, no gain.
+
+=== 2026-12-14 TOY_RSIGN_FROM=4 (user: positive links in the top 4 layers, signed below), pooled M64/4 pools, DEPTH 16, 3 seeds ===
+eta 0.01: biascos 0.50+-0.29 0.78+-0.07 0.77+-0.09 0.83+-0.03 0.98  (= positive to 2 decimals; gradcos 0.44 vs 0.45)
+eta 0.03: biascos 0.50+-0.28 0.82+-0.06 0.77+-0.09 0.83+-0.03 0.98  (= positive at eta 0.03)
+-> no effect: below the positive layers every linked carrier is already ~ the same merged mean, and a signed sum of
+   near-identical vectors is still that vector (times a scalar); signs cannot restore rank lost above them.

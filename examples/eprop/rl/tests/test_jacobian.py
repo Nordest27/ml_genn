@@ -196,3 +196,8 @@ def test_relay_sign_validation():
                 {**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_pick": True}):
         with pytest.raises(ValueError):
             _rule(bad)
+    _rule({**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_sign_from": 4})
+    for bad in ({**BASE, "jacobian_relay": True, "jacobian_relay_sign_from": 4},
+                {**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_sign_from": -1}):
+        with pytest.raises(ValueError):
+            _rule(bad)

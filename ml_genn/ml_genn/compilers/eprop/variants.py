@@ -696,6 +696,9 @@ class HiddenRuleConfig:
                                        # an ergodic product that converges to one weighted mean of the sources (usable rank
                                        # lost with depth); signed links keep the composed projections decorrelated at any
                                        # depth (rank K r per neuron). Not with relay_pick / relay_gate; no effect without jacobian_relay
+    jacobian_relay_sign_from: int = 0   # with jacobian_relay_sign (user 2026-12-14): populations at most this many forward
+                                        # steps from the sources keep positive carrier links, deeper ones are signed
+                                        # (chain toy: positive relays learn faster near the top, signed ones lead deep)
     jacobian_relay_channels: int = 1   # with jacobian_relay (user 2026-12-12, credit embeddings; toys/jac_chain_toy.py
                                        # "relayk"): K relay channels per neuron. Each channel is the same relay (one scalar
                                        # carrier, r gated links) with its own independent random links into the SAME
@@ -1086,6 +1089,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_relay_channels must be >= 1 and > 1 needs jacobian_relay")
         if self.jacobian_relay_channels > 1 and self.jacobian_relay_pick:
             raise ValueError("jacobian_relay_channels > 1: not with jacobian_relay_pick")
+        if self.jacobian_relay_sign_from < 0:
+            raise ValueError("jacobian_relay_sign_from must be >= 0")
+        if self.jacobian_relay_sign_from and not self.jacobian_relay_sign:
+            raise ValueError("jacobian_relay_sign_from: needs jacobian_relay_sign")
         if self.jacobian_relay_sign and (self.jacobian_relay_pick or self.jacobian_relay_gate):
             raise ValueError("jacobian_relay_sign: not with relay_pick / relay_gate")
         if self.jacobian_relay_gate not in ("", "exp", "unif"):

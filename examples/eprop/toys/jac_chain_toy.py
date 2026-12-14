@@ -15,6 +15,7 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+            TOY_RSIGN_FROM=k: positive relay links in the top k hidden layers, signed below (with TOY_RSIGN)
             TOY_RSIGN_P: probability of a + sign (0.5 default; > 0.5 biased towards positive, user 2026-12-14)
             TOY_RHEBB=eta: Hebbian (Oja) relay-link weights, carrier at unit running RMS (2026-12-14)
    relaysyn relay1 with the links drawn only among the neuron's real forward targets (2026-12-14)
@@ -380,6 +381,8 @@ def run(method, seed):
                 if E("TOY_RSIGN"):
                     if RSGN is None:
                         RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:], p=[1 - float(E("TOY_RSIGN_P", 0.5)), float(E("TOY_RSIGN_P", 0.5))]).astype(np.float32))
+                        if E("TOY_RSIGN_FROM"):   # user 2026-12-14: positive links for the top TOY_RSIGN_FROM layers, signed below
+                            RSGN[DEPTH - int(E("TOY_RSIGN_FROM")):] = 1.0
                     car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
                 else:
                     car1 = reg.mean(-1)
@@ -398,6 +401,8 @@ def run(method, seed):
                     # projections stay decorrelated at any depth instead of converging to one weighted mean
                     if RSGN is None:
                         RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:], p=[1 - float(E("TOY_RSIGN_P", 0.5)), float(E("TOY_RSIGN_P", 0.5))]).astype(np.float32))
+                        if E("TOY_RSIGN_FROM"):   # user 2026-12-14: positive links for the top TOY_RSIGN_FROM layers, signed below
+                            RSGN[DEPTH - int(E("TOY_RSIGN_FROM")):] = 1.0
                     car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
                 else:
                     car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
