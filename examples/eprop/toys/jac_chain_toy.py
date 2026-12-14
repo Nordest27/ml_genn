@@ -15,6 +15,7 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+            TOY_KNOGATE=1 (relayk): no random gates (every gate = its mean TOY_GP)
             TOY_KSIGN=1 (relayk): channel 0 positive, the others signed; TOY_KSIGN=all: all channels signed
             TOY_RSIGN_FROM=k: positive relay links in the top k hidden layers, signed below (with TOY_RSIGN)
             TOY_RSIGN_P: probability of a + sign (0.5 default; > 0.5 biased towards positive, user 2026-12-14)
@@ -319,6 +320,8 @@ def run(method, seed):
             reg = xp.stack([xp.concatenate([L, car1[..., c].reshape(S, -1)], 1)[:, uidxk[:, :, c]] for c in range(KCH)], 3)
             gp = float(E("TOY_GP", 0.5))
             gnew = (gp * rs.standard_exponential(reg.shape)).astype(f32)
+            if E("TOY_KNOGATE"):   # 2026-12-14: ungated K channels (gate = its mean), the fair baseline for the gates
+                gnew = xp.full(reg.shape, gp, dtype=f32)
             ghold = float(E("TOY_GHOLD", 1))   # user 2026-12-12: temporally correlated gates - each link redraws its gate
             if ghold <= 1 or Gk is None:       # with probability 1 / GHOLD per step (mean hold GHOLD, unsynchronised)
                 Gk = gnew
