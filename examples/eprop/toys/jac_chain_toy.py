@@ -15,6 +15,7 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+            TOY_RHEBB=eta: Hebbian (Oja) relay-link weights, carrier at unit running RMS (2026-12-14)
    relaysyn relay1 with the links drawn only among the neuron's real forward targets (2026-12-14)
    relayrec recurrent relay: links from the own layer, layers above or the outputs, nearer more likely (TOY_RDIST
             exp / unif, TOY_RLAM); carrier = mean of the linked carriers (TOY_RSIGN: signed sum) (2026-12-14)
@@ -318,7 +319,17 @@ def run(method, seed):
             else:
                 Gk = xp.where(rs.random_sample(reg.shape) < 1.0 / ghold, gnew, Gk)
             gate = Gk
-            car1 = (reg * gate).sum(-1)                                  # (S, DEPTH, N, K)
+            if E("TOY_RHEBB"):   # 2026-12-14: Hebbian (Oja) weights per channel on the gated linked carriers, unit RMS
+                if RSGN is None:
+                    RSGN = xp.full(reg.shape[1:], 1.0 / np.sqrt(reg.shape[-1]), dtype=f32)
+                    RMSH = xp.ones(reg.shape[1:-1], dtype=f32)
+                vg = reg * gate
+                raw = (vg * RSGN[None]).sum(-1)
+                RMSH = 0.999 * RMSH + 0.001 * (raw ** 2).mean(0)
+                car1 = raw / xp.sqrt(RMSH[None] + 1e-12)
+                RSGN += float(E("TOY_RHEBB")) * (car1[..., None] * (vg - car1[..., None] * RSGN[None])).mean(0)
+            else:
+                car1 = (reg * gate).sum(-1)                                  # (S, DEPTH, N, K)
             if E("TOY_CCLIP"):
                 cc = float(E("TOY_CCLIP"))
                 car1 = cc * xp.tanh(car1 / cc)
@@ -369,7 +380,17 @@ def run(method, seed):
                 else:
                     car1 = reg.mean(-1)
             elif method in ("relay1", "relaysyn"):
-                if E("TOY_RSIGN"):   # 2026-12-14 (relay_rank_toy.py): fixed random sign per relay link - the composed
+                if E("TOY_RHEBB"):   # 2026-12-14 (relay_pca_toy.py: Hebbian relays compress low-rank credit best): plastic
+                    # relay-link weights, Oja dw = eta c (v - c w) on the neuron's own linked carriers (feedback only),
+                    # carrier kept at unit running RMS (local gain control: Oja over correlated inputs gains sqrt(R)/hop)
+                    if RSGN is None:
+                        RSGN = xp.full(reg.shape[1:], 1.0 / np.sqrt(reg.shape[-1]), dtype=f32)   # the Hebbian weights
+                        RMSH = xp.ones(reg.shape[1:-1], dtype=f32)
+                    raw = (reg * RSGN[None]).sum(-1)
+                    RMSH = 0.999 * RMSH + 0.001 * (raw ** 2).mean(0)
+                    car1 = raw / xp.sqrt(RMSH[None] + 1e-12)
+                    RSGN += float(E("TOY_RHEBB")) * (car1[..., None] * (reg - car1[..., None] * RSGN[None])).mean(0)
+                elif E("TOY_RSIGN"):   # 2026-12-14 (relay_rank_toy.py): fixed random sign per relay link - the composed
                     # projections stay decorrelated at any depth instead of converging to one weighted mean
                     if RSGN is None:
                         RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
