@@ -73,7 +73,7 @@ def test_source_neuron_code():
     assert m.pre == "JacZ = 0.0;"
 
 
-@pytest.mark.parametrize("signal,expr", [("bern", "TdE * (jz - JacBP)"), ("contrast", "TdE * (jz - JacZBar)"),
+@pytest.mark.parametrize("signal,expr", [("bern", "JacL = (jz - JacBP) / (JacBP"),
                                          ("hebb", "JacL = (jz - JacZBar)")])
 def test_source_signals(signal, expr):
     """non-PG source signals: built at the start of the step from the previous step's spike (before JacZ is zeroed)"""

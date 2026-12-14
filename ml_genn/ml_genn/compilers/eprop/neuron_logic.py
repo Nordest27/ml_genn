@@ -581,7 +581,9 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
         if signal not in ("pg", "ve"):
             if signal == "bern":
                 model_copy.add_var("JacBP", "scalar", 0.5)
-                expr = "TdE * (jz - JacBP) / (JacBP * (1.0 - JacBP) + 1e-3)"
+                # no TdE (fixed 2026-12-14): the hidden update multiplies the credit by the TD error itself
+                # (DeltaG = reward x RLTrace), so a source carrying TdE gave TdE^2 - credit with no reward sign
+                expr = "(jz - JacBP) / (JacBP * (1.0 - JacBP) + 1e-3)"
             else:
                 model_copy.add_var("JacZBar", "scalar", 0.0)
                 expr = ("TdE * (jz - JacZBar)" if signal == "contrast" else "(jz - JacZBar)")

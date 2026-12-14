@@ -654,7 +654,7 @@ class HiddenRuleConfig:
                                      # its own learning is unchanged
     jacobian_source_signal: str = "pg"   # a source's learning signal L (what it sends back and into the links):
                                      # "pg" its PG (snake: the pool's softmax surrogate score); "bern" its own Bernoulli
-                                     # credit TdE (z - p) / (p (1 - p)) (no policy definition: dynamics + the TD error);
+                                     # score (z - p) / (p (1 - p)) (TdE removed 2026-12-14: the hidden update applies it) (no policy definition: dynamics + the TD error);
                                      # "contrast" TdE (z - zbar) (the contrast reward's expected update); "hebb"
                                      # z - zbar (no TD error: selection only). z, p of the previous step, zbar a running
                                      # mean (jacobian_source_decay); "ve" its VE, the value error fed back through
@@ -1088,8 +1088,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_chain and jacobian_relay: pick one")
         if self.jacobian_eta < 0:
             raise ValueError("jacobian_eta must be >= 0")
-        if self.jacobian_source_signal not in ("pg", "bern", "contrast", "hebb", "ve"):
-            raise ValueError("jacobian_source_signal: 'pg', 'bern', 'contrast', 'hebb' or 've'")
+        if self.jacobian_source_signal not in ("pg", "bern", "hebb", "ve"):
+            raise ValueError("jacobian_source_signal: 'pg', 'bern', 'hebb' or 've' ('contrast' removed 2026-12-14: "
+                             "TdE (z - zbar) times the hidden update's own TD error gave TdE^2, no reward sign; "
+                             "'hebb' is the TD-modulated contrast once the hidden update applies TdE)")
         if not 0.0 <= self.jacobian_source_decay < 1.0:
             raise ValueError("jacobian_source_decay must be in [0, 1)")
         if not 0.0 <= self.jacobian_tag_decay < 1.0:
