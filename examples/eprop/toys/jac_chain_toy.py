@@ -15,6 +15,7 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    src      C = B . L, R links from the outputs (col: from its own column's output first)
    relaymix carriers relayed from the next layer (col: same column), C = B . carriers
    relay1   R random links into the next layer's carriers, carrier = normalised sum (the device relay)
+            TOY_RSIGN_P: probability of a + sign (0.5 default; > 0.5 biased towards positive, user 2026-12-14)
             TOY_RHEBB=eta: Hebbian (Oja) relay-link weights, carrier at unit running RMS (2026-12-14)
    relaysyn relay1 with the links drawn only among the neuron's real forward targets (2026-12-14)
    relayrec recurrent relay: links from the own layer, layers above or the outputs, nearer more likely (TOY_RDIST
@@ -46,6 +47,9 @@ HOLD, ELAM = int(E("TOY_HOLD", 30)), float(E("TOY_ELAM", 0.9))   # input held HO
 TASK = E("TOY_TASK", "teach")
 NPOOL = int(E("TOY_POOLS", 0))   # >0: M output neurons in NPOOL pools sharing the pool's surrogate credit   # teach: L = target(x(t - DEPTH)) - P(output spike); ar: L random AR(1) (zero mean gradient)
 f32 = xp.float32
+
+
+CRANK_SHOW = sorted(set(DEPTH - 1 - k for k in (8, 4, 2, 1, 0) if k < DEPTH))
 
 
 def sig(x):
@@ -375,7 +379,7 @@ def run(method, seed):
                 # component sqrt(R) per hop; the average is row-stochastic, stable (TOY_RSIGN: signed, 1 / sqrt(R))
                 if E("TOY_RSIGN"):
                     if RSGN is None:
-                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
+                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:], p=[1 - float(E("TOY_RSIGN_P", 0.5)), float(E("TOY_RSIGN_P", 0.5))]).astype(np.float32))
                     car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
                 else:
                     car1 = reg.mean(-1)
@@ -393,7 +397,7 @@ def run(method, seed):
                 elif E("TOY_RSIGN"):   # 2026-12-14 (relay_rank_toy.py): fixed random sign per relay link - the composed
                     # projections stay decorrelated at any depth instead of converging to one weighted mean
                     if RSGN is None:
-                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
+                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:], p=[1 - float(E("TOY_RSIGN_P", 0.5)), float(E("TOY_RSIGN_P", 0.5))]).astype(np.float32))
                     car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
                 else:
                     car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
@@ -574,6 +578,7 @@ def run(method, seed):
         gm[:, -1] = xp.einsum("skj,sk->sjk", Do, rec_L[i])
         gm[:, :-1] = xp.einsum("slkj,slkm->sljm", D, gmn[:, 1:])
         gmn = gm
+        Gbar_acc = gm.sum(0) if i == TR - 1 else Gbar_acc + gm.sum(0)    # TOY_CRANK: time-averaged credit rows
         go = xp.take_along_axis(gm, spx[None, :, :, None], 3)[..., 0]           # credit from the neuron's own source
         if lagged:   # the live signal at layer l is about spikes 2 h_l steps older: align it to the record it credits
             if anc:   # per neuron
@@ -610,6 +615,42 @@ def run(method, seed):
         Gx[0] += xp.einsum("slk,slj->lkj", (g * psi)[:h], pre[:h])
         Gx[1] += xp.einsum("slk,slj->lkj", (g * psi)[h:], pre[h:])
 
+    if E("TOY_CRANK") and gen and method in ("relay1", "relayk"):
+        # 2026-12-14 (user: why is one positive channel enough?): rank of the TRUE mean credit rows in pool space, and
+        # how much of each neuron's row its R linked relay carriers can reach (positive vs signed, ungated maps)
+        tonp = (lambda v: xp.asnumpy(v)) if xp is not np else (lambda v: v)
+        npool = NPOOL if NPOOL else M
+        pom = np.zeros((M, npool)); pom[np.arange(M), np.arange(M) * npool // M] = 1.0
+        H = tonp(Gbar_acc) @ pom                                         # (DEPTH, N, npool) mean credit per pool
+        ui = tonp(uidx) if method == "relay1" else tonp(uidxk)[:, :, 0]   # channel 0's links
+        sg = np.random.default_rng(seed + 991).choice([-1.0, 1.0], ui.shape)
+        for nm, wl in (("pos", np.ones(ui.shape)), ("sgn", sg)):
+            Q = [None] * DEPTH
+            reach = np.zeros(DEPTH)
+            for l in range(DEPTH - 1, -1, -1):
+                rows = np.zeros((N, ui.shape[-1], npool))
+                for j in range(N):
+                    for r, u in enumerate(ui[l, j]):
+                        rows[j, r] = pom[u] if u < M else Q[(u - M) // N][(u - M) % N]
+                Q[l] = (wl[l][..., None] * rows).sum(1) / np.sqrt(ui.shape[-1])
+                cs = []
+                for j in range(N):
+                    X, hv = rows[j], H[l, j]
+                    G = X @ X.T
+                    c = np.linalg.solve(G + 1e-3 * np.trace(G) / len(G) * np.eye(len(G)), X @ hv)
+                    pr = X.T @ c
+                    cs.append(pr @ hv / (np.linalg.norm(pr) * np.linalg.norm(hv) + 1e-12))
+                reach[l] = np.mean(cs)
+            if nm == "pos":
+                piv = Q
+            print(f"    seed {seed} reach_{nm} " + " ".join(f"{reach[l]:+.2f}" for l in CRANK_SHOW), flush=True)
+        sv = [np.linalg.svd(H[l], compute_uv=True) for l in range(DEPTH)]
+        pr_raw = [(s_[1] ** 2).sum() ** 2 / ((s_[1] ** 4).sum() + 1e-30) for s_ in sv]
+        top = [s_[1][0] ** 2 / ((s_[1] ** 2).sum() + 1e-30) for s_ in sv]
+        cpi = [abs(sv[l][2][0] @ piv[l].mean(0)) / (np.linalg.norm(piv[l].mean(0)) + 1e-12) for l in range(DEPTH)]
+        print(f"    seed {seed} credit PR  " + " ".join(f"{pr_raw[l]:5.2f}" for l in CRANK_SHOW)
+              + " | top share " + " ".join(f"{top[l]:.2f}" for l in CRANK_SHOW)
+              + " | cos(top dir, pos mean) " + " ".join(f"{cpi[l]:.2f}" for l in CRANK_SHOW), flush=True)
     if anc and E("TOY_DBG"):
         print(method, "anchors/layer", is_anc_n.sum(1), "lag", lagl.mean(1).round(1), "|B| anchors",
               float(xp.abs(B).sum() / max(1, is_anc_n.sum())), "Cn std/layer", xp.asnumpy(C.std((0, 2))).round(3))
