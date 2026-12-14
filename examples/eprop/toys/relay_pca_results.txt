@@ -59,3 +59,94 @@ high rank P=32
   gha      d1: 0.33  d2: 0.69  d4: 0.69  d8: 0.67  d16: 0.31  d32: 0.30
 high rank P=32, noise 1
   gha      d1: 0.22  d2: 0.47  d4: 0.47  d8: 0.48  d16: 0.19  d32: 0.18
+
+== 2026-12-14: orth (fixed butterfly), rot (local Oja / anti-Oja pairs), gha; K4 R4 depth 32, 3 seeds ==
+low rank P=3, no noise
+  signed   d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+  orth     d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+  rot      d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+  gha      d1: 0.99  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+low rank P=3, noise 1
+  signed   d1: 0.65  d2: 0.91  d4: 0.89  d8: 0.91  d16: 0.92  d32: 0.91
+  orth     d1: 0.65  d2: 0.90  d4: 0.90  d8: 0.90  d16: 0.90  d32: 0.90
+  rot      d1: 0.67  d2: 0.90  d4: 0.89  d8: 0.87  d16: 0.84  d32: 0.73
+  gha      d1: 0.64  d2: 0.89  d4: 0.96  d8: 0.96  d16: 0.94  d32: 0.94
+high rank P=32
+  signed   d1: 0.32  d2: 0.69  d4: 0.68  d8: 0.70  d16: 0.68  d32: 0.69
+  orth     d1: 0.38  d2: 0.73  d4: 0.73  d8: 0.68  d16: 0.72  d32: 0.71
+  rot      d1: 0.40  d2: 0.74  d4: 0.71  d8: 0.69  d16: 0.72  d32: 0.70
+  gha      d1: 0.33  d2: 0.69  d4: 0.69  d8: 0.67  d16: 0.31  d32: 0.30
+high rank P=32, noise 1
+  signed   d1: 0.23  d2: 0.45  d4: 0.44  d8: 0.44  d16: 0.43  d32: 0.46
+  orth     d1: 0.26  d2: 0.47  d4: 0.48  d8: 0.45  d16: 0.48  d32: 0.46
+  rot      d1: 0.26  d2: 0.48  d4: 0.47  d8: 0.45  d16: 0.45  d32: 0.46
+  gha      d1: 0.22  d2: 0.47  d4: 0.47  d8: 0.48  d16: 0.19  d32: 0.18
+-> rot compresses into the plus carriers only (energy conserved): random readers lose (low rank+noise d32 0.73 vs orth 0.90).
+
+== hybrid TOY_H=1 (1 gha + 3 signed channels) ==
+low rank P=3, no noise
+  hybrid   d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+low rank P=3, noise 1
+  hybrid   d1: 0.69  d2: 0.92  d4: 0.94  d8: 0.94  d16: 0.93  d32: 0.92
+high rank P=32
+  hybrid   d1: 0.32  d2: 0.70  d4: 0.66  d8: 0.69  d16: 0.60  d32: 0.63
+high rank P=32, noise 1
+  hybrid   d1: 0.22  d2: 0.47  d4: 0.45  d8: 0.47  d16: 0.38  d32: 0.40
+== hybrid TOY_H=2 (2 gha + 2 signed) ==
+low rank P=3, no noise
+  hybrid   d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+low rank P=3, noise 1
+  hybrid   d1: 0.69  d2: 0.92  d4: 0.96  d8: 0.96  d16: 0.96  d32: 0.96
+high rank P=32
+  hybrid   d1: 0.33  d2: 0.70  d4: 0.70  d8: 0.65  d16: 0.52  d32: 0.55
+high rank P=32, noise 1
+  hybrid   d1: 0.23  d2: 0.49  d4: 0.47  d8: 0.48  d16: 0.34  d32: 0.36
+-> trade-off: H2 low rank+noise 0.96 (= gha, signed 0.91) but high rank d32 0.55 (signed 0.69); H1 0.92 / 0.63.
+   the gha channels add nothing at high rank (they collapse beyond d8 on a flat spectrum) and cost signed channels.
+
+== adaptive (local rank test on own incoming carriers, TOY_QG 2) ==
+low rank P=3, no noise
+    seed 0 mean gate per channel: [1.   0.98 0.95 0.95]
+    seed 1 mean gate per channel: [1.   0.96 0.95 0.94]
+    seed 2 mean gate per channel: [1.   0.97 0.96 0.96]
+  adaptive d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+low rank P=3, noise 1
+    seed 0 mean gate per channel: [1.   0.99 0.93 0.93]
+    seed 1 mean gate per channel: [1.   0.96 0.93 0.96]
+    seed 2 mean gate per channel: [1.   0.98 0.96 0.96]
+  adaptive d1: 0.71  d2: 0.93  d4: 0.96  d8: 0.97  d16: 0.96  d32: 0.95
+high rank P=32
+    seed 0 mean gate per channel: [0.99 0.96 0.96 0.96]
+    seed 1 mean gate per channel: [0.98 0.95 0.96 0.96]
+    seed 2 mean gate per channel: [0.98 0.96 0.96 0.95]
+  adaptive d1: 0.33  d2: 0.70  d4: 0.70  d8: 0.70  d16: 0.37  d32: 0.36
+high rank P=32, noise 1
+    seed 0 mean gate per channel: [0.98 0.95 0.94 0.94]
+    seed 1 mean gate per channel: [0.97 0.95 0.95 0.94]
+    seed 2 mean gate per channel: [0.97 0.96 0.94 0.94]
+  adaptive d1: 0.23  d2: 0.48  d4: 0.49  d8: 0.49  d16: 0.27  d32: 0.26
+-> FAILED: gates ~0.95 on every spectrum (upstream Hebbian carriers correlated -> q up -> gates open: self-contamination)
+
+== adaptive2 (rank test on a parallel pure signed stream, 2x traffic) ==
+low rank P=3, no noise
+    seed 0 mean gate per channel: [0.46 0.44 0.41 0.43]
+    seed 1 mean gate per channel: [0.48 0.42 0.41 0.42]
+    seed 2 mean gate per channel: [0.49 0.43 0.43 0.41]
+  adaptive2d1: 1.00  d2: 1.00  d4: 1.00  d8: 1.00  d16: 1.00  d32: 1.00
+low rank P=3, noise 1
+    seed 0 mean gate per channel: [0.39 0.4  0.37 0.36]
+    seed 1 mean gate per channel: [0.42 0.39 0.36 0.37]
+    seed 2 mean gate per channel: [0.42 0.39 0.39 0.39]
+  adaptive2d1: 0.69  d2: 0.91  d4: 0.89  d8: 0.85  d16: 0.83  d32: 0.76
+high rank P=32
+    seed 0 mean gate per channel: [0.39 0.37 0.38 0.36]
+    seed 1 mean gate per channel: [0.39 0.37 0.37 0.34]
+    seed 2 mean gate per channel: [0.4  0.38 0.37 0.37]
+  adaptive2d1: 0.32  d2: 0.69  d4: 0.66  d8: 0.69  d16: 0.71  d32: 0.73
+high rank P=32, noise 1
+    seed 0 mean gate per channel: [0.39 0.38 0.38 0.36]
+    seed 1 mean gate per channel: [0.4  0.37 0.37 0.35]
+    seed 2 mean gate per channel: [0.39 0.38 0.38 0.38]
+  adaptive2d1: 0.23  d2: 0.45  d4: 0.44  d8: 0.47  d16: 0.46  d32: 0.46
+-> test does not discriminate (gates 0.37-0.48 everywhere): signed carriers are decorrelated by design, so R=4 inputs
+   cannot show the global rank; high rank kept (0.73 / 0.46 = signed), low rank+noise lost (0.76 vs signed 0.91).
