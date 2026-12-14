@@ -1,3 +1,4 @@
+import re
 import logging
 import numpy as np
 
@@ -16,6 +17,7 @@ from ..callbacks import (BatchProgressBar, Callback, CustomUpdateOnBatchBegin,
 from ..communicators import Communicator
 from ..connection import Connection
 from ..losses import (Loss, MeanSquareError, RelativeMeanSquareError,
+                      WeightedSparseCategoricalCrossentropy,
                       SparseCategoricalCrossentropy)
 from ..metrics import MetricsType
 from ..neurons import (Input, LeakyIntegrate, LeakyIntegrateFire,
@@ -527,6 +529,7 @@ class EventPropCompiler(Compiler):
                  deep_r_conns: Sequence = [],
                  deep_r_l1_strength: float = 0.01,
                  deep_r_record_rewirings = {},
+                 frozen_connections: Sequence = (),
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.TOEPLITZ,
                                   SynapseMatrixType.PROCEDURAL_KERNELG,
@@ -556,6 +559,8 @@ class EventPropCompiler(Compiler):
                                      for c in delay_learn_conns)
         self.deep_r_conns = set(get_underlying_conn(c) for c in deep_r_conns)
         self.deep_r_l1_strength = deep_r_l1_strength
+        # connections with trainable connectivity that keep their weights (static weight update model)
+        self.frozen_connections = set(get_underlying_conn(c) for c in frozen_connections)
         self.deep_r_record_rewirings = {get_underlying_conn(c): k
                                         for c, k in deep_r_record_rewirings.items()}
 
@@ -609,6 +614,12 @@ class EventPropCompiler(Compiler):
 
             # **HACK** we don't want to call add_to_neuron on loss function as
             # it will add unwanted code to end of neuron but we do want this
+            weighted = isinstance(compile_state.losses[pop], WeightedSparseCategoricalCrossentropy)
+            if weighted:
+                # Per-example weight of the gradient (e.g. an advantage: offline actor-critic), and its copy for
+                # the backward pass (set from SampleWeight at the start of the next trial, like YTrueBack)
+                model_copy.add_var("SampleWeight", "scalar", 1.0, VarAccess.READ_ONLY_SHARED_NEURON)
+                model_copy.add_var("SampleWeightBack", "scalar", 1.0, VarAccess.READ_ONLY_SHARED_NEURON)
             if sce_loss or rmse_loss:
                 # Add variable, shared across neurons to hold true label for batch
                 model_copy.add_var("YTrue", "uint8_t", 0, 
@@ -828,6 +839,14 @@ class EventPropCompiler(Compiler):
                 if sce_loss:
                     compile_state.add_neuron_reset_vars(
                         pop, [("YTrueBack", "uint8_t", "YTrue")], False, False)
+                if weighted:
+                    compile_state.add_neuron_reset_vars(
+                        pop, [("SampleWeightBack", "scalar", "SampleWeight")], False, False)
+                    pat = re.compile(r"const scalar g = (\(id == YTrueBack\) \? \(1\.0 - (\w+)\) : -\2);")
+                    code = model_copy.model["sim_code"]
+                    if not pat.search(code):
+                        raise NotImplementedError("weighted crossentropy: no softmax gradient in this readout's code")
+                    model_copy.model["sim_code"] = pat.sub(r"const scalar g = SampleWeightBack * (\1);", code)
             # Otherwise, if neuron is LIF
             elif isinstance(pop.neuron, LeakyIntegrateFire):
                 # Check EventProp constraints
@@ -1231,8 +1250,8 @@ class EventPropCompiler(Compiler):
         delay_type = get_delay_type(
             get_conn_max_delay(conn, connect_snippet.delay))
 
-        # If this is some form of trainable connectivity
-        if connect_snippet.trainable:
+        # If this is some form of trainable connectivity (and not frozen)
+        if connect_snippet.trainable and conn not in self.frozen_connections:
             # **NOTE** this is probably not necessary as 
             # it's also checked in build_neuron_model
             if isinstance(conn.synapse, Exponential):
@@ -1293,7 +1312,8 @@ class EventPropCompiler(Compiler):
                        if has_delay 
                        else deepcopy(static_weight_update_model)),
                 param_vals={"g": connect_snippet.weight},
-                pre_neuron_var_refs={"BackSpike_pre": "BackSpike"})
+                pre_neuron_var_refs={"BackSpike_pre": "BackSpike"},
+                post_neuron_var_refs={})   # a fresh dict: the default one is shared between models
         
         # If connection has non-learnable delay, set parameter value
         # **NOTE** delay is a state variable for learnable connections
@@ -1318,6 +1338,9 @@ class EventPropCompiler(Compiler):
                     wum.append_pre_event_syn_code("addToPre(g * (LambdaV_post[delay] - LambdaI_post[delay]));")
                 else:
                     wum.add_post_neuron_var_ref("LambdaV_post", "scalar", "LambdaV")
+                    # static (frozen) connections have no LambdaI_post reference of their own
+                    if "LambdaI_post" not in wum.post_neuron_var_refs:
+                        wum.add_post_neuron_var_ref("LambdaI_post", "scalar", "LambdaI")
                     
                     if has_delay:
                         wum.append_pre_event_syn_code("addToPre(g * (LambdaV_post[d] - LambdaI_post[d]));")

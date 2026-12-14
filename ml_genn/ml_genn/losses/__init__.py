@@ -6,10 +6,11 @@ from .mean_square_error import MeanSquareError
 from .loss import Loss
 from .relative_mean_square_error import RelativeMeanSquareError
 from .sparse_categorical_crossentropy import SparseCategoricalCrossentropy
+from .weighted_sparse_categorical_crossentropy import WeightedSparseCategoricalCrossentropy
 
 from ..utils.module import get_module_classes
 
 default_losses = get_module_classes(globals(), Loss)
 
 __all__ = ["MeanSquareError", "Loss", "RelativeMeanSquareError",
-           "SparseCategoricalCrossentropy", "default_losses"]
+           "SparseCategoricalCrossentropy", "WeightedSparseCategoricalCrossentropy", "default_losses"]
