@@ -1,0 +1,6 @@
+seed 0: rows' spread around pi 0.000 | corr(pi - u, top in-degree) 0.88 | |pi - u|/|u| 0.52 | pooled-subspace singular values of the 4 channels 1.000 0.755 0.371
+seed 1: rows' spread around pi 0.000 | corr(pi - u, top in-degree) 0.87 | |pi - u|/|u| 0.57 | pooled-subspace singular values of the 4 channels 1.000 0.766 0.151
+seed 2: rows' spread around pi 0.000 | corr(pi - u, top in-degree) 0.91 | |pi - u|/|u| 0.56 | pooled-subspace singular values of the 4 channels 1.000 0.756 0.324
+seed 3: rows' spread around pi 0.000 | corr(pi - u, top in-degree) 0.88 | |pi - u|/|u| 0.55 | pooled-subspace singular values of the 4 channels 1.000 0.521 0.177
+seed 4: rows' spread around pi 0.000 | corr(pi - u, top in-degree) 0.85 | |pi - u|/|u| 0.54 | pooled-subspace singular values of the 4 channels 1.000 0.884 0.207
+
