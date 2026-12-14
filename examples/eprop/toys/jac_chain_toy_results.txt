@@ -136,3 +136,10 @@ per step); relayk K 4, pooled M 64 / 4 pools, DEPTH 8, 3 seeds (4 2 1 0 below):
 positive: biascos 0.50+-0.29 0.78+-0.07 0.77+-0.09 0.83+-0.03 0.98 | gradcos 0.45 0.71 0.74 0.81 0.95
 signed  : biascos 0.30+-0.24 0.46+-0.08 0.66+-0.07 0.83+-0.03 0.98 | gradcos 0.24 0.43 0.64 0.81 0.95
 -> signed WORSE deep, against relay_rank_toy (generic isotropic sources). Pooled credit is low rank (4 pools): positive sums add the shared component coherently.
+
+=== 2026-12-14 relayrec (recurrent relay: own layer / layers above / outputs, nearer more likely; averaged carriers), pooled M64/4 pools, DEPTH 16, 3 seeds (8 4 2 1 0 below) ===
+layered relay1 (ref): biascos 0.50+-0.29 0.78+-0.07 0.77+-0.09 0.83+-0.03 0.98
+rec exp lam 1      : biascos 0.49+-0.31 0.66+-0.12 0.76+-0.05 0.86+-0.07 0.98 | gradcos 0.44 0.62 0.74 0.83
+rec exp lam 0.5    : biascos 0.38+-0.20 0.68+-0.09 0.80+-0.08 0.91+-0.02 0.98 | gradcos 0.34 0.63 0.78 0.89
+rec uniform        : biascos 0.49+-0.38 0.56+-0.16 0.83+-0.03 0.87+-0.02 0.98 | gradcos 0.45 0.54 0.80 0.83
+-> recurrent relays ~ layered within error (slightly better near the top with local links, slightly worse 4 below); no layering needed, stable with averaging.
