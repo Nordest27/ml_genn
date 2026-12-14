@@ -20,3 +20,12 @@ signed K4    reach g0    d1: 0.460  d2: 0.503  d4: 0.498  d8: 0.489  d16: 0.497 
 RELAY_R=16 RELAY_K=1 (same Kr = 16 regressors as K4 r4), ridge 1e-3:
 positive K1 r16 reach g0  d1 0.500 d2 0.499 d4 0.473 d8 0.023 d16 0.025 d32 0.021  (more links mix faster: collapse by d8)
 signed   K1 r16 reach g0  d1 0.496 d2 0.500 d4 0.492 d8 0.484 d16 0.494 d32 0.444  (= signed K4 r4: the rank is K r, channels or links)
+
+== 2026-12-14: orthogonal (random butterfly) relays vs signed, R=2 K=4 (RELAY_DESIGNS=signed,orth) ==
+signed K4    eff rank    d1:32.183  d2:21.943  d4:13.399  d8: 7.190  d16: 3.781  d32: 2.297
+signed K4    reach g0    d1: 0.323  d2: 0.325  d4: 0.357  d8: 0.337  d16: 0.342  d32: 0.350
+orth K4      eff rank    d1:64.000  d2:64.000  d4:64.000  d8:64.000  d16:64.000  d32:64.000
+orth K4      reach g0    d1: 0.332  d2: 0.343  d4: 0.338  d8: 0.353  d16: 0.354  d32: 0.353
+-> per-neuron reach is the same (both at sqrt(K r / P) = sqrt(8/64) = 0.35): signed already hits the per-neuron bound.
+   Orthogonal keeps the population's projections spread over all 64 dims (eff rank 64 at every depth);
+   signed products align across neurons (eff rank 32 -> 2.3 by d32), so deep neurons see similar directions.

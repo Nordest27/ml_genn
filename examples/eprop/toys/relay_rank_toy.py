@@ -18,6 +18,18 @@ RIDGE = float(os.environ.get("RIDGE", 1e-3))
 
 def layer(rng, n_out, n_in, signed):
     A = np.zeros((n_out, n_in))
+    if signed == "orth":   # random butterfly (user 2026-12-14: better than signed?): random pairs of inputs, one output
+        # takes (a + b) / sqrt2 and the other (a - b) / sqrt2, random signs and output positions: an exactly orthogonal
+        # step with 2 links per neuron, so the product over layers stays orthogonal (no spread with depth)
+        assert n_out == n_in and n_in % 2 == 0
+        pin, pout = rng.permutation(n_in), rng.permutation(n_out)
+        sg = rng.choice([-1.0, 1.0], n_in)
+        for q in range(n_in // 2):
+            a, b = pin[2 * q], pin[2 * q + 1]
+            o1, o2 = pout[2 * q], pout[2 * q + 1]
+            A[o1, a], A[o1, b] = sg[a] / np.sqrt(2), sg[b] / np.sqrt(2)
+            A[o2, a], A[o2, b] = sg[a] / np.sqrt(2), -sg[b] / np.sqrt(2)
+        return A
     for i in range(n_out):
         j = rng.choice(n_in, R, replace=False)
         A[i, j] = (rng.choice([-1.0, 1.0], R) if signed else 1.0) / np.sqrt(R)
@@ -65,13 +77,14 @@ def stats(signed, K, rng):
 if __name__ == "__main__":
     print(f"M {M} sources, N {N} per layer, r {R} links, {SEEDS} seeds; columns per depth (layers below the sources)")
     for K in tuple(int(k) for k in __import__("os").environ.get("RELAY_K", "1,4").split(",")):
-        for signed in (False, True):
+        for signed in tuple({"pos": False, "signed": True, "orth": "orth"}[x]
+                            for x in __import__("os").environ.get("RELAY_DESIGNS", "pos,signed").split(",")):
             res = {d: [] for d in DEPTHS}
             for s in range(SEEDS):
                 o = stats(signed, K, np.random.default_rng(s))
                 for d in DEPTHS:
                     res[d] += o[d]
-            name = f"{'signed' if signed else 'positive'} K{K}"
+            name = f"{signed if isinstance(signed, str) else ('signed' if signed else 'positive')} K{K}"
             for k, lab in enumerate(("|cos| rows", "eff rank", "reach g", "reach g0")):
                 print(f"{name:12s} {lab:11s} " + "  ".join(f"d{d}:{np.mean([r[k] for r in res[d]]):6.3f}" for d in DEPTHS))
             print()
