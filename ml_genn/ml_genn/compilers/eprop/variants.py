@@ -696,6 +696,13 @@ class HiddenRuleConfig:
                                        # an ergodic product that converges to one weighted mean of the sources (usable rank
                                        # lost with depth); signed links keep the composed projections decorrelated at any
                                        # depth (rank K r per neuron). Not with relay_pick / relay_gate; no effect without jacobian_relay
+    jacobian_relay_mix: float = 0.0   # with jacobian_relay (user 2026-12-14: carriers not only from layer to layer;
+                                      # toys/jac_chain_toy.py "relayrec"): lambda > 0 draws each neuron's r carrier links
+                                      # (per channel) from ALL jacobian populations at the same distance from the sources
+                                      # or closer (its own population without itself, the layers above, the sources), with
+                                      # probability per neuron exp(-(layer distance) / lambda); the carrier is then the
+                                      # MEAN of its r linked carriers (recurrent positive sums would amplify the shared
+                                      # component through cycles). 0: links only from one step closer (the layered relay)
     jacobian_relay_sign_from: int = 0   # with jacobian_relay_sign (user 2026-12-14): populations at most this many forward
                                         # steps from the sources keep positive carrier links, deeper ones are signed
                                         # (chain toy: positive relays learn faster near the top, signed ones lead deep)
@@ -1089,6 +1096,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_relay_channels must be >= 1 and > 1 needs jacobian_relay")
         if self.jacobian_relay_channels > 1 and self.jacobian_relay_pick:
             raise ValueError("jacobian_relay_channels > 1: not with jacobian_relay_pick")
+        if self.jacobian_relay_mix < 0:
+            raise ValueError("jacobian_relay_mix must be >= 0")
+        if self.jacobian_relay_mix and self.jacobian_relay_pick:
+            raise ValueError("jacobian_relay_mix: not with relay_pick")
         if self.jacobian_relay_sign_from < 0:
             raise ValueError("jacobian_relay_sign_from must be >= 0")
         if self.jacobian_relay_sign_from and not self.jacobian_relay_sign:

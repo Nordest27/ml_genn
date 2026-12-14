@@ -725,6 +725,10 @@ class EPropCompiler(Compiler):
         self._jac_dist = dist
         plan = {}
         for h in pops:
+            if rule(h).jacobian and rule(h).jacobian_relay and rule(h).jacobian_relay_mix > 0:
+                # mixed relay: every population at the same distance or closer (own population included)
+                plan[h] = sorted([p for p in pops if dist[p] <= dist[h]], key=lambda p: p.name)
+                continue
             if rule(h).jacobian and rule(h).jacobian_relay:
                 frm = sorted({b for a, b in edges if a is h and dist[b] == dist[h] - 1}, key=lambda p: p.name)
                 if not frm:
@@ -791,6 +795,37 @@ class EPropCompiler(Compiler):
             nch = int(rule(h).jacobian_relay_channels) if h in plan else 1
             for ch in range(nch):   # relay channels (channel 0: the original names and links)
                 sfx = f"_k{ch}" if ch else ""
+                if h in plan and rule(h).jacobian_relay_mix > 0:
+                    # mixed relay: r links per neuron from the union of plan[h], p ~ exp(-layer distance / lambda)
+                    cands = plan[h]
+                    sizes = [int(np.prod(p.shape)) for p in cands]
+                    offs = np.concatenate([[0], np.cumsum(sizes)])
+                    lam = float(rule(h).jacobian_relay_mix)
+                    wu = np.concatenate([np.full(n_, np.exp(-(self._jac_dist[h] - self._jac_dist[p]) / lam))
+                                         for p, n_ in zip(cands, sizes)])
+                    own = offs[cands.index(h)] if h in cands else -1
+                    seed = int.from_bytes(f"mix->{h.name}{sfx}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+                    rng = np.random.default_rng(seed)
+                    picks = []
+                    for j in range(n_h):
+                        w_ = wu.copy()
+                        if own >= 0:
+                            w_[own + j] = 0.0
+                        picks.append(rng.choice(offs[-1], min(r, int((w_ > 0).sum())), replace=False, p=w_ / w_.sum()))
+                    for ci, s in enumerate(cands):
+                        name = f"JacFb_{s.name}_{h.name}{sfx}"
+                        if name in made:
+                            continue
+                        pre, post = [], []
+                        for j, pk in enumerate(picks):
+                            sel = pk[(pk >= offs[ci]) & (pk < offs[ci + 1])] - offs[ci]
+                            pre += list(sel); post += [j] * len(sel)
+                        if not pre:
+                            continue
+                        pre, post = np.array(pre), np.array(post)
+                        sgn = rng.choice([-1.0, 1.0], len(pre)) if self._relay_signed(h) else None
+                        grp.append([s, h, name, pre, post, True, not rule(s).jacobian_source, sgn, ch])
+                    continue
                 for s in plan.get(h, sources):
                     name = f"JacFb_{s.name}_{h.name}{sfx}"
                     if name in made:
@@ -1343,6 +1378,9 @@ StepRec[srI + 2] = PrevVal;
                     n_in = sum(min(int(pop_rule.jacobian), int(np.prod(f.shape))) for f in frm)
                     relay_norm = (1.0 if (pop_rule.jacobian_relay_pick or pop_rule.jacobian_relay_gate)
                                   else 1.0 / np.sqrt(max(n_in, 1)))
+                    if pop_rule.jacobian_relay_mix > 0:   # mixed relay: r links per neuron, carrier = their mean
+                        n_in = int(pop_rule.jacobian)
+                        relay_norm = 1.0 if pop_rule.jacobian_relay_gate else 1.0 / max(n_in, 1)
                     relay_pick = n_in if pop_rule.jacobian_relay_pick else 0
                     rule_f = lambda f: self.rule_for(f) if type(f.neuron) in _JAC_NEURONS else None
                     relay_aligned = any(rule_f(f) is None or not rule_f(f).jacobian_source for f in frm)
