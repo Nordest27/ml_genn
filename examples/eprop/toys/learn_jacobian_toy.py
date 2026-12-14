@@ -28,6 +28,13 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
    bplive       backprop with delay (the device's prop_back): ONE backward iteration per step on the current state,
                 carried over between steps, so layer l receives the output error of ~(L - l) steps ago passed
                 through the flip effects of later states; credit = c
+   bptt         (2026-12-14, the real ceiling) truncated BPTT through the STORED states: every step the flip-effect
+                matrices Delta(t) (effect of z(t) on z(t+1)) are kept for TOY_BPTT_W steps (default L + 3); the output
+                error of step t is backpropagated through Delta(t-1), Delta(t-2), ... (each hop through the state of
+                the time it happened, the time-aligned "livex" of jac_chain_toy) and each past step's credit is paired
+                with that step's psi and presynaptic spikes. bp (same-time state for every hop) is NOT exact: a bottom
+                spike reaches the readout L steps later, through later states. Credit stacked over the window and
+                scaled to unit rms per layer (sqrt of the window sum of squares), like the other arms
    src{a}       fbl with the middle E layer (E_{L//2}) as a partial source (user 2026-12-10, "sources beyond the
                 outputs"): its neurons send back C_k + a (L_k - C_k) instead of C_k, L_k = their own Bernoulli credit
                 (r - rbar)(z_k - p_k) / (p_k (1 - p_k)) on the state that reached the readout now (L - mid steps ago),
@@ -72,6 +79,7 @@ TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 FBL = ("fbl", "fbl_c")
 BP = ("bp", "bplive")
+BPTT_W = int(os.environ.get("TOY_BPTT_W", 0))   # 0: L + 3
 ETA_B = 0.002     # fbl: LMS rate of the feedback weights (per step, normalised by |L|^2)
 
 
@@ -189,6 +197,10 @@ def run(args):
     if arm in BP:
         cbp = {q: np.zeros((B, net["size"][q])) for q in net["pops"][1:]}
         EL = f"E{L}"
+    if arm == "bptt":
+        EL = f"E{L}"
+        bpw = BPTT_W or L + 3
+        hist_bp = []   # per step: Delta list, psi of the plastic pops, presynaptic spikes z(t-1)
     in_info = float(os.environ.get("TOY_IN_INFO", 1.0))   # fraction of input neurons that carry the context
     if in_info < 1.0:
         rng_d = np.random.default_rng(3000 + seed)
@@ -242,6 +254,23 @@ def run(args):
                 nb[EL] += inj
                 cin = nb
             cbp = cin
+        if arm == "bptt":
+            Dc = [(src, tgt, delta(W, z[src], a[tgt]).astype(np.float32)) for (src, tgt, W, _) in net["conns"] if src != "IN"]
+            hist_bp.append((Dc, {q: p[q] * (1 - p[q]) / T.NOISE for q in lpops}, {q: zprev[q] for q in net["pops"]}))
+            if len(hist_bp) > bpw:
+                hist_bp.pop(0)
+            ao = z[EL] @ net["Wo"].T
+            c = {q: np.zeros((B, net["size"][q]), np.float32) for q in net["pops"][1:]}
+            c[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), err).astype(np.float32)
+            cred = [c]   # cred[k]: credit of the spikes of step t - k
+            for k in range(1, len(hist_bp)):
+                Dk = hist_bp[-1 - k][0]
+                nb = {q: np.zeros_like(v) for q, v in c.items()}
+                for (src, tgt, D) in Dk:
+                    nb[src] += np.einsum("bkj,bk->bj", D, c[tgt])
+                c = nb
+                cred.append(c)
+            bnorm = {q: np.sqrt(sum((ck[q] ** 2).mean() for ck in cred)) + 1e-12 for q in lpops}
         if fbl:
             dmask = (rng.random((B, 1)) < task_q) if task_q < 1.0 else np.ones((B, 1), bool)
             errT = err * dmask                                                  # the task error that reaches the net
@@ -346,6 +375,16 @@ def run(args):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
+                if arm == "bptt":
+                    dW = 0.0
+                    for k, ck in enumerate(cred):
+                        _, psik, zpk = hist_bp[-1 - k]
+                        dW = dW + ((ck[tgt] / bnorm[tgt]) * psik[tgt]).T @ zpk[src] / B
+                    W += eta * dW * m
+                    np.clip(W, -WMAX if SIGNED else 0.0, WMAX, out=W)
+                    if src == tgt:
+                        np.fill_diagonal(W, 0.0)
+                    continue
                 if arm in BP:
                     Ls = unit(cbp[tgt])
                 elif fbl:

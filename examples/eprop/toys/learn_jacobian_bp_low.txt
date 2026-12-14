@@ -1,0 +1,80 @@
+Backprop ceiling (user 2026-12-14): bp = flushed exact backprop (L+3 backward iterations on the frozen state each step), bplive = backprop with delay (one backward hop per step, the device's prop_back), fbl = synthetic e-prop, jac = exact first hop into the measured mean, frozen. Credit at unit rms per layer in every arm (direction / timing only, not scale). Bottom half plastic (low).
+[done] L 4 fbl seed 2: acc last 20% 0.808  (1/40)
+[done] L 4 fbl seed 0: acc last 20% 0.794  (2/40)
+[done] L 4 fbl seed 3: acc last 20% 0.820  (3/40)
+[done] L 4 fbl seed 1: acc last 20% 0.669  (4/40)
+[done] L 4 bplive seed 3: acc last 20% 0.550  (5/40)
+[done] L 4 bplive seed 2: acc last 20% 0.519  (6/40)
+[done] L 4 bplive seed 0: acc last 20% 0.505  (7/40)
+[done] L 4 bplive seed 1: acc last 20% 0.438  (8/40)
+[done] L 4 frozen seed 0: acc last 20% 0.414  (9/40)
+[done] L 4 frozen seed 1: acc last 20% 0.365  (10/40)
+[done] L 4 frozen seed 2: acc last 20% 0.391  (11/40)
+[done] L 4 frozen seed 3: acc last 20% 0.420  (12/40)
+[done] L 4 bp seed 1: acc last 20% 0.518  (13/40)
+[done] L 4 bp seed 0: acc last 20% 0.529  (14/40)
+[done] L 4 bp seed 3: acc last 20% 0.674  (15/40)
+[done] L 4 bp seed 2: acc last 20% 0.565  (16/40)
+[done] L 4 jac seed 1: acc last 20% 0.490  (17/40)
+[done] L 4 jac seed 0: acc last 20% 0.655  (18/40)
+[done] L 4 jac seed 3: acc last 20% 0.670  (19/40)
+[done] L 4 jac seed 2: acc last 20% 0.663  (20/40)
+[done] L 8 bplive seed 1: acc last 20% 0.334  (21/40)
+[done] L 8 bplive seed 3: acc last 20% 0.330  (22/40)
+[done] L 8 bplive seed 0: acc last 20% 0.334  (23/40)
+[done] L 8 bplive seed 2: acc last 20% 0.322  (24/40)
+[done] L 8 fbl seed 0: acc last 20% 0.532  (25/40)
+[done] L 8 fbl seed 1: acc last 20% 0.555  (26/40)
+[done] L 8 fbl seed 2: acc last 20% 0.539  (27/40)
+[done] L 8 fbl seed 3: acc last 20% 0.586  (28/40)
+[done] L 8 frozen seed 1: acc last 20% 0.323  (29/40)
+[done] L 8 frozen seed 0: acc last 20% 0.328  (30/40)
+[done] L 8 frozen seed 2: acc last 20% 0.320  (31/40)
+[done] L 8 frozen seed 3: acc last 20% 0.328  (32/40)
+[done] L 8 bp seed 3: acc last 20% 0.388  (33/40)
+[done] L 8 bp seed 0: acc last 20% 0.352  (34/40)
+[done] L 8 bp seed 2: acc last 20% 0.336  (35/40)
+[done] L 8 bp seed 1: acc last 20% 0.329  (36/40)
+[done] L 8 jac seed 0: acc last 20% 0.440  (37/40)
+[done] L 8 jac seed 1: acc last 20% 0.490  (38/40)
+[done] L 8 jac seed 2: acc last 20% 0.415  (39/40)
+[done] L 8 jac seed 3: acc last 20% 0.429  (40/40)
+learning toy  seeds 4  steps 20000  eta 0.01  plastic low  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+bp       loss 0.209+-0.011 -> 0.169+-0.009   acc 0.402+-0.013 -> 0.571+-0.036   rate 0.142+-0.015
+bplive   loss 0.210+-0.012 -> 0.178+-0.006   acc 0.401+-0.012 -> 0.503+-0.024   rate 0.164+-0.012
+fbl      loss 0.203+-0.012 -> 0.104+-0.009   acc 0.424+-0.018 -> 0.773+-0.035   rate 0.303+-0.016
+jac      loss 0.210+-0.012 -> 0.160+-0.016   acc 0.402+-0.013 -> 0.620+-0.043   rate 0.274+-0.020
+frozen   loss 0.211+-0.012 -> 0.211+-0.012   acc 0.398+-0.012 -> 0.398+-0.012   rate 0.181+-0.010
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+bp       jac  +0.14->+0.21+-0.04  +0.16->+0.30+-0.10  +0.07->+0.25+-0.05  +0.95->+0.95+-0.01
+bp       fa   +0.01->-0.01+-0.01  -0.02->-0.01+-0.02  +0.02->+0.01+-0.01  +0.03->+0.03+-0.03
+bplive   jac  +0.15->+0.22+-0.05  +0.21->+0.20+-0.04  +0.10->+0.21+-0.06  +0.95->+0.96+-0.01
+bplive   fa   +0.01->-0.02+-0.03  -0.01->+0.00+-0.02  +0.02->+0.02+-0.03  +0.02->+0.04+-0.04
+fbl      jac  +0.13->-0.07+-0.06  +0.06->+0.34+-0.03  +0.11->+0.26+-0.06  +0.94->+0.91+-0.05
+fbl      fa   +0.01->+0.01+-0.04  +0.01->-0.02+-0.03  -0.03->-0.04+-0.05  +0.03->+0.02+-0.04
+fbl      online +0.22->+0.25+-0.06  +0.12->+0.50+-0.02  +0.26->+0.44+-0.08  +0.75->+0.88+-0.08
+jac      jac  +0.16->+0.35+-0.04  +0.22->+0.04+-0.18  +0.08->+0.13+-0.01  +0.94->+0.96+-0.01
+jac      fa   +0.03->+0.02+-0.03  -0.02->+0.02+-0.01  -0.02->-0.01+-0.05  +0.03->+0.03+-0.04
+frozen   jac  +0.20->+0.28+-0.10  +0.15->+0.23+-0.05  +0.12->+0.26+-0.04  +0.95->+0.95+-0.02
+frozen   fa   +0.00->-0.04+-0.03  -0.01->-0.01+-0.03  +0.02->+0.01+-0.03  +0.03->+0.03+-0.04
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+bp       loss 0.236+-0.012 -> 0.225+-0.006   acc 0.328+-0.002 -> 0.351+-0.013   rate 0.177+-0.013
+bplive   loss 0.236+-0.012 -> 0.232+-0.012   acc 0.329+-0.002 -> 0.330+-0.003   rate 0.224+-0.003
+fbl      loss 0.230+-0.012 -> 0.169+-0.014   acc 0.342+-0.006 -> 0.553+-0.012   rate 0.324+-0.018
+jac      loss 0.232+-0.012 -> 0.194+-0.010   acc 0.337+-0.006 -> 0.444+-0.016   rate 0.198+-0.027
+frozen   loss 0.236+-0.012 -> 0.236+-0.012   acc 0.327+-0.001 -> 0.325+-0.002   rate 0.232+-0.002
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+bp       jac  -0.06->-0.09+-0.23  +0.08->+0.07+-0.05  +0.09->+0.28+-0.07  +0.18->+0.16+-0.06  +0.93->+0.94+-0.02
+bp       fa   -0.03->-0.02+-0.05  +0.03->+0.06+-0.04  +0.07->+0.01+-0.02  -0.00->+0.00+-0.02  +0.03->+0.01+-0.04
+bplive   jac  +0.01->-0.03+-0.16  +0.05->+0.07+-0.07  +0.13->+0.08+-0.11  +0.17->+0.14+-0.06  +0.88->+0.97+-0.01
+bplive   fa   +0.00->-0.05+-0.02  +0.01->+0.04+-0.03  +0.04->+0.02+-0.02  +0.01->-0.03+-0.02  +0.02->+0.03+-0.03
+fbl      jac  -0.03->-0.11+-0.03  +0.09->+0.05+-0.07  +0.07->+0.14+-0.05  +0.15->+0.23+-0.02  +0.93->+0.95+-0.01
+fbl      fa   -0.05->-0.00+-0.02  +0.04->+0.03+-0.01  +0.05->+0.04+-0.04  -0.03->-0.06+-0.02  +0.03->+0.00+-0.04
+fbl      online +0.18->+0.11+-0.05  -0.03->+0.04+-0.08  +0.04->+0.12+-0.08  +0.26->+0.17+-0.18  +0.75->+0.88+-0.03
+jac      jac  -0.02->+0.06+-0.15  +0.16->+0.25+-0.11  +0.13->+0.23+-0.04  +0.24->+0.30+-0.08  +0.92->+0.95+-0.01
+jac      fa   -0.05->-0.02+-0.03  +0.02->+0.00+-0.02  +0.07->-0.03+-0.01  +0.00->+0.01+-0.02  +0.02->+0.00+-0.03
+frozen   jac  -0.02->-0.10+-0.09  +0.19->+0.06+-0.12  +0.16->+0.17+-0.05  +0.19->+0.11+-0.07  +0.89->+0.92+-0.05
+frozen   fa   +0.01->-0.00+-0.02  +0.02->-0.03+-0.04  +0.05->+0.05+-0.02  +0.01->-0.05+-0.03  +0.02->+0.03+-0.03
