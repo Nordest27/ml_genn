@@ -10,7 +10,8 @@ relative strength RIDGE (env, 1e-3): a finite-time regression cannot use ill-con
 Usage: python relay_rank_toy.py   (numpy, seconds)"""
 import numpy as np
 
-M, N, R, DEPTHS, SEEDS = 64, 64, 4, (1, 2, 4, 8, 16, 32), 5
+M, N, DEPTHS, SEEDS = 64, 64, (1, 2, 4, 8, 16, 32), 5
+R = int(__import__("os").environ.get("RELAY_R", 4))
 import os
 RIDGE = float(os.environ.get("RIDGE", 1e-3))
 
@@ -63,7 +64,7 @@ def stats(signed, K, rng):
 
 if __name__ == "__main__":
     print(f"M {M} sources, N {N} per layer, r {R} links, {SEEDS} seeds; columns per depth (layers below the sources)")
-    for K in (1, 4):
+    for K in tuple(int(k) for k in __import__("os").environ.get("RELAY_K", "1,4").split(",")):
         for signed in (False, True):
             res = {d: [] for d in DEPTHS}
             for s in range(SEEDS):
