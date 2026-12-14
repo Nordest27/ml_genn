@@ -1348,7 +1348,7 @@ StepRec[srI + 2] = PrevVal;
                                           credit_norm=(pop_rule.jacobian_credit_norm
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
                 if pop_rule.jacobian_credit_scramble:   # control: a fixed random sign per neuron on its own credit
-                    model_copy.append_sim_code("PG *= ((((unsigned int)id * 2654435761u) >> 16) & 1u) ? 1.0 : -1.0;")
+                    model_copy.append_sim_code("PG *= (((((unsigned int)id) * 2654435761u) / 65536u) % 2u == 1u) ? 1.0 : -1.0;")
                 if pop in getattr(self, "_jac_pd_pops", set()):
                     neuron_logic.add_jacobian_predict(model_copy, pop_rule.jacobian_predict, pop_rule.jacobian_predict_tau,
                                                       pop_rule.jacobian_predict_eta, relay=relay_norm is not None,
