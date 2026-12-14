@@ -255,6 +255,7 @@ def run(method, seed):
     Ttag = None
     Cst = None
     Gk = None
+    RSGN = None   # TOY_RSIGN: fixed relay-link signs
     for t in range(STEPS):
         if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
             spn = xp.argmax(xp.abs(B), 2)
@@ -346,7 +347,13 @@ def run(method, seed):
             else:
                 Cn = (B[None] * reg).sum(-1)
             if method in ("relay1", "relaysyn"):
-                car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
+                if E("TOY_RSIGN"):   # 2026-12-14 (relay_rank_toy.py): fixed random sign per relay link - the composed
+                    # projections stay decorrelated at any depth instead of converging to one weighted mean
+                    if RSGN is None:
+                        RSGN = xp.asarray(np.random.default_rng(seed + 991).choice([-1.0, 1.0], reg.shape[1:]).astype(np.float32))
+                    car1 = (reg * RSGN[None]).sum(-1) / np.sqrt(reg.shape[-1])
+                else:
+                    car1 = reg.sum(-1) / np.sqrt(reg.shape[-1])
             elif method == "relaypick":
                 pk = rs.randint(0, reg.shape[-1], (S, DEPTH, N, 1))
                 car1 = xp.take_along_axis(reg, pk, -1)[..., 0]

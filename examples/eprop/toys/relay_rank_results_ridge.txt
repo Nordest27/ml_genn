@@ -1,0 +1,18 @@
+RIDGE 1e-3
+positive K1  reach g     d1: 0.228  d2: 0.237  d4: 0.241  d8: 0.236  d16: 0.084  d32: 0.102
+positive K1  reach g0    d1: 0.247  d2: 0.212  d4: 0.209  d8: 0.203  d16: 0.053  d32: 0.057
+signed K1    reach g     d1: 0.231  d2: 0.239  d4: 0.232  d8: 0.225  d16: 0.235  d32: 0.241
+signed K1    reach g0    d1: 0.246  d2: 0.223  d4: 0.231  d8: 0.239  d16: 0.244  d32: 0.240
+positive K4  reach g     d1: 0.459  d2: 0.497  d4: 0.489  d8: 0.455  d16: 0.233  d32: 0.245
+positive K4  reach g0    d1: 0.464  d2: 0.494  d4: 0.477  d8: 0.460  d16: 0.202  d32: 0.208
+signed K4    reach g     d1: 0.466  d2: 0.484  d4: 0.499  d8: 0.501  d16: 0.504  d32: 0.497
+signed K4    reach g0    d1: 0.460  d2: 0.503  d4: 0.498  d8: 0.489  d16: 0.497  d32: 0.505
+RIDGE 1e-6
+positive K1  reach g     d1: 0.228  d2: 0.237  d4: 0.241  d8: 0.245  d16: 0.108  d32: 0.102
+positive K1  reach g0    d1: 0.247  d2: 0.212  d4: 0.209  d8: 0.210  d16: 0.085  d32: 0.057
+signed K1    reach g     d1: 0.231  d2: 0.239  d4: 0.232  d8: 0.225  d16: 0.235  d32: 0.241
+signed K1    reach g0    d1: 0.246  d2: 0.223  d4: 0.231  d8: 0.239  d16: 0.244  d32: 0.240
+positive K4  reach g     d1: 0.459  d2: 0.497  d4: 0.489  d8: 0.481  d16: 0.248  d32: 0.245
+positive K4  reach g0    d1: 0.464  d2: 0.494  d4: 0.477  d8: 0.485  d16: 0.220  d32: 0.208
+signed K4    reach g     d1: 0.466  d2: 0.484  d4: 0.499  d8: 0.501  d16: 0.504  d32: 0.497
+signed K4    reach g0    d1: 0.460  d2: 0.503  d4: 0.498  d8: 0.489  d16: 0.497  d32: 0.505
