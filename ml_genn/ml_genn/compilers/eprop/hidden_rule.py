@@ -85,6 +85,12 @@ def _f(x: float) -> str:
     return t if any(c in t for c in ".eEn") else t + ".0"
 
 
+
+def _minus(x):
+    """'- c' for a coefficient subtracted in generated code; a negative c prints '+ |c|' (C reads '- -c' as '--c')."""
+    x = float(x)
+    return f"- {_f(x)}" if x >= 0 else f"+ {_f(-x)}"
+
 def _scaled(coef: float, expr: str) -> str:
     """'coef * (expr)' with unit coefficients simplified."""
     if coef == 1.0:
@@ -644,29 +650,29 @@ else {
     if use_local_post:
         terms = []
         if local.dv != 0:
-            terms.append(f"- {_f(local.dv)} * " + ("DVc" if local.dv_mode is DVMode.CORRECT
+            terms.append(f"{_minus(local.dv)} * " + ("DVc" if local.dv_mode is DVMode.CORRECT
                                                     else "fabs(PrevV - V_post)"))
         if vreg_w != 0:
             post_dyn.append("const scalar thrL = Vthresh_post + Beta_post * A_post;")
-            terms.append(f"- {_f(vreg_w)} * (fmax(0.0, V_post - thrL) + fmax(0.0, -V_post - thrL))")
+            terms.append(f"{_minus(vreg_w)} * (fmax(0.0, V_post - thrL) + fmax(0.0, -V_post - thrL))")
         if rate_w != 0:
             terms.append(f"+ {_f(rate_w)} * (FAvgTrace - fabs(FAvg - FTarget))")
         if use_cancel:
             # the membrane change left over from the change of the excitatory drive: small when it is cancelled in time
             post_refs.update({"DExc_post": "DExc", "DExcMean_post": "DExcMean"})
-            terms.append(f"- {_f(local.cancel)} * DVc / (DExc_post + {_f(local.cancel_eps)} * DExcMean_post + 1e-6)")
+            terms.append(f"{_minus(local.cancel)} * DVc / (DExc_post + {_f(local.cancel_eps)} * DExcMean_post + 1e-6)")
         if local.learned_reward != 0:   # the reward this neuron receives from the reward neurons
             terms.append(f"+ {_f(local.learned_reward)} * RewIn_post")
         if use_decorr:
             # spiking in step with the received inhibition = redundancy with the cells that drive it
             if local.decorr_norm == "correlation":
-                terms.append(f"- {_f(local.decorr)} * (ZDec - ZDecMean) * (InhNow_post - InhMean_post)"
+                terms.append(f"{_minus(local.decorr)} * (ZDec - ZDecMean) * (InhNow_post - InhMean_post)"
                              " / ((sqrt(ZDecMean * (1.0 - ZDecMean)) + 1e-4) * (sqrt(InhVar_post) + 1e-6))")
             else:
-                terms.append(f"- {_f(local.decorr)} * (ZDec - ZDecMean) * (InhNow_post - InhMean_post)"
+                terms.append(f"{_minus(local.decorr)} * (ZDec - ZDecMean) * (InhNow_post - InhMean_post)"
                              " / (InhMean_post + 1e-6)")
         if use_spike_cost:   # every spike costs the same: -(z - zbar), zbar only a baseline (same expected push)
-            terms.append(f"- {_f(local.spike_cost)} * (ZDec - ZDecMean)")
+            terms.append(f"{_minus(local.spike_cost)} * (ZDec - ZDecMean)")
         td_terms = []       # the TD-dependent terms: in the shared reward, or in the second channel (td_route)
         if use_contrast and not contrast_own:
             td_terms.append(f"+ {_f(local.contrast)} * ContrR")
@@ -862,20 +868,20 @@ else {
             deviation = f"fmin({deviation}, 0.0)"
         dg.append(f"{_f(cfg.homeostat)} * AbsTd * {deviation} * RLNoisePtrace")
     if use_hebb:     # w -= lr * DeltaG: a positive TD error raises the weights with a positive Hebbian trace
-        dg.append(f"- {_f(cfg.hebb)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLHebbTrace")
+        dg.append(f"{_minus(cfg.hebb)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLHebbTrace")
     if use_cdrift:   # w -= lr * DeltaG: a positive TD error ascends the squared deviation (sharpens the response)
-        dg.append(f"- {_f(cfg.contrast_drift)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward")
+        dg.append(f"{_minus(cfg.contrast_drift)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward")
                   + " * RLContrTrace")
         if sn_contr:   # the contrast's adaptation-path credit (same gate, the residual noise trace)
-            dg.append(f"- {_f(cfg.contrast_drift * cfg.noise_adapt_lr_scale)} * "
+            dg.append(f"{_minus(cfg.contrast_drift * cfg.noise_adapt_lr_scale)} * "
                       + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLContrRtrace")
     if use_revive:   # worse-than-expected outcomes push neurons outside the psi range back into it (dV/dW = ZFilter)
-        dg.append(f"- {_f(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
+        dg.append(f"{_minus(cfg.revive)} * fmax(0.0, -reward) * ReviveTrace")
     if use_wc:      # ascent: w += lr * event_credit * delta * RLEventBackTrace
         mod_ec = {"td": "reward * ", "surprise": "(fabs(reward) - AbsTd) * ", "none": ""}[cfg.event_credit_mod]
-        dg.append(f"- {_f(cfg.event_credit)} * {mod_ec}RLEventBackTrace")
+        dg.append(f"{_minus(cfg.event_credit)} * {mod_ec}RLEventBackTrace")
     if use_write:   # ascent: DeltaG is descended, so w += lr * latch_write * delta * WriteTag
-        dg.append(f"- {_f(cfg.latch_write)} * "
+        dg.append(f"{_minus(cfg.latch_write)} * "
                   + ("(fabs(reward) - AbsTd)" if cfg.latch_write_mod == "surprise" else "reward") + " * WriteTag")
     n_td = len(dg)                                  # the TD terms (factor normalisation: all four factors)
     if use_eprop and cfg.eprop_center_td:         # both parts with delta - its mean (one combined trace)
@@ -885,11 +891,11 @@ else {
     elif use_eprop and cfg.eprop_mod == "surprise":   # w -= lr * DeltaG: positive surprise raises dz/dW (e >= 0 on
         # average for excitatory inputs, so the centring by mean |delta| is what keeps routine moments from pushing
         # every write pathway up)
-        dg.append(f"- {_f(cfg.eprop)} * (fabs(reward) - AbsTd) * RLTrace")
+        dg.append(f"{_minus(cfg.eprop)} * (fabs(reward) - AbsTd) * RLTrace")
     elif use_eprop:
         dg.append(_scaled(cfg.eprop, "reward * RLTrace"))
     if use_backprop and (cfg.backprop_signal == "activity" or back_links):   # w -= lr * DeltaG: a positive TD error raises the drive
-        dg.append(f"- {_f(cfg.backprop)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLBackTrace")
+        dg.append(f"{_minus(cfg.backprop)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLBackTrace")
     elif use_backprop:
         dg.append(_scaled(cfg.backprop, "reward * RLBackTrace"))
     if diag:   # same timing as the learning terms: accumulate with the traces before this step's update
@@ -902,10 +908,10 @@ else {
                  " + ".join(x for x in (("RLNoisePtrace" if use_P else ""), ("RLNoiseGtrace" if use_G else "")) if x))
         loc = []
         if local.dv != 0:
-            loc.append(f"- {_f(local.dv)} * " + ("DVc" if local.dv_mode is DVMode.CORRECT else "fabs(PrevV - V_post)"))
+            loc.append(f"{_minus(local.dv)} * " + ("DVc" if local.dv_mode is DVMode.CORRECT else "fabs(PrevV - V_post)"))
         if vreg_w != 0:
             syn.append("const scalar thrL = Vthresh_post + Beta_post * A_post;")
-            loc.append(f"- {_f(vreg_w)} * (fmax(0.0, V_post - thrL) + fmax(0.0, -V_post - thrL))")
+            loc.append(f"{_minus(vreg_w)} * (fmax(0.0, V_post - thrL) + fmax(0.0, -V_post - thrL))")
         if rate_w != 0:
             loc.append(f"+ {_f(rate_w)} * (FAvgTrace - fabs(FAvg - FTarget))")
         dg.append(f"(0.0 {' '.join(loc)}) * ({whole})")
@@ -950,10 +956,10 @@ else {
         dg.append(f"+ {_f(cfg.random_walk)} * ZFilter * normXi")
         g_terms.add(len(dg) - 1)
     if cfg.credit != 0 and cfg.credit_td:   # L = TdE x S (S the learned signal), e-prop form as the surrogate's TdE x PG
-        dg.append(f"- {_f(cfg.credit)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLCreditTrace")
+        dg.append(f"{_minus(cfg.credit)} * " + ("(reward - TdMean)" if cfg.center_drift else "reward") + " * RLCreditTrace")
         g_terms.add(len(dg) - 1)
     elif cfg.credit != 0:   # learned learning signal: Delta w = credit * L * ZFilter (w -= lr DeltaG)
-        dg.append(f"- {_f(cfg.credit)} * CreditL_post * " + ("eFiltered" if cfg.credit_trace == "eprop" else "ZFilter"))
+        dg.append(f"{_minus(cfg.credit)} * CreditL_post * " + ("eFiltered" if cfg.credit_trace == "eprop" else "ZFilter"))
         g_terms.add(len(dg) - 1)
     if fn is not None:
         # each factor divided by its running RMS (bias-corrected: the means start at t = 0, dt = 1 ms) plus the floor
@@ -1017,25 +1023,25 @@ else {
             if cfg.drift != 0:
                 terms.append(_scaled(cfg.drift, d_gate))
             if cfg.gradient != 0:
-                terms.append(f"- {_f(cfg.gradient)} * {c_grad}")
+                terms.append(f"{_minus(cfg.gradient)} * {c_grad}")
         elif cfg.drift != 0:
             terms.append(_scaled(cfg.drift, "Psi"))
         if cfg.drift_centre == "shadow_cv":
             pass
         elif c_drift == c_grad:
             if cfg.drift + cfg.gradient != 0:
-                terms.append(f"- {_f(cfg.drift + cfg.gradient)} * {c_drift}")
+                terms.append(f"{_minus(cfg.drift + cfg.gradient)} * {c_drift}")
         else:
             if cfg.drift != 0:
-                terms.append(f"- {_f(cfg.drift)} * {c_drift}")
+                terms.append(f"{_minus(cfg.drift)} * {c_drift}")
             if cfg.gradient != 0:
-                terms.append(f"- {_f(cfg.gradient)} * {c_grad}")
+                terms.append(f"{_minus(cfg.gradient)} * {c_grad}")
         if rgD or rgG:   # gated: the drift and the gradient part separately (same value ungated)
             terms = []
             if cfg.drift != 0:
                 terms.append(_scaled(cfg.drift, d_gate) + rgD)
             if cfg.gradient != 0:
-                terms.append(f"- {_f(cfg.gradient)} * {c_grad}{rgG}")
+                terms.append(f"{_minus(cfg.gradient)} * {c_grad}{rgG}")
         gate = " ".join(terms)
         if pre_P == pre_G:
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({gate}) * "
@@ -1046,16 +1052,16 @@ else {
                 elif sn_drift:   # the drift part only: drift * (its gate)
                     gate_r = _scaled(cfg.drift, d_gate) + rgD
                 else:
-                    gate_r = f"- {_f(cfg.gradient)} * {c_grad}{rgG}"
+                    gate_r = f"{_minus(cfg.gradient)} * {c_grad}{rgG}"
                 syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({gate_r}) * {pre} * normXiR;")
         else:   # the drift and gradient parts with different presynaptic factors
             score = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") + rgD if cfg.drift != 0 else ""),
-                                         (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if cfg.gradient != 0 else "")) if x)
+                                         (f"{_minus(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if cfg.gradient != 0 else "")) if x)
             syn.append(f"RLNoiseTrace = Lambda * RLNoiseTrace + ({score or '0.0'}) * "
                        + ("latchN;" if switch else "normXi;"))
             if sn_drift or sn_grad:
                 score_r = " ".join(x for x in ((_scaled(cfg.drift, f"(Psi - PsiBar) * {pre_P}") + rgD if sn_drift else ""),
-                                               (f"- {_f(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if sn_grad else "")) if x)
+                                               (f"{_minus(cfg.gradient)} * PsiBar * {pre_G}{rgG}" if sn_grad else "")) if x)
                 syn.append(f"RLNoiseRtrace = Lambda * RLNoiseRtrace + ({score_r}) * normXiR;")
     if use_revive:
         syn.append("ReviveTrace = Lambda * ReviveTrace + DeadDist * ZFilter;")
