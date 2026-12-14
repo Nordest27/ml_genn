@@ -329,6 +329,27 @@ def compile_collapsed(compiler, network, genn_model, compile_state, set_dynamic_
         if __import__("os").environ.get("COLLAPSE_SPLIT_CONN"):   # debug: re-index but never merge connections
             key = key + (id(conn),)
         cgroups.setdefault(key, []).append(conn)
+    print(f"[collapse] {len(cbuilt)} connections -> {len(cgroups)} synapse groups")
+    _FIELDS = ("src", "tgt", "psm model", "psm params", "psm egps", "psm refs", "psm dyn", "wum model", "wum params",
+               "wum egps", "wum pre refs", "wum post refs", "wum dyn", "wum vars", "wum pre vars", "wum post vars",
+               "psm vars", "delay", "max delay", "post_target_var", "is_feedback", "exc_inh_sign", "role")
+    split_by = {}
+    pair_keys = {}
+    for k in cgroups:
+        if k[0] != "single":
+            pair_keys.setdefault(k[:2], []).append(k)
+    for ks in pair_keys.values():
+        for k in ks[1:]:
+            for i, (a, b) in enumerate(zip(ks[0], k)):
+                if a != b:
+                    split_by[_FIELDS[i]] = split_by.get(_FIELDS[i], 0) + 1
+                    if __import__("os").environ.get("COLLAPSE_DEBUG") and _FIELDS[i] in ("role", "wum model"):
+                        if _FIELDS[i] == "role":
+                            d = sorted(repr(x)[:60] for x in set(a[0] + a[1]) ^ set(b[0] + b[1]))
+                        else:
+                            d = sorted(repr(x)[:60] for x in set(map(repr, a)) ^ set(map(repr, b)))[:4]
+                        print(f"[collapse] {cgroups[ks[0]][0].name} vs {cgroups[k][0].name}: {_FIELDS[i]} {d[:6]}")
+    print(f"[collapse] same (source, target) group pairs split by: {split_by}")
     connection_populations, conn_views, crep_of = {}, {}, {}
     for conns in cgroups.values():
         c0 = conns[0]
