@@ -420,7 +420,7 @@ def run(args):
                     C = unit(Cj[tgt])
                 elif arm == "fa":
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
-                else:
+                elif arm != "oracle":     # jac+fa (the oracle's Ls is set above)
                     C = unit(unit(Cj[tgt]) + unit(R[tgt])[None])
                 if arm not in ONLINE and not fbl and arm not in BP and arm != "oracle":
                     Ls = np.einsum("bkm,bm->bk", C, err)
