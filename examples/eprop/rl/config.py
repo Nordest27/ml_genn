@@ -40,6 +40,8 @@ import numpy as np
 #     Differential TD only: needs gamma_env 1.0 and reward_centring (no episodic_traces)
 # value_trace_decay_env: None (gamma, as before) or the value readout's eligibility-trace decay per environment step
 #     (modular compiler); needed with gamma_env = 1, where a gamma-decayed trace would never decay
+# optimiser_epsilon: None (AdaBelief default 1e-8) or the AdaBelief epsilon of the main optimiser and of every
+#     per-layer optimiser without its own "epsilon" (e.g. 1e-30: the update normalised by each weight's own gradient scale)
 # optimiser_betas: None (each optimiser's defaults: adam 0.9/0.999, adabelief 0.99/0.99999, sgd momentum 0.99) or
 #     [beta1, beta2] ([beta1] for sgd)
 # l2_init: None (the defaults: 1e-5 for adabelief, off for adam and sgd) or the strength of the pull towards the
@@ -202,7 +204,7 @@ import numpy as np
 #     compiler), e.g. Adam on the raw readout gradient when the hidden rule is factor-normalised and uses SGD
 EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "intrinsic_plasticity": None,
                         "value_transform": None, "reward_centring": None, "value_trace_decay_env": None, "value_reward_feature": None, "value_plot_lag_moves": 100,
-                        "optimiser_betas": None, "l2_init": None,
+                        "optimiser_betas": None, "optimiser_epsilon": None, "l2_init": None,
                         "readout_optimiser": None, "monitor_score_factors": False,
                         "drift_check": None, "activity_rewiring": None,
                         "relevance_rewire_every": None,

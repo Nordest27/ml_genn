@@ -1183,3 +1183,39 @@ EVOLVE["memory_l1m_frozen"] = {
                     "~m_spike_cost": 0.01, "~l1m_p": 0.1, "~l1m_scale": 0.1},
 }
 EVOLVE["memory_l1m_frozen"].pop("seed_genomes", None)
+
+
+
+# ------------------------------------------------------------------------------------------------
+# fair_* (2026-12-16, user: "run some hyperparameter searches so that the comparison is fair, if not the failures
+# could be due to that"; "not too many hyperparameters, so a sobol search"; "we need to run the none frozen too, the
+# motor pools learning case"). Snake 4L, e-prop with random feedback vs synthetic e-prop, configs identical except
+# the rule switches. Two settings: "4top" = motor pools and the top hidden layer frozen (the paper's key
+# comparison); "none" = nothing frozen, the motor pools learn too (their own optimiser; its lr is a gene). The same
+# genes for both rules (only what they share), the same Sobol points (same sobol_seed), rungs, seeds and gates.
+# Score: reward per step over the last 30% of each run. Point 0 is the hand-tuned setting the paper used.
+def _fair_base(fname, motor_lr=None):
+    c = _json.loads((_Path(__file__).resolve().parent.parent / "configs" / "fair_hpo_2026-12-16" / fname).read_text())
+    for _k in ("_meta", "csv_prefix", "repetition", "seed", "max_timesteps"):
+        c.pop(_k, None)
+    c.update(visualize=False, monitor=False)
+    if motor_lr is not None:
+        c["headless"] = {**c["headless"], "motor_optimiser": {**c["headless"]["motor_optimiser"], "lr": motor_lr}}
+    return c
+
+
+_FAIR_SPACE = {
+    "lr": ("log", 1e-6, 3e-4),
+    "optimiser_epsilon": ("log", 1e-30, 1e-6),
+    "hidden_rule.trace_lambda": ("lin", 0.8, 0.999),
+    "hidden_rule.log_syn_sigma": ("lin", -7.0, -2.0),
+    "hidden_rule.spike_cost_det": ("log", 1e-4, 0.1),
+    "c_reg": ("log", 1e-6, 0.1),
+}
+_FAIR = {"n": 20, "rungs": [2e6, 6e6, 15e6], "seeds": [1, 2, 2], "keep": 1 / 3, "window": 0.3, "score": "reward",
+         "sobol_seed": 0, "gates": {"max_hz": 300}}
+STUDIES["fair_eprop_4top"] = {**_FAIR, "base": _fair_base("eprop_4top.json"), "space": _FAIR_SPACE}
+STUDIES["fair_ours_4top"] = {**_FAIR, "base": _fair_base("ours_4top.json"), "space": _FAIR_SPACE}
+_FAIR_SPACE_NONE = {**_FAIR_SPACE, "headless.motor_optimiser.lr": ("log", 1e-6, 3e-4)}
+STUDIES["fair_eprop_none"] = {**_FAIR, "base": _fair_base("eprop_none.json", 1e-5), "space": _FAIR_SPACE_NONE}
+STUDIES["fair_ours_none"] = {**_FAIR, "base": _fair_base("ours_none.json", 1e-5), "space": _FAIR_SPACE_NONE}

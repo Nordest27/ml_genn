@@ -639,7 +639,7 @@ def build_compiled_network(connectivity_type="fixed"):
                          # exact: the training loop runs the optimiser once per timestep from the start
                          step_from_time=bool(HP["exact_speedups"]), diagnostics=not HP["exact_speedups"])
 
-    optimiser = make_optimiser(HP["optimiser"], HP["lr"], HP["optimiser_betas"])
+    optimiser = make_optimiser(HP["optimiser"], HP["lr"], HP["optimiser_betas"], HP["optimiser_epsilon"])
     if HP["readout_optimiser"] is not None:
         if HP["hidden_rule"] is None:
             raise ValueError("readout_optimiser needs the modular compiler (set hidden_rule)")
@@ -748,7 +748,7 @@ def build_compiled_network(connectivity_type="fixed"):
                 kind = cfg.get("type", HP["optimiser"])
                 made[owner] = make_optimiser(kind, cfg.get("lr", HP["lr"]),
                                              cfg.get("betas", HP["optimiser_betas"] if kind == HP["optimiser"] else None),
-                                             cfg.get("epsilon"))
+                                             cfg.get("epsilon", HP["optimiser_epsilon"]))
             rule_kwargs.setdefault("population_optimisers", {})[pop] = made[owner]
     compiler = compiler_cls(
         **rule_kwargs,
