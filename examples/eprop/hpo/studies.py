@@ -1219,3 +1219,10 @@ STUDIES["fair_ours_4top"] = {**_FAIR, "base": _fair_base("ours_4top.json"), "spa
 _FAIR_SPACE_NONE = {**_FAIR_SPACE, "headless.motor_optimiser.lr": ("log", 1e-6, 3e-4)}
 STUDIES["fair_eprop_none"] = {**_FAIR, "base": _fair_base("eprop_none.json", 1e-5), "space": _FAIR_SPACE_NONE}
 STUDIES["fair_ours_none"] = {**_FAIR, "base": _fair_base("ours_none.json", 1e-5), "space": _FAIR_SPACE_NONE}
+# top hidden layer frozen, motor pools learning (user 2026-12-16: "freezing hidden layers + motor pools learning, so
+# eprop has a chance at show what is capable of"): the 4top bases with the pools' lr as a gene, as in the none studies
+# (headless.seed, the pools' build seed, is not set by the sweep; the two 4top bases differ there, 1 vs 0, so pin it)
+for _r in ("eprop", "ours"):
+    _b = _fair_base(f"{_r}_4top.json", 1e-5)
+    _b["headless"] = {**_b["headless"], "seed": 0}
+    STUDIES[f"fair_{_r}_4topm"] = {**_FAIR, "base": _b, "space": _FAIR_SPACE_NONE}
