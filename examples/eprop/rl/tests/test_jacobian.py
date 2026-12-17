@@ -135,7 +135,7 @@ def test_forward_synapse_backward_code(lam):
     tgt = object()
     conn = SimpleNamespace(name="c", exc_inh_sign=1, target=lambda: tgt)
     stub = SimpleNamespace(inhibitory_reversal=None,
-                           rule_for=lambda p: SimpleNamespace(jacobian_tag_decay=lam))
+                           rule_for=lambda p: SimpleNamespace(jacobian_tag_decay=lam, jacobian_flip_aligned=False))
     cs = SimpleNamespace(jac_back_connections=[])
     EPropCompiler._add_jac_back(stub, conn, wum, cs)
     code = wum.model["synapse_dynamics_code"]
@@ -147,6 +147,10 @@ def test_forward_synapse_backward_code(lam):
         assert ("JacT", "scalar", 0) in [tuple(v) for v in wum.model["vars"]] or "JacT" in wum.var_vals
     else:
         assert "addToPre(jd * JacC_post);" in code and "JacT" not in code
+
+
+def test_flip_aligned_is_the_default():
+    assert _rule(BASE).jacobian_flip_aligned is True
 
 
 def test_tag_decay_validation():

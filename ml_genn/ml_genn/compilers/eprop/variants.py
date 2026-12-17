@@ -666,11 +666,12 @@ class HiddenRuleConfig:
                                      # overtook the pools' ~14x in amplitude; the source speaks more quietly)
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
-    jacobian_flip_aligned: bool = False   # on a population (2026-12-17): the forward synapses INTO it evaluate the flip
-                                     # effect one step later, pairing the target's margin with the source spike that is
-                                     # actually in it (GeNN runs the synapse update before the neuron update, so the
-                                     # default pairs the margin of step t - 1 with the spike delivered at t: a margin
-                                     # one step stale, corrected for the wrong spike)
+    jacobian_flip_aligned: bool = True    # on a population (2026-12-17; default since 2026-12-17, user): the forward
+                                     # synapses INTO it pair the target's margin with the source spike that is actually
+                                     # in it (GeNN runs the synapse update before the neuron update: the margin read is
+                                     # the last neuron step's, which holds the source spike of the step before). False:
+                                     # the old timing (all runs before 2026-12-17), the margin paired with the spike
+                                     # delivered now - one step stale, corrected for the wrong spike
     jacobian_hop_weight: str = ""    # on a population (2026-12-17, user: "how do I affect this neighbour", forward-only
                                      # synapses): the weight in the flip formula of the synapses INTO it. "": the
                                      # forward weight g; "learn": a per-synapse stand-in What, learned online by NLMS

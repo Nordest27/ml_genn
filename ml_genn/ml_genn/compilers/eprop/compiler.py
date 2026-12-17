@@ -682,7 +682,6 @@ class EPropCompiler(Compiler):
         wum.model = m = {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()}
         wum.pre_neuron_var_refs = dict(wum.pre_neuron_var_refs)
         wum.post_neuron_var_refs = dict(wum.post_neuron_var_refs)
-        wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         tr = self.rule_for(conn.target()) if type(getattr(conn.target(), "neuron", None)) in _JAC_NEURONS else None
         csend = "JacCs" if (tr is not None and tr.jacobian and not tr.jacobian_source
                             and (tr.jacobian_credit_clip > 0 or tr.jacobian_credit_norm > 0
@@ -692,7 +691,7 @@ class EPropCompiler(Compiler):
         rt = self.rule_for(conn.target())
         lam = float(getattr(rt, "jacobian_tag_decay", 0.0) or 0.0)
         hop = str(getattr(rt, "jacobian_hop_weight", "") or "")
-        aligned = bool(getattr(rt, "jacobian_flip_aligned", False)) or bool(hop)
+        aligned = bool(getattr(rt, "jacobian_flip_aligned", True)) or bool(hop)
         # GeNN runs the synapse update before the neuron update: here JacM_post is the target's margin of the last
         # neuron step, which holds the source spike of the step before (JacZPrev), not the one delivered now (JacZ)
         zj = "JacZPrev_pre" if aligned else "JacZ_pre"
@@ -700,6 +699,8 @@ class EPropCompiler(Compiler):
         learn = ""
         if aligned:
             wum.add_pre_neuron_var_ref("JacZPrev_pre", "scalar", "JacZPrev")
+        else:
+            wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         if hop == "learn":
             # What: NLMS regression of the target's spike (minus its mean) on psi_k (z_j - p_j), the source's own noise
             # residual (one step before: the spike that is in the target's margin); WX2 the running mean of x^2
