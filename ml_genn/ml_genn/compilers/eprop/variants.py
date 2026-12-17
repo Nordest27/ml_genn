@@ -479,6 +479,12 @@ class HiddenRuleConfig:
                                      # many steps (event_rule.py): the same traces, updated at spike delivery and
                                      # at each window's end; the optimiser runs at those updates (k-step AdaBelief)
     event_check: bool = False        # event_driven debug: also keep per-step reference traces (RefP, RefG, RefDG)
+    trace_aligned: bool = True      # (2026-12-17, user) the per-step synapse code reads the presynaptic trace of the
+                                     # step BEFORE (ZFilterPrev = zbar(s - 1)): GeNN runs the synapse code before the
+                                     # neuron update, so the postsynaptic state it reads (Psi, noise, margins: V(s))
+                                     # holds the presynaptic spikes up to s - 1, while ZFilter already holds z(s).
+                                     # False: the old pairing psi(s) zbar(s) (all runs before 2026-12-17); also
+                                     # needed for spike_event (its event-driven traces use the old pairing)
     prune_unused_traces: bool = False   # leave out e-prop's eligibility (epsilonA, e, eFiltered) when nothing in
                                      # the generated rule reads it (e.g. the perturbation rule without e-prop,
                                      # firing-rate gradient or adaptation factor): same results, 16 bytes less

@@ -345,6 +345,8 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
             raise NotImplementedError(f"{conn.name}: jacobian_latch_learn needs the per-step rule (not spike_event)")
         # LatchLIF: the switch sensitivity is its exported Phi = sigmoid' / S of the latch gate (dP/dVd up to 1 - Rho)
         retarget_plateau_learn(kw, float(rule.jacobian_tag_decay), slope="Phi" if latch else "PSlope")
+    from .hidden_rule import align_presyn_trace
+    align_presyn_trace(kw, rule)   # after every rewrite above (they match the plain ZFilter strings)
     optimiser = compiler._population_optimisers.get(conn.target(), compiler._optimiser)
     if (compiler.freeze_zero_lr and getattr(optimiser, "alpha", None) == 0.0) or conn in compiler.frozen_connections:
         # a zero learning rate: the weights never change, so only the forward transmission is built

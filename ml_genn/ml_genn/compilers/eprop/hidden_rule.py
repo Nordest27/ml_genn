@@ -1195,6 +1195,36 @@ else {
                 pre_neuron_var_refs=pre_refs, post_neuron_var_refs=post_refs)
 
 
+def align_presyn_trace(kw, cfg):
+    """rule.trace_aligned (2026-12-17): the per-step synapse code reads zbar(s - 1), the presynaptic trace whose
+    spikes are in the postsynaptic state it pairs them with (GeNN: synapse code, then the neuron update). Applied to
+    the finished model kwargs (after the latch / dual / plateau rewrites, which match the plain ZFilter strings).
+    Shared trace: ZFilterPrev = ZFilter at the start of the presynaptic update (before the decay and the spike).
+    Per-synapse trace (ZFilterS): its update moves after the terms."""
+    if not getattr(cfg, "trace_aligned", False):
+        return
+    if cfg.spike_event:
+        raise NotImplementedError("trace_aligned with spike_event: the event-driven traces use the old pairing; "
+                                  "set trace_aligned false")
+    import re as _re
+    m = kw["model"]
+    code = m.get("synapse_dynamics_code", "")
+    if "ZFilterS" in code:
+        lines = code.split("\n")
+        k = [n for n, l in enumerate(lines) if l.startswith("ZFilterS = ")]
+        assert len(k) == 1, "per-synapse trace update not found exactly once"
+        upd = lines.pop(k[0])
+        m["synapse_dynamics_code"] = "\n".join(lines + [upd])
+        return
+    if not _re.search(r"\bZFilter\b", code):
+        return
+    m["synapse_dynamics_code"] = _re.sub(r"\bZFilter\b", "ZFilterPrev", code)
+    m["pre_dynamics_code"] = "ZFilterPrev = ZFilter;\n" + m.get("pre_dynamics_code", "")
+    m["pre_vars"] = list(m["pre_vars"]) + [("ZFilterPrev", "scalar")]
+    kw["pre_var_vals"] = dict(kw["pre_var_vals"])
+    kw["pre_var_vals"]["ZFilterPrev"] = 0.0
+
+
 def _make_spike_event(model, params, param_vals, vars_, var_vals, post_vars, post_var_vals, post_dyn, post_spike,
                       cfg, optimiser, td_lambda, *, dg_terms, local_params, refrac_gated, spike_back=False,
                       receive=False, send_f=""):

@@ -76,6 +76,29 @@ def _has_feedback_from_output(pop):
 _JAC_NEURONS = (AdaptiveLeakyIntegrateFire, PlateauALIF, LatchLIF)   # LatchLIF: its threshold Vthresh - Kappa PThr
 # replaces Vthresh + Beta A in the margins (retarget_latch_threshold rewrites them last)
 
+def _align_wum_trace(wum):
+    """trace_aligned (2026-12-17) for every weight-update model with the shared presynaptic trace ZFilter (readouts,
+    feedback copies, credit links; the hidden rule is aligned when it is built): the per-step synapse code reads
+    ZFilterPrev = zbar(s - 1), the trace whose spikes are in the postsynaptic state it is paired with (GeNN runs the
+    synapse code before the neuron update). Models already aligned, with a per-synapse trace, or without a per-step
+    use of ZFilter are left as they are."""
+    import re
+    if wum is None or not isinstance(getattr(wum, "model", None), dict):
+        return
+    m = wum.model
+    code = m.get("synapse_dynamics_code", "") or ""
+    if ("ZFilterPrev" in code or "ZFilterS" in code or not re.search(r"\bZFilter\b", code)
+            or not any(v[0] == "ZFilter" for v in m.get("pre_vars", []))):
+        return
+    m = dict(m)
+    m["synapse_dynamics_code"] = re.sub(r"\bZFilter\b", "ZFilterPrev", code)
+    m["pre_dynamics_code"] = "ZFilterPrev = ZFilter;\n" + (m.get("pre_dynamics_code", "") or "")
+    m["pre_vars"] = list(m["pre_vars"]) + [("ZFilterPrev", "scalar")]
+    wum.model = m
+    wum.pre_var_vals = dict(wum.pre_var_vals)
+    wum.pre_var_vals["ZFilterPrev"] = 0.0
+
+
 class CompileState:
     def __init__(self, losses, readouts):
         self.losses = get_object_mapping(losses, readouts,
@@ -990,6 +1013,15 @@ StepRec[srI + 2] = PrevVal;
     def build_weight_update_model(self, conn: Connection,
                                   connect_snippet: ConnectivitySnippet,
                                   compile_state: CompileState) -> WeightUpdateModel:
+        wum = self._build_weight_update_model(conn, connect_snippet, compile_state)
+        rule = self.rule_for(conn.target()) if not conn.is_feedback else None
+        if getattr(rule if rule is not None else self.hidden_rule, "trace_aligned", True):
+            _align_wum_trace(wum)
+        return wum
+
+    def _build_weight_update_model(self, conn: Connection,
+                                   connect_snippet: ConnectivitySnippet,
+                                   compile_state: CompileState) -> WeightUpdateModel:
         if not is_value_constant(connect_snippet.delay):
             raise NotImplementedError("E-prop compiler only "
                                       "support heterogeneous delays")

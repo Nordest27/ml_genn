@@ -825,6 +825,8 @@ def build_compiled_network(connectivity_type="fixed"):
     compiled_net = compiler.compile(network, name=model_name(HP))
     from rl.tools.jac_timing_check import install as _jac_timing   # RL_JAC_TIMING: device check of the flip timing
     _jac_timing(compiled_net)
+    from rl.tools.rule_reference_check import install as _ref_check   # RL_REF_CHECK: NumPy reference of the rules
+    _ref_check(compiled_net, compiler)
     compiled_net.pivot_shadow_pairs = list(getattr(compiler, "pivot_shadow_pairs", []))   # relevance_pivot_channel shadow
     if HP["memory_report"]:
         from rl.utils import genn_memory
