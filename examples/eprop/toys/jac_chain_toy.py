@@ -278,6 +278,17 @@ def run(method, seed):
     Cst = None
     Gk = None
     RSGN = None   # TOY_RSIGN: fixed relay-link signs
+    # TOY_DHAT (user 2026-12-17, "how do I affect this neighbour", forward-only hardware): the backward hop without
+    # the forward weight. "lin": D = w psi_k (first order, the linearisation error alone). "learn": D = Bh psi_k,
+    # Bh_kj learned online at the feedback synapse (no access to w) by NLMS regression of k's next spike on
+    # psi_k (z_j - p_j): j's own noise residual makes the correlation causal (common drive drops out)
+    DHAT, ETA_B = E("TOY_DHAT", ""), float(E("TOY_DHAT_ETA", 0.002))
+    Bh = xp.zeros((DEPTH - 1, N, N), f32)
+    msk = (W[:-1] != 0).astype(f32)
+    bx2 = xp.full((DEPTH - 1, N, N), 1e-3, f32)
+    zbar = xp.full((DEPTH, N), 0.3, f32)
+    pz_prev = xp.full((S, DEPTH, N), 0.5, f32)
+    psi_cur = None
     for t in range(STEPS):
         if method.startswith("specl") and t == TPRUNE:   # keep the source with the largest |B|
             spn = xp.argmax(xp.abs(B), 2)
@@ -308,6 +319,16 @@ def run(method, seed):
         D = sig((a[:, 1:, :, None] + W[None, :-1] * (1 - zl)) / NOISE) - sig((a[:, 1:, :, None] - W[None, :-1] * zl) / NOISE)
         Do = sig((ao[:, :, None] + Wo[None] * (1 - z[:, -1, None, :])) / NOISE) \
             - sig((ao[:, :, None] - Wo[None] * z[:, -1, None, :]) / NOISE)
+        if DHAT:
+            sk_ = sig(a[:, 1:] / NOISE)
+            psi_cur = sk_ * (1 - sk_) / NOISE                                     # (S, DEPTH - 1, k)
+            if DHAT == "sign":      # the true sign at a fixed magnitude (the layer's mean |w| over its synapses)
+                Wd = xp.sign(W[:-1]) * ((xp.abs(W[:-1]) * msk).sum((1, 2)) / msk.sum((1, 2)))[:, None, None]
+            elif DHAT == "learnsign":   # the learned sign only, at the layer's mean |Bh|
+                Wd = xp.sign(Bh) * msk * ((xp.abs(Bh) * msk).sum((1, 2)) / msk.sum((1, 2)))[:, None, None]
+            else:
+                Wd = W[:-1] if DHAT == "lin" else Bh
+            D = Wd[None] * psi_cur[..., None]
         if method == "relaymix":
             src = xp.concatenate([car[:, 1:], xp.zeros((S, 1, N, NCAR), f32)], 1)   # next layer's carriers
             v = src[:, li, rsrc, rcar]                                              # (S, D, N, NCAR, 2)
@@ -556,7 +577,15 @@ def run(method, seed):
             i = t - T0
             rec_a[i], rec_z[i], rec_x[i], rec_ao[i], rec_L[i], rec_bk[i] = a, z, x, ao, L, bk
         pz = sig(a / NOISE)
+        z_old = z
         z = (rs.random_sample((S, DEPTH, N)) < pz).astype(f32)
+        if DHAT in ("learn", "learnsign"):
+            xx = psi_cur[..., None] * (z_old - pz_prev)[:, :-1, None, :]          # (S, DEPTH - 1, k, j)
+            err = (z[:, 1:] - zbar[None, 1:])[..., None] - Bh[None] * xx
+            bx2 = 0.999 * bx2 + 0.001 * (xx * xx).mean(0)
+            Bh += ETA_B * (err * xx).mean(0) / (bx2 + 1e-6) * msk
+            zbar = 0.999 * zbar + 0.001 * z.mean(0)
+        pz_prev = pz
         if IP_TARGET > 0:
             b[:-1] += IP_ETA * NOISE * (IP_TARGET - pz[:, 1:].mean(0))
         if TASK != "teach":
@@ -670,6 +699,9 @@ def run(method, seed):
     if anc and E("TOY_DBG"):
         print(method, "anchors/layer", is_anc_n.sum(1), "lag", lagl.mean(1).round(1), "|B| anchors",
               float(xp.abs(B).sum() / max(1, is_anc_n.sum())), "Cn std/layer", xp.asnumpy(C.std((0, 2))).round(3))
+    if DHAT in ("learn", "learnsign"):
+        bw = [float(xp.corrcoef(Bh[l][msk[l] > 0].ravel(), W[l][msk[l] > 0].ravel())[0, 1]) for l in range(DEPTH - 1)]
+        print(f"    seed {seed} corr(Bh, W) per layer: " + " ".join(f"{v:+.2f}" for v in bw), flush=True)
     def cos(u, v):
         return (u * v).sum((1, 2)) / (xp.sqrt((u * u).sum((1, 2)) * (v * v).sum((1, 2))) + 1e-12)
     Gxa = Gx[0] + Gx[1]

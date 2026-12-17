@@ -1,0 +1,54 @@
+# 2026-12-17 TOY_DHAT: backward hop without w (user 2026-12-17). relay1, DEPTH 8, M 64, POOLS 4, 3 seeds, 4000 steps
+## TOY_DHAT=exact
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.13  +0.35  +0.57  +1.00
+relay1   gradcos   +0.76  +0.84  +0.87  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.80±0.06  +0.86±0.04  +0.89±0.03  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.22  +0.30  +0.42  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.04  +0.16  +0.29  +0.53
+relay1   |Bk|/|g|  +0.12  +0.38  +0.62  +1.00
+         (814s)
+
+## TOY_DHAT=lin
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.08  +0.24  +0.41  +1.00
+relay1   gradcos   +0.64  +0.79  +0.85  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.68±0.18  +0.81±0.07  +0.87±0.03  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.19  +0.30  +0.43  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.04  +0.16  +0.32  +0.53
+relay1   |Bk|/|g|  +0.12  +0.41  +0.71  +1.00
+         (844s)
+
+## TOY_DHAT=learn
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+    seed 0 corr(Bh, W) per layer: +0.83 +0.88 +0.84 +0.87 +0.85 +0.84 +0.61
+    seed 1 corr(Bh, W) per layer: +0.80 +0.80 +0.86 +0.83 +0.87 +0.81 +0.89
+    seed 2 corr(Bh, W) per layer: +0.80 +0.83 +0.85 +0.85 +0.89 +0.85 +0.87
+relay1   corr      +0.05  +0.18  +0.36  +1.00
+relay1   gradcos   +0.42  +0.54  +0.77  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.44±0.07  +0.56±0.20  +0.79±0.05  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.08  +0.39  +0.40  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.00  +0.01  +0.08  +0.53
+relay1   |Bk|/|g|  +0.00  +0.04  +0.19  +1.00
+         (880s)
+
+done
+## TOY_DHAT=sign 
