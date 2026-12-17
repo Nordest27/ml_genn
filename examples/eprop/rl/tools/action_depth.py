@@ -9,8 +9,9 @@ on is the ceiling (the action is a deterministic function of it).
 Alignment (monitors.ProbeRecorder): the counts at sample t cover the move whose decision is action[t]; the input
 frame of that decision is inp[t-1] of the same episode.
 
-Decoder: top 100 principal components (fit on the training part), ridge least-squares one-vs-rest, first 70% of the
-window for training, last 30% for testing (time order). Score: balanced accuracy above chance (mean recall over the
+Decoder: top 100 principal components (fit on the training part), multinomial logistic regression (softmax, L2,
+L-BFGS), first 70% of the window for training, last 30% for testing (time order). A softmax readout can represent
+the argmax over the pools exactly, so the pools score ~0.75 (perfect); least squares on one-hot targets cannot. Score: balanced accuracy above chance (mean recall over the
 actions minus 1/4), so 0 = no information, 0.75 = perfect.
 
 Usage (from examples/eprop): python rl/tools/action_depth.py outputs/RUN(5)_probe.npz [...] [--csv out.csv]
@@ -25,7 +26,30 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import probe_io  # noqa: E402
 
-PCS, RIDGE, TRAIN = 100, 1.0, 0.7
+PCS, L2, TRAIN = 100, 1e-3, 0.7
+
+
+def softmax_fit(x, y, n_classes, l2=None):
+    """Multinomial logistic regression with a bias (L2 on the weights), by L-BFGS."""
+    from scipy.optimize import minimize
+    l2 = L2 if l2 is None else l2
+    xb = np.hstack([x, np.ones((len(x), 1))])
+    onehot = np.eye(n_classes)[y]
+    d = xb.shape[1]
+
+    def f(flat):
+        w = flat.reshape(d, n_classes)
+        s = xb @ w
+        s -= s.max(1, keepdims=True)
+        lse = np.log(np.exp(s).sum(1))
+        p = np.exp(s - lse[:, None])
+        loss = float(np.mean(lse - (s * onehot).sum(1))) + 0.5 * l2 * float(np.sum(w[:-1] ** 2))
+        g = xb.T @ (p - onehot) / len(xb)
+        g[:-1] += l2 * w[:-1]
+        return loss, g.ravel()
+
+    res = minimize(f, np.zeros(d * n_classes), jac=True, method="L-BFGS-B", options={"maxiter": 500})
+    return res.x.reshape(d, n_classes)
 
 
 def balanced_gain(x, y, n_classes=4):
@@ -42,11 +66,8 @@ def balanced_gain(x, y, n_classes=4):
         return 0.0
     z = xc @ vt[:k].T
     z /= z[:cut].std(0) + 1e-9
-    z = np.hstack([z, np.ones((n, 1))])
-    onehot = (y[:cut, None] == np.arange(n_classes)[None]).astype(float)
-    a = z[:cut]
-    w = np.linalg.solve(a.T @ a + RIDGE * np.eye(a.shape[1]), a.T @ onehot)
-    pred = np.argmax(z[cut:] @ w, 1)
+    w = softmax_fit(z[:cut], y[:cut], n_classes)
+    pred = np.argmax(np.hstack([z[cut:], np.ones((n - cut, 1))]) @ w, 1)
     yt = y[cut:]
     rec = [float((pred[yt == c] == c).mean()) for c in range(n_classes) if (yt == c).any()]
     return float(np.mean(rec) - 1.0 / n_classes)
