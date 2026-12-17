@@ -98,6 +98,21 @@ def delta(W, zj, ak):
     return T.sig((ak[..., :, None] + W * (1 - zj[..., None, :])) / T.NOISE) - T.sig((ak[..., :, None] - W * zj[..., None, :]) / T.NOISE)
 
 
+DHAT = os.environ.get("TOY_DHAT", "")   # user 2026-12-17: "sign": the backward hop of the fbl arms knows only the sign
+
+
+def delta_fb(W, zj, ak):
+    """the flip effect used by the fbl arms' backward hop. TOY_DHAT "sign" (forward-only synapses, sign known, e.g.
+    by Dale's law): sign(w_kj) x the connection's mean |w| over its synapses x psi_k (k's logistic slope at its
+    margin); the magnitude of each weight is never used. Default: the exact flip effect."""
+    if DHAT != "sign":
+        return delta(W, zj, ak)
+    nz = W != 0
+    mag = np.abs(W)[nz].mean() if nz.any() else 0.0
+    sk = T.sig(ak / T.NOISE)
+    return (np.sign(W) * mag)[None] * (sk * (1 - sk) / T.NOISE)[..., :, None] * np.ones_like(zj)[..., None, :]
+
+
 def target(ctx):
     return np.array([0.9, 0.1]) if ctx == 0 else np.array([0.1, 0.9])
 
@@ -355,9 +370,9 @@ def run(args):
             back = {q: np.zeros_like(v) for q, v in Cf.items()}
             for (src, tgt, W, _) in net["conns"]:
                 if src != "IN":
-                    back[src] += np.einsum("bkj,bk->bj", delta(W, z[src], a[tgt]), send[tgt])
+                    back[src] += np.einsum("bkj,bk->bj", delta_fb(W, z[src], a[tgt]), send[tgt])
             ao = z[EL] @ net["Wo"].T
-            back[EL] += np.einsum("bmj,bm->bj", delta(net["Wo"], z[EL], ao), errT)
+            back[EL] += np.einsum("bmj,bm->bj", delta_fb(net["Wo"], z[EL], ao), errT)
             if H:
                 Dh = delta(Wh, z[sp_l], ah)
                 if vmask.any():

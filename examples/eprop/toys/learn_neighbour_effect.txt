@@ -52,3 +52,54 @@ relay1   |Bk|/|g|  +0.00  +0.04  +0.19  +1.00
 
 done
 ## TOY_DHAT=sign 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.04  +0.17  +0.36  +1.00
+relay1   gradcos   +0.17  +0.55  +0.59  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.19±0.12  +0.57±0.10  +0.60±0.10  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.05  +0.39  +0.34  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.03  +0.13  +0.29  +0.53
+relay1   |Bk|/|g|  +0.07  +0.29  +0.59  +1.00
+         (720s)
+
+## TOY_DHAT=learnsign 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+    seed 0 corr(Bh, W) per layer: +0.83 +0.88 +0.84 +0.87 +0.85 +0.84 +0.61
+    seed 1 corr(Bh, W) per layer: +0.80 +0.80 +0.86 +0.83 +0.87 +0.81 +0.89
+    seed 2 corr(Bh, W) per layer: +0.80 +0.83 +0.85 +0.85 +0.89 +0.85 +0.87
+relay1   corr      +0.04  +0.16  +0.34  +1.00
+relay1   gradcos   +0.24  +0.58  +0.67  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.26±0.08  +0.60±0.11  +0.68±0.07  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.11  +0.43  +0.35  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.00  +0.01  +0.07  +0.53
+relay1   |Bk|/|g|  +0.00  +0.02  +0.13  +1.00
+         (781s)
+
+## TOY_DHAT= TOY_IP=0.03
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.26  +0.52  +0.71  +1.00
+relay1   gradcos   +0.76  +0.87  +0.84  +0.97
+relay1   ceiling   +0.93  +0.97  +0.97  +0.98
+relay1   rate      +0.05  +0.05  +0.05  +0.05
+relay1   biascos   +0.89±0.05  +0.92±0.04  +0.87±0.05  +0.99±0.00
+relay1   biasceil  +0.99  +1.00  +0.99  +0.99
+relay1   ownbcos   +0.32  +0.17  +0.40  +0.07
+relay1   ownceil   +0.97  +0.99  +1.00  +0.99
+relay1   own~full  +0.38  +0.20  +0.41  +0.08
+relay1   |Back|    +0.01  +0.09  +0.24  +0.62
+relay1   |Bk|/|g|  +0.25  +0.48  +0.70  +1.00
+         (668s)
+
+## TOY_DHAT=learn TOY_IP=0.03
