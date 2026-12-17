@@ -288,6 +288,7 @@ def run(method, seed):
     msk = (W[:-1] != 0).astype(f32)
     bx2 = xp.full((DEPTH - 1, N, N), 1e-3, f32)
     zbar = xp.full((DEPTH, N), 0.3, f32)
+    abar = xp.zeros((DEPTH - 1, N), f32)
     pz_prev = xp.full((S, DEPTH, N), 0.5, f32)
     psi_cur = None
     for t in range(STEPS):
@@ -324,6 +325,7 @@ def run(method, seed):
             sk_ = sig(a[:, 1:] / NOISE)
             psi_cur = sk_ * (1 - sk_) / NOISE                                     # (S, DEPTH - 1, k)
             base = DHAT[1:] if DHAT.startswith("x") else DHAT   # "x...": the exact flip formula with the stand-in weight
+            base = base[1:] if base in ("mlearn", "mlearnsign") else base   # "m...": What learned from the margin
             if base == "sign":      # the true sign at a fixed magnitude (the layer's mean |w| over its synapses)
                 Wd = xp.sign(W[:-1]) * ((xp.abs(W[:-1]) * msk).sum((1, 2)) / msk.sum((1, 2)))[:, None, None]
             elif base == "learnsign":   # the learned sign only, at the layer's mean |Bh|
@@ -584,6 +586,13 @@ def run(method, seed):
         pz = sig(a / NOISE)
         z_old = z
         z = (rs.random_sample((S, DEPTH, N)) < pz).astype(f32)
+        if DHAT.lstrip("x").startswith("m"):   # "mlearn" / "mlearnsign" (2026-12-17): regress k's own pre-noise MARGIN
+            # (minus its running mean) on j's noise residual z_j - p_j: the margin holds w z_j exactly, no spike noise
+            xx = xp.broadcast_to((z_old - pz_prev)[:, :-1, None, :], (S, DEPTH - 1, N, N))
+            err = (a[:, 1:] - abar[None])[..., None] - Bh[None] * xx
+            bx2 = 0.999 * bx2 + 0.001 * (xx * xx).mean(0)
+            Bh += ETA_B * (err * xx).mean(0) / (bx2 + 1e-6) * msk
+            abar = 0.999 * abar + 0.001 * a[:, 1:].mean(0)
         if DHAT.lstrip("x") in ("learn", "learnsign"):
             xx = psi_cur[..., None] * (z_old - pz_prev)[:, :-1, None, :]          # (S, DEPTH - 1, k, j)
             err = (z[:, 1:] - zbar[None, 1:])[..., None] - Bh[None] * xx
@@ -704,7 +713,7 @@ def run(method, seed):
     if anc and E("TOY_DBG"):
         print(method, "anchors/layer", is_anc_n.sum(1), "lag", lagl.mean(1).round(1), "|B| anchors",
               float(xp.abs(B).sum() / max(1, is_anc_n.sum())), "Cn std/layer", xp.asnumpy(C.std((0, 2))).round(3))
-    if DHAT.lstrip("x") in ("learn", "learnsign"):
+    if DHAT.lstrip("x").lstrip("m") in ("learn", "learnsign"):
         bw = [float(xp.corrcoef(Bh[l][msk[l] > 0].ravel(), W[l][msk[l] > 0].ravel())[0, 1]) for l in range(DEPTH - 1)]
         print(f"    seed {seed} corr(Bh, W) per layer: " + " ".join(f"{v:+.2f}" for v in bw), flush=True)
     def cos(u, v):

@@ -231,7 +231,7 @@ def test_hop_weight_synapse_code(hop, aligned):
     if hop == "learn":
         assert "What * (1.0 - JacZPrev_pre)" in code and "What +=" in code
         assert {"JacS_pre", "JacZPrev_pre"} <= set(wum.pre_neuron_var_refs)
-        assert {"JacZ_post", "JacZM_post"} <= set(wum.post_neuron_var_refs)
+        assert "JacMM_post" in wum.post_neuron_var_refs and "(JacM_post - JacMM_post)" in code
     else:
         assert "g * (1.0 - JacZPrev_pre)" in code and "What" not in code
 
@@ -240,7 +240,8 @@ def test_hop_ext_neuron_code():
     from ml_genn.compilers.eprop.neuron_logic import add_jacobian
     m = _M()
     add_jacobian(m, source=False, hop_ext=True)
-    assert {"JacZPrev", "JacS", "JacZM"} <= set(m.vars)
+    assert {"JacZPrev", "JacS", "JacMM"} <= set(m.vars)
+    assert "if (JacM > -1e8) JacMM = 0.999 * JacMM + 0.001 * JacM;" in m.code
     # prepended after "JacZ = 0.0;" (the stub appends prepends; the real model puts the later one first), so it
     # reads last step's JacZ / BernP before they are reset
     assert m.pre.index("JacZ = 0.0;") < m.pre.index("JacZPrev = JacZ; JacS = JacZ - BernP;")
@@ -252,33 +253,34 @@ def test_hop_validation():
         _rule({**BASE, "jacobian_hop_weight": "sign"})
 
 
-@pytest.mark.parametrize("g", [0.3, -0.4])
+@pytest.mark.parametrize("g", [0.3, -0.4, 1.5])
 def test_learned_hop_weight_converges_under_genn_order(g):
-    """emulates GeNN's step (synapse update, then neuron update) with the generated arithmetic: j fires with p_j, k's
-    margin holds g z_j of the step before plus its own drive; the synapse's What (NLMS on psi_k (z_j - p_j)) reaches
-    the sign of g and roughly its size (the slope of k's response at its margins, ~ g for |g| < sigma)"""
+    """emulates GeNN's step (synapse update, then neuron update) with the generated arithmetic: k's pre-noise margin
+    leaks (V = 0.9 V + input), holds g z_j of the step before plus its own drive, and is undefined while refractory;
+    the synapse's What (NLMS of the margin minus its mean on z_j - p_j, the source's residual of the step before)
+    converges to g, also for |g| above the noise scale"""
     import numpy as np
     rng = np.random.default_rng(1)
-    sig, eta = 0.5, 0.002
-    zj = zk = bp_j = 0.0                       # neuron state after the last neuron update
-    jzprev = js = jzm_k = 0.0
-    mk = -1e9
+    eta = 0.002
+    zj = bp_j = js = 0.0                       # source state after the last neuron update
+    v, refr, mk, mm = 0.0, 0, -1e9, 0.0        # target
     what, wx2 = 0.0, 1e-3
-    inflight = 0.0                             # the spike delivered by this step's synapse update (z_j of last step)
-    for _ in range(200000):
-        # synapse update (state of the last neuron update): learn What
+    for _ in range(100000):
+        # synapse update (reads the state of the last neuron update): learn What, deliver j's last spike
         if mk > -1e8:
-            hx = np.exp(-0.5 * min((mk / sig) ** 2, 100.0)) * 0.39894228 / sig * js
-            wx2 = 0.999 * wx2 + 0.001 * hx * hx
-            what += eta * ((zk - jzm_k) - what * hx) * hx / (wx2 + 1e-6)
+            wx2 = 0.999 * wx2 + 0.001 * js * js
+            what += eta * ((mk - mm) - what * js) * js / (wx2 + 1e-6)
         inflight = zj
-        # neuron update (prepended code first)
-        jzprev, js = zj, zj - bp_j
-        jzm_k = 0.999 * jzm_k + 0.001 * zk
-        drive = rng.normal(-0.2, 0.3)
-        mk = drive + g * inflight              # pre-noise margin of k: holds j's spike of the step before
+        # neuron update: source (prepended code: residual of its last step), then target
+        js = zj - bp_j
         pj = rng.uniform(0.1, 0.5)
-        bp_j = pj
-        zj = float(rng.random() < pj)
-        zk = float(rng.random() < _phi(mk / sig))
-    assert np.sign(what) == np.sign(g) and 0.5 * abs(g) < abs(what) < 1.5 * abs(g)
+        bp_j, zj = pj, float(rng.random() < pj)
+        v = 0.9 * v + g * inflight + rng.normal(0.0, 0.3)
+        refr = max(refr - 1, 0)
+        mk = -1e9 if refr else v - 1.0
+        if mk > -1e8:
+            mm = 0.999 * mm + 0.001 * mk
+        if not refr and v + 0.5 * rng.normal() > 1.0:
+            v -= 1.0
+            refr = 2
+    assert abs(what - g) < 0.1 * abs(g)

@@ -702,20 +702,20 @@ class EPropCompiler(Compiler):
         else:
             wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         if hop == "learn":
-            # What: NLMS regression of the target's spike (minus its mean) on psi_k (z_j - p_j), the source's own noise
-            # residual (one step before: the spike that is in the target's margin); WX2 the running mean of x^2
+            # What: NLMS regression of the target's pre-noise margin (minus its running mean) on the source's noise
+            # residual z_j - p_j of the step before (the spike that is in this margin): the margin holds w z_j exactly,
+            # so the slope is w (toys/jac_chain_toy.py TOY_DHAT=xmlearn: corr(What, w) 1.00; regressing the target's
+            # spike on psi_k (z_j - p_j) instead saturated at ~0.85). Refractory targets (no margin) are skipped.
+            # WX2: the running mean of x^2
             wum.var_vals = dict(wum.var_vals)
             wum.add_var("What", "scalar", 0.0)
             wum.add_var("WX2", "scalar", 1e-3)
             wum.add_pre_neuron_var_ref("JacS_pre", "scalar", "JacS")
-            for v in ("JacZ", "JacZM"):
-                wum.add_post_neuron_var_ref(f"{v}_post", "scalar", v)
+            wum.add_post_neuron_var_ref("JacMM_post", "scalar", "JacMM")
             eta = float(rt.jacobian_hop_eta)
-            learn = ("{\n"
-                     "const scalar hm = JacM_post / JacSig_post;\n"
-                     "const scalar hx = 0.39894228f * exp(-0.5f * fmin(hm * hm, 100.0f)) / JacSig_post * JacS_pre;\n"
-                     "WX2 = 0.999f * WX2 + 0.001f * hx * hx;\n"
-                     f"What += {eta!r} * ((JacZ_post - JacZM_post) - What * hx) * hx / (WX2 + 1e-6f);\n"
+            learn = ("if (JacM_post > -1e8f) {\n"
+                     "WX2 = 0.999f * WX2 + 0.001f * JacS_pre * JacS_pre;\n"
+                     f"What += {eta!r} * ((JacM_post - JacMM_post) - What * JacS_pre) * JacS_pre / (WX2 + 1e-6f);\n"
                      "}\n")
             w = "What"
         flip = (learn + "const scalar jr = 0.70710678f / JacSig_post;\n"

@@ -101,11 +101,52 @@ def delta(W, zj, ak):
 DHAT = os.environ.get("TOY_DHAT", "")   # user 2026-12-17: "sign": the backward hop of the fbl arms knows only the sign
 
 
-def delta_fb(W, zj, ak):
+WHAT = {}        # TOY_DHAT learn / xlearn / learnsign / xlearnsign: the per-connection stand-in weights (NLMS)
+WX2 = {}
+ETA_W = float(os.environ.get("TOY_DHAT_ETA", 0.002))
+
+
+def learn_what_margin(key, W, zj, pj, ak, abar_k):
+    """TOY_DHAT m*: regress k's pre-noise margin (minus its running mean) on j's noise residual z_j - p_j (the margin
+    holds w z_j exactly: no linearisation, no spike noise)"""
+    if key not in WHAT:
+        WHAT[key] = np.zeros_like(W)
+        WX2[key] = np.full_like(W, 1e-3)
+    x = np.broadcast_to((zj - pj)[:, None, :], (zj.shape[0], W.shape[0], W.shape[1]))
+    e = (ak - abar_k[None])[:, :, None] - WHAT[key][None] * x
+    WX2[key] = 0.999 * WX2[key] + 0.001 * (x * x).mean(0)
+    WHAT[key] += ETA_W * (e * x).mean(0) / (WX2[key] + 1e-6) * (W != 0)
+
+
+def learn_what(key, W, zj, pj, pk_new, zk_new, zbar_k):
+    """NLMS at the feedback synapse (no access to w): regress k's spike (minus its running mean) on
+    psi_k (z_j - p_j), j's own noise residual; psi_k from k's firing probability at the margin that holds z_j"""
+    if key not in WHAT:
+        WHAT[key] = np.zeros_like(W)
+        WX2[key] = np.full_like(W, 1e-3)
+    psi = pk_new * (1 - pk_new) / T.NOISE                                # (B, k)
+    x = psi[:, :, None] * (zj - pj)[:, None, :]                          # (B, k, j)
+    e = (zk_new - zbar_k[None])[:, :, None] - WHAT[key][None] * x
+    WX2[key] = 0.999 * WX2[key] + 0.001 * (x * x).mean(0)
+    WHAT[key] += ETA_W * (e * x).mean(0) / (WX2[key] + 1e-6) * (W != 0)
+
+
+def delta_fb(W, zj, ak, key=None):
     """the flip effect used by the fbl arms' backward hop. TOY_DHAT "sign" (forward-only synapses, sign known, e.g.
     by Dale's law): sign(w_kj) x the connection's mean |w| over its synapses x psi_k (k's logistic slope at its
     margin); the magnitude of each weight is never used. "xsign": the exact flip formula with sign(w) x mean|w| in place
     of w (the device form). Default: the exact flip effect."""
+    base = DHAT[1:] if DHAT.startswith("x") else DHAT
+    base = base[1:] if base in ("mlearn", "mlearnsign") else base
+    if base in ("learn", "learnsign") and key is not None:
+        Wl = WHAT.get(key, np.zeros_like(W))
+        if base == "learnsign":
+            nzl = W != 0
+            Wl = np.sign(Wl) * (np.abs(Wl)[nzl].mean() if nzl.any() else 0.0)
+        if DHAT.startswith("x"):
+            return delta(Wl, zj, ak)
+        sk = T.sig(ak / T.NOISE)
+        return Wl[None] * (sk * (1 - sk) / T.NOISE)[..., :, None] * np.ones_like(zj)[..., None, :]
     if DHAT not in ("sign", "xsign"):
         return delta(W, zj, ak)
     nz = W != 0
@@ -152,6 +193,8 @@ def run(args):
     learn = [l for l in range(1, L + 1) if plastic == "all" or l <= max(1, L // 2)]
     lpops = [f"E{l}" for l in learn]
     plastic_conns = [i for i, (s_, t_, W, m) in enumerate(net["conns"]) if t_ in lpops and (s_[0] == "E" or s_ == "IN")]
+    WHAT.clear()
+    WX2.clear()
     z = {p: (rng.random((B, net["size"][p])) < 0.1).astype(T.DT) for p in net["pops"]}
     p = {q: np.full((B, net["size"][q]), 0.1) for q in net["pops"]}
     zprev = z
@@ -239,6 +282,22 @@ def run(args):
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
         a, pnew, znew = T.step(net, z, ctx, rng)
+        if fbl and DHAT.lstrip("x") in ("learn", "learnsign", "mlearn", "mlearnsign"):
+            if t == 0:
+                zbar_w = {q: np.full(net["size"][q], 0.1) for q in net["pops"]}
+                abar_w = {q: np.zeros(net["size"][q]) for q in net["pops"]}
+            for i, (src, tgt, W, _) in enumerate(net["conns"]):
+                if src != "IN":
+                    if DHAT.lstrip("x").startswith("m"):
+                        learn_what_margin(i, W, z[src], p[src], a[tgt], abar_w[tgt])
+                    else:
+                        learn_what(i, W, z[src], p[src], pnew[tgt], znew[tgt], zbar_w[tgt])
+            for q in a:
+                if q in abar_w:
+                    abar_w[q] = 0.999 * abar_w[q] + 0.001 * a[q].mean(0)
+            for q in net["pops"]:
+                if q in znew:
+                    zbar_w[q] = 0.999 * zbar_w[q] + 0.001 * znew[q].mean(0)
         rin = T.in_rate(ctx)
         if in_info < 1.0:   # distractors: inputs outside the informative set follow their own slow random on/off state
             flip = rng_d.random(dstate.shape) < 1.0 / T.BLOCK
@@ -371,9 +430,9 @@ def run(args):
                     send[mid] = Cf[mid] + src_a * (Lsrc - Cf[mid])
                 rbar += (r - rbar) / 20.0
             back = {q: np.zeros_like(v) for q, v in Cf.items()}
-            for (src, tgt, W, _) in net["conns"]:
+            for i, (src, tgt, W, _) in enumerate(net["conns"]):
                 if src != "IN":
-                    back[src] += np.einsum("bkj,bk->bj", delta_fb(W, z[src], a[tgt]), send[tgt])
+                    back[src] += np.einsum("bkj,bk->bj", delta_fb(W, z[src], a[tgt], key=i), send[tgt])
             ao = z[EL] @ net["Wo"].T
             back[EL] += np.einsum("bmj,bm->bj", delta_fb(net["Wo"], z[EL], ao), errT)
             if H:
@@ -458,6 +517,10 @@ def run(args):
             curve.append((float(np.mean(loss[-WIN:])), float(np.mean(acc[-WIN:]))))
         zprev, z, p = z, znew, pnew
     rate = float(np.mean([z[f"E{l}"].mean() for l in range(1, L + 1)]))
+    if WHAT:
+        cw = [float(np.corrcoef(WHAT[i][W != 0], W[W != 0])[0, 1]) for i, (src, tgt, W, _) in enumerate(net["conns"])
+              if i in WHAT and (W != 0).sum() > 2]
+        print(f"    corr(What, W) per connection: " + " ".join(f"{v:+.2f}" for v in cw), flush=True)
     return dict(curve=curve, align={k: {l: v for l, v in d.items()} for k, d in align.items()}, rate=rate)
 
 

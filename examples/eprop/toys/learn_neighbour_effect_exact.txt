@@ -1,0 +1,95 @@
+# 2026-12-17 chain toy relay1 D8 M64 pools4, 3 seeds: exact flip formula with the stand-in weight (x*) vs first-order
+## TOY_DHAT=xlin 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.13  +0.35  +0.57  +1.00
+relay1   gradcos   +0.76  +0.84  +0.87  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.80±0.06  +0.86±0.04  +0.89±0.03  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.22  +0.30  +0.42  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.04  +0.16  +0.29  +0.53
+relay1   |Bk|/|g|  +0.12  +0.38  +0.62  +1.00
+         (357s)
+
+## TOY_DHAT=xlearn 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+    seed 0 corr(Bh, W) per layer: +0.83 +0.88 +0.84 +0.87 +0.85 +0.84 +0.61
+    seed 1 corr(Bh, W) per layer: +0.80 +0.80 +0.86 +0.83 +0.87 +0.81 +0.89
+    seed 2 corr(Bh, W) per layer: +0.80 +0.83 +0.85 +0.85 +0.89 +0.85 +0.87
+relay1   corr      +0.06  +0.21  +0.40  +1.00
+relay1   gradcos   +0.36  +0.52  +0.72  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.38±0.15  +0.53±0.22  +0.75±0.10  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.09  +0.45  +0.35  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.00  +0.02  +0.09  +0.53
+relay1   |Bk|/|g|  +0.00  +0.04  +0.20  +1.00
+         (68s)
+
+## TOY_DHAT=xsign 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+relay1   corr      +0.05  +0.21  +0.43  +1.00
+relay1   gradcos   +0.22  +0.57  +0.62  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.24±0.11  +0.59±0.12  +0.63±0.09  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.08  +0.41  +0.35  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.03  +0.12  +0.28  +0.53
+relay1   |Bk|/|g|  +0.07  +0.28  +0.56  +1.00
+         (56s)
+
+## TOY_DHAT=xlearnsign 
+chain toy [cupy] WIRE rand DEPTH 8 N 32 M 64 S 32 steps 4000 RHO 0.97 seeds 3 R 4 NCAR 8
+layers below the top:     4     2     1     0
+    seed 0 corr(Bh, W) per layer: +0.83 +0.88 +0.84 +0.87 +0.85 +0.84 +0.61
+    seed 1 corr(Bh, W) per layer: +0.80 +0.80 +0.86 +0.83 +0.87 +0.81 +0.89
+    seed 2 corr(Bh, W) per layer: +0.80 +0.83 +0.85 +0.85 +0.89 +0.85 +0.87
+relay1   corr      +0.05  +0.18  +0.36  +1.00
+relay1   gradcos   +0.25  +0.58  +0.67  +0.97
+relay1   ceiling   +0.89  +0.96  +0.97  +0.97
+relay1   rate      +0.31  +0.31  +0.31  +0.31
+relay1   biascos   +0.27±0.08  +0.60±0.12  +0.68±0.07  +0.99±0.00
+relay1   biasceil  +0.94  +0.98  +0.99  +0.98
+relay1   ownbcos   +0.10  +0.43  +0.35  +0.06
+relay1   ownceil   +0.93  +0.97  +0.97  +0.99
+relay1   own~full  +0.14  +0.30  +0.41  +0.09
+relay1   |Back|    +0.00  +0.01  +0.07  +0.53
+relay1   |Bk|/|g|  +0.00  +0.02  +0.14  +1.00
+         (58s)
+
+## TOY_DHAT=xlearn TOY_DHAT_ETA=0.0005
+    seed 0 corr(Bh, W) per layer: +0.83 +0.88 +0.83 +0.86 +0.84 +0.85 +0.64
+    seed 1 corr(Bh, W) per layer: +0.82 +0.81 +0.86 +0.83 +0.86 +0.81 +0.89
+    seed 2 corr(Bh, W) per layer: +0.82 +0.83 +0.84 +0.87 +0.89 +0.85 +0.86
+relay1   corr      +0.05  +0.20  +0.39  +1.00
+relay1   biascos   +0.34±0.10  +0.53±0.21  +0.74±0.07  +0.99±0.00
+## TOY_DHAT=xlearn TOY_DHAT_ETA=0.008
+    seed 0 corr(Bh, W) per layer: +0.80 +0.87 +0.83 +0.86 +0.83 +0.83 +0.59
+    seed 1 corr(Bh, W) per layer: +0.78 +0.78 +0.84 +0.81 +0.85 +0.80 +0.88
+    seed 2 corr(Bh, W) per layer: +0.77 +0.80 +0.83 +0.81 +0.87 +0.84 +0.86
+relay1   corr      +0.06  +0.21  +0.40  +1.00
+relay1   biascos   +0.38±0.16  +0.53±0.23  +0.75±0.10  +0.99±0.00
+## TOY_DHAT=xmlearn (margin regression)
+    seed 0 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+    seed 1 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+    seed 2 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+relay1   corr      +0.13  +0.35  +0.57  +1.00
+relay1   biascos   +0.80±0.06  +0.86±0.04  +0.89±0.03  +0.99±0.00
+## TOY_DHAT=xmlearnsign (margin regression)
+    seed 0 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+    seed 1 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+    seed 2 corr(Bh, W) per layer: +1.00 +1.00 +1.00 +1.00 +1.00 +1.00 +1.00
+relay1   corr      +0.06  +0.22  +0.43  +1.00
+relay1   biascos   +0.31±0.10  +0.61±0.11  +0.64±0.09  +0.99±0.00

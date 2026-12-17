@@ -601,13 +601,15 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
             pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr if source_gain == 1.0 else f'{float(source_gain)!r} * ({expr})'}; {zbar} }}"
     model_copy.prepend_sim_code(pre)
     if hop_ext:   # jacobian_flip_aligned / jacobian_hop_weight: last step's spike (JacZPrev), its noise residual
-        # JacS = z - p (BernP still holds that step's probability here) and the running mean rate JacZM
-        for v, init in (("JacZPrev", 0.0), ("JacS", 0.0), ("JacZM", 0.0)):
+        # JacS = z - p (BernP still holds that step's probability here) and the margin's running mean JacMM
+        for v, init in (("JacZPrev", 0.0), ("JacS", 0.0), ("JacMM", 0.0)):
             model_copy.add_var(v, "scalar", init)
-        model_copy.prepend_sim_code("JacZPrev = JacZ; JacS = JacZ - BernP; JacZM = 0.999f * JacZM + 0.001f * JacZ;")
+        model_copy.prepend_sim_code("JacZPrev = JacZ; JacS = JacZ - BernP;")
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
             "JacCPrev = JacC;"]
+    if hop_ext:   # the running mean of the (non-refractory) margin: the learned hop weight's regression target
+        code += ["if (JacM > -1e8) JacMM = 0.999 * JacMM + 0.001 * JacM;"]
     if source:
         code += ["JacC = JacLOld;"]
         sg = "" if source_gain == 1.0 else f"{float(source_gain)!r} * "

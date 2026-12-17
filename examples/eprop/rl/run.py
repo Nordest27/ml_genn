@@ -805,6 +805,8 @@ def build_compiled_network(connectivity_type="fixed"):
     # on the GPU) no longer overwrite each other's generated code
     import re as _re
     compiled_net = compiler.compile(network, name=model_name(HP))
+    from rl.tools.jac_timing_check import install as _jac_timing   # RL_JAC_TIMING: device check of the flip timing
+    _jac_timing(compiled_net)
     compiled_net.pivot_shadow_pairs = list(getattr(compiler, "pivot_shadow_pairs", []))   # relevance_pivot_channel shadow
     if HP["memory_report"]:
         from rl.utils import genn_memory

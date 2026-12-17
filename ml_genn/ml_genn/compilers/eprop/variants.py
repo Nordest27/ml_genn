@@ -675,8 +675,8 @@ class HiddenRuleConfig:
     jacobian_hop_weight: str = ""    # on a population (2026-12-17, user: "how do I affect this neighbour", forward-only
                                      # synapses): the weight in the flip formula of the synapses INTO it. "": the
                                      # forward weight g; "learn": a per-synapse stand-in What, learned online by NLMS
-                                     # regression of the target's spike (minus its running mean) on psi_k (z_j - p_j), the
-                                     # source's own noise residual (toys/jac_chain_toy.py TOY_DHAT=xlearn); implies
+                                     # regression of the target's pre-noise margin (minus its running mean) on z_j - p_j,
+                                     # the source's own noise residual (toys/jac_chain_toy.py TOY_DHAT=xmlearn); implies
                                      # jacobian_flip_aligned
     jacobian_hop_eta: float = 0.002  # NLMS rate of What
     jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward
