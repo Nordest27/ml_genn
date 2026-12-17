@@ -601,15 +601,13 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
             pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr if source_gain == 1.0 else f'{float(source_gain)!r} * ({expr})'}; {zbar} }}"
     model_copy.prepend_sim_code(pre)
     if hop_ext:   # jacobian_flip_aligned / jacobian_hop_weight: last step's spike (JacZPrev), its noise residual
-        # JacS = z - p (BernP still holds that step's probability here) and the margin's running mean JacMM
-        for v, init in (("JacZPrev", 0.0), ("JacS", 0.0), ("JacMM", 0.0)):
+        # JacS = z - p (BernP still holds that step's probability here)
+        for v, init in (("JacZPrev", 0.0), ("JacS", 0.0)):
             model_copy.add_var(v, "scalar", init)
         model_copy.prepend_sim_code("JacZPrev = JacZ; JacS = JacZ - BernP;")
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
             "JacCPrev = JacC;"]
-    if hop_ext:   # the running mean of the (non-refractory) margin: the learned hop weight's regression target
-        code += ["if (JacM > -1e8) JacMM = 0.999 * JacMM + 0.001 * JacM;"]
     if source:
         code += ["JacC = JacLOld;"]
         sg = "" if source_gain == 1.0 else f"{float(source_gain)!r} * "
@@ -665,6 +663,18 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
                  "JacC = ISynC;"] + _credit_send(credit_clip, credit_norm) + ["JacBack = ISynJ;", "JacNLPrev = JacNL;", "JacNL = ISynNL;",
                  "PG = JacBack;" if credit == "back" else "PG = JacC;"]
     model_copy.append_sim_code("\n".join(code))
+
+
+def add_hop_input(model_copy):
+    """jacobian_hop_weight "learn" (2026-12-17): JacIn = the synaptic input of this step (Isyn, plus ISynInh when
+    inhibition has its own channel), JacInM its running mean. The input holds w_kj z_j(s-1) exactly, without the
+    membrane's memory, noise, reset or adaptation (the regression target of What; the margin was dominated by its own
+    history on the device: corr(What, w) ~ 0)."""
+    names = [v[0] for v in model_copy.model.get("additional_input_vars", [])]
+    inp = "Isyn + ISynInh" if "ISynInh" in names else "Isyn"
+    model_copy.add_var("JacIn", "scalar", 0.0)
+    model_copy.add_var("JacInM", "scalar", 0.0)
+    model_copy.append_sim_code(f"JacIn = {inp};\nJacInM = 0.999 * JacInM + 0.001 * JacIn;")
 
 
 def add_jacobian_predict(model_copy, weight, tau, eta, relay, task=1.0):

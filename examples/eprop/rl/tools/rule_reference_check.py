@@ -82,6 +82,8 @@ class RefCheck:
         self.err = defaultdict(lambda: [0.0, 0.0])   # (check) -> [sum sq err, sum sq ref]
         self.skipped = set()
         self.resets = defaultdict(int)
+        self._done = set()
+        self.fits = {}
         print(f"[ref] checking {len(self.groups)} synapse groups over {self.steps} steps", flush=True)
 
     # ---- constants from the populations / rules (not from the generated code)
@@ -108,8 +110,8 @@ class RefCheck:
         s = {"pop": {}, "syn": {}}
         for pop, gp in self.pops.items():
             d = {"z": self._spikes(pop, gp)}
-            for k in ("Beta", "PG", "Noise1", "NoiseAmp", "PoolNoise", "JacM", "JacSig", "JacC", "JacCs", "JacBack",
-                      "JacL", "JacCPrev", "BernP", "JacS", "JacMM"):
+            for k in ("V", "A", "RefracTime", "Beta", "PG", "Noise1", "NoiseAmp", "PoolNoise", "JacM", "JacSig", "JacC", "JacCs", "JacBack",
+                      "JacL", "JacCPrev", "BernP", "JacS", "JacIn", "JacInM"):
                 if k in gp.vars:
                     d[k] = _arr(gp.vars[k])
             s["pop"][pop] = d
@@ -144,11 +146,33 @@ class RefCheck:
         self.skipped.add(f"{g.name}: {kind} {k} not readable (fused)")
         return None
 
-    def _acc(self, key, ref_al, ref_st, dev):
+    def _fit(self, key, old, drive, dev):
+        """RL_REF_DIAG: least squares dev = a old + b drive over the run (a: the decay actually used, b: the drive's
+        factor) - for a mismatch that does not depend on the pairing"""
+        if not os.environ.get("RL_REF_DIAG") or not np.any(dev) or self._is_reset(dev, [drive]):
+            return
+        f = self.fits.setdefault(key, np.zeros((2, 3)))
+        A = np.stack([old, drive], 1)
+        f[:, :2] += A.T @ A
+        f[:, 2] += A.T @ dev
+
+    @staticmethod
+    def _is_reset(dev, drives):
+        """a trace reset (episode end) zeroed the trace before this step's drive was added: dev == drive alone"""
+        if drives is None:
+            return False
+        dev = np.asarray(dev, float)
+        n = float(np.sum(dev ** 2))
+        return n > 0 and any(float(np.sum((dev - np.broadcast_to(d, dev.shape)) ** 2)) < 1e-10 * n for d in drives)
+
+    def _acc(self, key, ref_al, ref_st, dev, drives=None):
         ref_al = np.broadcast_to(ref_al, np.shape(dev)).astype(float)
         ref_st = np.broadcast_to(ref_st, np.shape(dev)).astype(float)
         if not np.any(dev) and np.any(ref_al) and np.any(ref_st):   # an episode-end trace reset zeroed it
             self.resets[key] += 1
+            return
+        if self._is_reset(dev, drives):
+            self.resets[key + " (reset, then drive)"] += 1
             return
         e = self.err[key]
         for i, ref in enumerate((ref_al, ref_st)):
@@ -159,19 +183,19 @@ class RefCheck:
         if not self.ready:
             self._setup()
         snap = self._snap()
-        # presynaptic traces rebuilt from the spikes: zb[pop] = (zbar(s-1), zbar(s)) after this step
-        for pop, d in snap["pop"].items():
-            if d["z"] is None:
+        # presynaptic traces rebuilt from the spikes, one per (source, target leak): zbar[(pop, alpha)] =
+        # (zbar(s-1), zbar(s)) after this step (a trace decays with its TARGET's membrane leak)
+        for g in self.groups:
+            z = snap["pop"][g.src]["z"]
+            if z is None:
                 continue
-            a = None
-            for g in self.groups:
-                if g.src is pop:
-                    a = self._alpha(g.tgt)
-                    break
-            if a is None:
+            key = (g.src, self._alpha(g.tgt))
+            if key in self._done:
                 continue
-            prev = self.zbar.get(pop, (np.zeros_like(d["z"]), np.zeros_like(d["z"])))[1]
-            self.zbar[pop] = (prev, a * prev + d["z"])
+            self._done.add(key)
+            prev = self.zbar.get(key, (np.zeros_like(z), np.zeros_like(z)))[1]
+            self.zbar[key] = (prev, key[1] * prev + z)
+        self._done = set()
         snap["zbar"] = dict(self.zbar)
         self.hist.append(snap)
         self.hist = self.hist[-3:]
@@ -198,21 +222,34 @@ class RefCheck:
         for g in self.groups:
             d1, d0 = s1["syn"][g.name], s0["syn"][g.name]
             post1 = s1["pop"][g.tgt]
-            if g.src not in s1["zbar"]:
+            key = (g.src, self._alpha(g.tgt))
+            if key not in s1["zbar"] or key not in s0["zbar"]:
                 self.skipped.add(f"{g.name}: no spikes of the source")
                 continue
-            zb_al = s1["zbar"][g.src][0][g.pre]      # zbar(s-1)
-            zb_st = s1["zbar"][g.src][1][g.pre]      # zbar(s)
+            zb_al = s1["zbar"][key][0][g.pre]      # zbar(s-1)
+            zb_st = s1["zbar"][key][1][g.pre]      # zbar(s)
             # the device's own trace variables against the rebuilt trace (after step s+1 they hold zbar(s+1) /
             # zbar(s): the decay and the spike of neuron update s+1)
             if "pre_ZFilter" in d0:
-                self._acc(f"{g.name} ZFilter", s0["zbar"][g.src][1], s0["zbar"][g.src][1], d0["pre_ZFilter"])
+                self._acc(f"{g.name} ZFilter", s0["zbar"][key][1], s0["zbar"][key][1], d0["pre_ZFilter"])
             if "pre_ZFilterPrev" in d0:
-                self._acc(f"{g.name} ZFilterPrev", s0["zbar"][g.src][0], s0["zbar"][g.src][1], d0["pre_ZFilterPrev"])
+                self._acc(f"{g.name} ZFilterPrev", s0["zbar"][key][0], s0["zbar"][key][1], d0["pre_ZFilterPrev"])
             lam = self._lambda(g.tgt)
             alpha, rho = self._alpha(g.tgt), self._rho(g.tgt)
             psi = d1.get("post_Psi")
             psi = psi[g.post] if psi is not None else None
+            if psi is not None and "V" in post1 and "A" in post1 and post1["z"] is not None:
+                # e-prop's pseudo-derivative from the membrane BEFORE the reset of update s (reset: V -= v_thresh,
+                # A += 1), 0 while refractory: psi = 0.3 / v_th max(0, 1 - |V - (v_th + Beta A)| / v_th)
+                nrn = g.tgt.neuron
+                vth = float(nrn.v_thresh)
+                z = post1["z"]
+                vpre = post1["V"] + vth * z
+                apre = post1["A"] - z
+                bt = post1["Beta"] if "Beta" in post1 else float(getattr(nrn, "beta", 0.0))
+                refr = (post1["RefracTime"] > 0) & (z == 0) if "RefracTime" in post1 else np.zeros_like(z, bool)
+                ps = np.where(refr, 0.0, 0.3 / vth * np.maximum(0.0, 1.0 - np.abs(vpre - (vth + bt * apre)) / vth))
+                self._acc(f"{g.tgt.name} Psi (pseudo-derivative of V(s))", ps[g.post], ps[g.post], psi)
             beta = post1["Beta"][g.post] if "Beta" in post1 else 0.0
             if psi is not None and "epsilonA" in d1:
                 ea = d1["epsilonA"]
@@ -228,8 +265,9 @@ class RefCheck:
                     self._acc(f"{g.name} eFiltered", ef[0], ef[1], d0["eFiltered"])
                     if "RLTrace" in d1 and "PG" in post1:
                         pg = post1["PG"][g.post]
+                        self._fit(f"{g.name} RLTrace", d1["RLTrace"], ef[0] * pg, d0["RLTrace"])
                         self._acc(f"{g.name} RLTrace", lam * d1["RLTrace"] + ef[0] * pg,
-                                  lam * d1["RLTrace"] + ef[1] * pg, d0["RLTrace"])
+                                  lam * d1["RLTrace"] + ef[1] * pg, d0["RLTrace"], drives=[ef[0] * pg, ef[1] * pg])
                         if os.environ.get("RL_REF_DIAG"):   # which step's PG the device used
                             for nm, sx in (("PG(s-1)", s2), ("PG(s+1)", s0)):
                                 pgx = sx["pop"][g.tgt]["PG"][g.post]
@@ -270,13 +308,16 @@ class RefCheck:
                 # spikes up to s-1, its gradient is zbar(s-1) (decaying with the readout's leak)
                 if g.name.endswith("value_feedback"):
                     lr_ = float(self.comp.gamma_lambda)
+                    self._fit(f"{g.name} RLTrace (value readout)", d1["RLTrace"], -zb_al, d0["RLTrace"])
+                    self._fit(f"{g.name} RLTrace (value readout, zbar(s))", d1["RLTrace"], -zb_st, d0["RLTrace"])
                     self._acc(f"{g.name} RLTrace (value readout)", *[lr_ * d1["RLTrace"] - zb for zb in (zb_al, zb_st)],
-                              d0["RLTrace"])
+                              d0["RLTrace"], drives=[-zb_al, -zb_st])
                 elif g.name.endswith("policy_feedback") and "PG" in post1:
                     lr_ = float(self.comp.readout_td_lambda)
                     pgr = post1["PG"][g.post]
                     self._acc(f"{g.name} RLTrace (policy readout)",
-                              *[lr_ * d1["RLTrace"] + zb * pgr for zb in (zb_al, zb_st)], d0["RLTrace"])
+                              *[lr_ * d1["RLTrace"] + zb * pgr for zb in (zb_al, zb_st)], d0["RLTrace"],
+                              drives=[zb_al * pgr, zb_st * pgr])
                 else:
                     self.skipped.add(f"{g.name}: RLTrace of an unknown readout model")
             if "RLHebbTrace" in d1 and "post_HebbZ" in d1 and "post_HebbMean" in d1:
@@ -297,18 +338,16 @@ class RefCheck:
         M, sig = t1["JacM"][g.post], t1["JacSig"][g.post]
         w = s1["syn"][g.name].get("g")
         if "What" in s1["syn"][g.name]:   # learned first (same synapse step), then used
-            if "JacS" not in p1 or "JacMM" not in t1:
+            if "JacS" not in p1 or "JacIn" not in t1:
                 return
             if "BernP" in s2["pop"][g.src]:   # JacS after update s = z(s-1) - BernP(s-1)
                 self._acc(f"{g.src.name} JacS", s2["pop"][g.src]["z"] - s2["pop"][g.src]["BernP"],
                           s1["pop"][g.src]["z"] - s1["pop"][g.src]["BernP"], p1["JacS"])
             d1, d0 = s1["syn"][g.name], s0["syn"][g.name]
             x = p1["JacS"][g.pre]
-            ok = M > -1e8
-            wx2 = np.where(ok, 0.999 * d1["WX2"] + 0.001 * x * x, d1["WX2"])
+            wx2 = 0.999 * d1["WX2"] + 0.001 * x * x
             eta = float(self.comp.rule_for(g.tgt).jacobian_hop_eta)
-            w = np.where(ok, d1["What"] + eta * ((M - t1["JacMM"][g.post]) - d1["What"] * x) * x / (wx2 + 1e-6),
-                         d1["What"])
+            w = d1["What"] + eta * ((t1["JacIn"][g.post] - t1["JacInM"][g.post]) - d1["What"] * x) * x / (wx2 + 1e-6)
             self._acc(f"{g.name} What", w, w, d0["What"])
         if w is None:
             return
@@ -351,6 +390,12 @@ class RefCheck:
             n = sum(nrm) + 1e-300
             worst = max(worst, ea / n)
             print(f"[ref] {k:60s} {ea / n:10.3e} | {es / n:10.3e}", flush=True)
+        for k, f in sorted(self.fits.items()):
+            try:
+                ab = np.linalg.solve(f[:, :2] + 1e-30 * np.eye(2), f[:, 2])
+                print(f"[ref] fit {k:60s} decay {ab[0]:.6f}  drive x {ab[1]:.4f}", flush=True)
+            except np.linalg.LinAlgError:
+                pass
         if self.resets:
             print(f"[ref] steps skipped as trace resets: {dict(self.resets)}", flush=True)
         for s in sorted(self.skipped):

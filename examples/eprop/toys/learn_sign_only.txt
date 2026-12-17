@@ -140,3 +140,138 @@ frozen   jac  -0.09->-0.18+-0.08  +0.13->+0.07+-0.17  +0.13->+0.19+-0.07  +0.12-
 frozen   fa   +0.02->-0.01+-0.03  +0.01->-0.06+-0.03  +0.05->+0.07+-0.02  -0.00->-0.06+-0.04  +0.06->+0.05+-0.02
 
 done
+## plastic all  TOY_DHAT=xsign
+[done] L 4 fbl seed 1: acc last 20% 0.980  (1/6)
+[done] L 4 fbl seed 0: acc last 20% 0.983  (2/6)
+[done] L 4 fbl seed 2: acc last 20% 0.983  (3/6)
+[done] L 8 fbl seed 0: acc last 20% 0.955  (4/6)
+[done] L 8 fbl seed 1: acc last 20% 0.956  (5/6)
+[done] L 8 fbl seed 2: acc last 20% 0.964  (6/6)
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.194+-0.017 -> 0.017+-0.001   acc 0.432+-0.028 -> 0.982+-0.001   rate 0.327+-0.001
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+fbl      jac  +0.29->+0.48+-0.05  +0.31->+0.55+-0.04  +0.19->+0.51+-0.07  +0.96->+0.93+-0.02
+fbl      fa   -0.00->-0.01+-0.03  -0.00->+0.03+-0.00  +0.04->-0.02+-0.01  +0.03->+0.05+-0.05
+fbl      online +0.22->+0.27+-0.10  +0.15->+0.32+-0.03  +0.22->+0.24+-0.01  +0.61->+0.64+-0.01
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.208+-0.008 -> 0.031+-0.002   acc 0.362+-0.000 -> 0.958+-0.003   rate 0.316+-0.017
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+fbl      jac  +0.13->+0.32+-0.15  +0.17->+0.25+-0.16  +0.15->+0.37+-0.03  +0.13->+0.60+-0.08  +0.89->+0.89+-0.05
+fbl      fa   -0.03->-0.06+-0.03  +0.07->+0.05+-0.01  +0.07->-0.04+-0.01  -0.01->-0.07+-0.03  +0.06->+0.02+-0.02
+fbl      online +0.35->+0.08+-0.14  +0.03->+0.07+-0.07  +0.16->+0.18+-0.07  +0.32->+0.41+-0.04  +0.63->+0.70+-0.04
+
+## plastic low  TOY_DHAT=xsign
+[done] L 4 fbl seed 2: acc last 20% 0.704  (1/6)
+[done] L 4 fbl seed 1: acc last 20% 0.593  (2/6)
+[done] L 4 fbl seed 0: acc last 20% 0.697  (3/6)
+[done] L 8 fbl seed 1: acc last 20% 0.533  (4/6)
+[done] L 8 fbl seed 0: acc last 20% 0.505  (5/6)
+[done] L 8 fbl seed 2: acc last 20% 0.504  (6/6)
+learning toy  seeds 3  steps 20000  eta 0.01  plastic low  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.206+-0.017 -> 0.145+-0.011   acc 0.405+-0.019 -> 0.665+-0.036   rate 0.310+-0.011
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+fbl      jac  +0.07->+0.11+-0.09  +0.11->+0.15+-0.10  +0.14->+0.21+-0.08  +0.94->+0.88+-0.04
+fbl      fa   +0.03->-0.00+-0.01  -0.05->-0.07+-0.01  -0.00->+0.02+-0.04  +0.02->+0.03+-0.05
+fbl      online +0.11->+0.08+-0.10  +0.03->+0.02+-0.08  +0.09->+0.13+-0.02  +0.59->+0.63+-0.03
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.221+-0.011 -> 0.164+-0.005   acc 0.335+-0.003 -> 0.514+-0.009   rate 0.299+-0.017
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+fbl      jac  -0.08->-0.07+-0.16  +0.01->+0.27+-0.05  +0.09->+0.10+-0.12  +0.16->+0.26+-0.10  +0.94->+0.93+-0.02
+fbl      fa   +0.02->-0.03+-0.03  +0.05->-0.00+-0.02  +0.12->+0.03+-0.03  -0.05->+0.04+-0.02  +0.07->+0.02+-0.03
+fbl      online +0.12->-0.01+-0.12  -0.00->+0.18+-0.05  -0.03->+0.19+-0.10  +0.21->+0.15+-0.08  +0.65->+0.72+-0.03
+
+# 2026-12-17 learned stand-in weight What (NLMS on the source's noise residual), exact flip formula; xmlearn / xmlearnsign: What from the margin regression, xlearn: from the spike regression
+## plastic all  TOY_DHAT=xmlearn
+    corr(What, W) per connection: +0.97 +0.94 +1.00 +0.98 +0.90 +0.95 +0.99 +0.98 +0.91 +0.95 +0.99 +0.98 +0.93 +0.93 +0.99
+[done] L 4 fbl seed 1: acc last 20% 0.977  (1/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.99 +0.99 +0.86 +0.95 +1.00 +0.99 +0.93 +0.96 +1.00 +0.98 +0.95 +0.96 +0.99
+[done] L 4 fbl seed 2: acc last 20% 0.982  (2/6)
+    corr(What, W) per connection: +0.96 +0.95 +0.99 +0.98 +0.87 +0.94 +0.99 +0.98 +0.94 +0.95 +1.00 +0.98 +0.93 +0.93 +0.99
+[done] L 4 fbl seed 0: acc last 20% 0.982  (3/6)
+    corr(What, W) per connection: +0.97 +0.96 +1.00 +0.99 +0.86 +0.90 +0.99 +0.97 +0.83 +0.93 +0.99 +0.97 +0.89 +0.90 +0.99 +0.96 +0.80 +0.89 +0.99 +0.96 +0.74 +0.88 +0.99 +0.96 +0.87 +0.95 +1.00 +0.98 +0.94 +0.96 +0.99
+[done] L 8 fbl seed 1: acc last 20% 0.964  (4/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.99 +0.98 +0.90 +0.93 +0.99 +0.98 +0.81 +0.91 +0.99 +0.96 +0.80 +0.87 +0.99 +0.95 +0.83 +0.90 +0.98 +0.97 +0.80 +0.94 +0.99 +0.98 +0.91 +0.95 +1.00 +0.98 +0.93 +0.94 +0.99
+[done] L 8 fbl seed 0: acc last 20% 0.967  (5/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.99 +0.98 +0.90 +0.93 +0.99 +0.97 +0.85 +0.94 +0.99 +0.97 +0.80 +0.90 +0.99 +0.96 +0.80 +0.89 +0.96 +0.95 +0.81 +0.95 +1.00 +0.98 +0.88 +0.96 +1.00 +0.99 +0.92 +0.94 +1.00
+[done] L 8 fbl seed 2: acc last 20% 0.958  (6/6)
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.184+-0.017 -> 0.018+-0.001   acc 0.460+-0.030 -> 0.980+-0.002   rate 0.271+-0.019
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+fbl      jac  +0.25->+0.40+-0.09  +0.32->+0.68+-0.06  +0.17->+0.52+-0.02  +0.96->+0.94+-0.00
+fbl      fa   +0.02->-0.00+-0.04  -0.05->+0.01+-0.02  +0.03->+0.03+-0.03  +0.04->+0.05+-0.08
+fbl      online +0.29->+0.52+-0.09  +0.23->+0.67+-0.05  +0.42->+0.48+-0.08  +0.76->+0.89+-0.01
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.201+-0.008 -> 0.028+-0.001   acc 0.376+-0.002 -> 0.963+-0.003   rate 0.285+-0.015
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+fbl      jac  +0.03->+0.24+-0.11  +0.21->+0.37+-0.19  +0.10->+0.30+-0.04  +0.16->+0.54+-0.09  +0.92->+0.88+-0.05
+fbl      fa   -0.02->-0.05+-0.03  +0.02->+0.02+-0.04  +0.10->+0.02+-0.01  -0.00->-0.04+-0.03  +0.05->+0.05+-0.03
+fbl      online +0.29->+0.34+-0.13  +0.18->+0.30+-0.12  +0.18->+0.23+-0.06  +0.37->+0.55+-0.03  +0.80->+0.85+-0.05
+
+## plastic all  TOY_DHAT=xmlearnsign
+    corr(What, W) per connection: +0.96 +0.95 +0.99 +0.98 +0.89 +0.94 +0.96 +0.98 +0.82 +0.93 +1.00 +0.97 +0.91 +0.94 +1.00
+[done] L 4 fbl seed 1: acc last 20% 0.979  (1/6)
+    corr(What, W) per connection: +0.96 +0.95 +0.99 +0.98 +0.82 +0.94 +0.99 +0.98 +0.86 +0.96 +1.00 +0.98 +0.93 +0.93 +0.99
+[done] L 4 fbl seed 0: acc last 20% 0.982  (2/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.99 +0.99 +0.88 +0.96 +0.99 +0.98 +0.88 +0.95 +0.99 +0.98 +0.95 +0.96 +1.00
+[done] L 4 fbl seed 2: acc last 20% 0.982  (3/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.99 +0.98 +0.88 +0.91 +0.99 +0.97 +0.85 +0.91 +0.99 +0.97 +0.92 +0.93 +0.98 +0.97 +0.83 +0.90 +0.98 +0.96 +0.82 +0.89 +0.97 +0.96 +0.90 +0.96 +1.00 +0.98 +0.93 +0.95 +0.99
+[done] L 8 fbl seed 1: acc last 20% 0.958  (4/6)
+    corr(What, W) per connection: +0.97 +0.96 +0.98 +0.98 +0.89 +0.90 +0.99 +0.95 +0.88 +0.91 +0.99 +0.97 +0.83 +0.89 +0.97 +0.96 +0.74 +0.86 +0.99 +0.95 +0.72 +0.84 +0.95 +0.96 +0.77 +0.95 +0.99 +0.98 +0.89 +0.96 +1.00
+[done] L 8 fbl seed 2: acc last 20% 0.965  (5/6)
+    corr(What, W) per connection: +0.96 +0.95 +0.99 +0.98 +0.85 +0.90 +0.99 +0.97 +0.84 +0.92 +0.99 +0.97 +0.90 +0.91 +0.99 +0.97 +0.75 +0.84 +0.98 +0.95 +0.79 +0.89 +0.97 +0.97 +0.85 +0.94 +1.00 +0.97 +0.90 +0.94 +1.00
+[done] L 8 fbl seed 0: acc last 20% 0.963  (6/6)
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.189+-0.017 -> 0.017+-0.001   acc 0.448+-0.029 -> 0.981+-0.001   rate 0.284+-0.016
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+fbl      jac  +0.26->+0.56+-0.08  +0.30->+0.40+-0.23  +0.21->+0.43+-0.07  +0.97->+0.93+-0.02
+fbl      fa   -0.01->-0.01+-0.04  -0.00->+0.03+-0.03  +0.05->-0.03+-0.02  +0.03->+0.03+-0.07
+fbl      online +0.29->+0.34+-0.04  +0.18->+0.31+-0.12  +0.21->+0.24+-0.04  +0.81->+0.89+-0.01
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.205+-0.008 -> 0.029+-0.001   acc 0.369+-0.002 -> 0.962+-0.002   rate 0.347+-0.007
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+fbl      jac  +0.01->+0.24+-0.11  +0.27->+0.13+-0.05  +0.18->+0.24+-0.10  +0.24->+0.53+-0.09  +0.88->+0.93+-0.02
+fbl      fa   -0.04->-0.02+-0.04  +0.03->-0.00+-0.03  +0.10->-0.01+-0.03  +0.01->+0.01+-0.04  +0.07->+0.03+-0.02
+fbl      online +0.28->+0.21+-0.07  +0.19->+0.04+-0.10  +0.18->+0.15+-0.09  +0.44->+0.31+-0.08  +0.76->+0.84+-0.04
+
+## plastic all  TOY_DHAT=xlearn
+    corr(What, W) per connection: +0.19 +0.64 +0.26 +0.50 +0.07 +0.42 +0.21 +0.47 +0.08 +0.41 +0.28 +0.44 -0.01 +0.53 +0.23
+[done] L 4 fbl seed 1: acc last 20% 0.959  (1/6)
+    corr(What, W) per connection: +0.10 +0.75 +0.31 +0.49 +0.02 +0.62 +0.35 +0.53 +0.14 +0.45 +0.33 +0.39 +0.02 +0.52 +0.25
+[done] L 4 fbl seed 2: acc last 20% 0.970  (2/6)
+    corr(What, W) per connection: +0.02 +0.67 +0.31 +0.47 -0.07 +0.63 +0.28 +0.46 +0.19 +0.55 +0.18 +0.44 -0.04 +0.44 +0.19
+[done] L 4 fbl seed 0: acc last 20% 0.977  (3/6)
+    corr(What, W) per connection: +0.21 +0.54 +0.25 +0.37 +0.04 +0.51 +0.29 +0.38 +0.01 +0.40 +0.27 +0.44 -0.01 +0.34 +0.26 +0.31 +0.13 +0.45 +0.27 +0.29 -0.05 +0.49 +0.27 +0.33 +0.10 +0.33 +0.22 +0.43 +0.12 +0.38 +0.25
+[done] L 8 fbl seed 2: acc last 20% 0.760  (4/6)
+    corr(What, W) per connection: +0.22 +0.48 +0.26 +0.37 +0.05 +0.43 +0.28 +0.34 +0.09 +0.33 +0.33 +0.49 +0.11 +0.33 +0.31 +0.43 -0.07 +0.51 +0.25 +0.35 -0.01 +0.50 +0.20 +0.36 -0.08 +0.51 +0.06 +0.35 -0.13 +0.47 +0.11
+[done] L 8 fbl seed 1: acc last 20% 0.889  (5/6)
+    corr(What, W) per connection: +0.11 +0.76 +0.35 +0.57 -0.01 +0.61 +0.25 +0.63 +0.06 +0.56 +0.28 +0.58 -0.03 +0.54 +0.29 +0.51 +0.07 +0.35 +0.20 +0.45 +0.08 +0.51 +0.24 +0.40 +0.04 +0.46 +0.21 +0.48 +0.19 +0.32 +0.28
+[done] L 8 fbl seed 0: acc last 20% 0.823  (6/6)
+learning toy  seeds 3  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.188+-0.017 -> 0.027+-0.004   acc 0.449+-0.029 -> 0.969+-0.005   rate 0.248+-0.019
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L3 L4
+fbl      jac  +0.25->+0.62+-0.09  +0.29->+0.57+-0.04  +0.13->+0.53+-0.02  +0.96->+0.93+-0.02
+fbl      fa   +0.02->-0.03+-0.04  -0.01->+0.02+-0.01  +0.05->+0.00+-0.04  +0.02->+0.03+-0.06
+fbl      online +0.11->+0.23+-0.19  +0.11->+0.13+-0.05  +0.20->+0.23+-0.02  +0.80->+0.83+-0.02
+
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fbl      loss 0.213+-0.010 -> 0.082+-0.015   acc 0.348+-0.005 -> 0.824+-0.037   rate 0.258+-0.014
+cosine with the truth, first third of evals -> last third, per E layer L1 L2 L4 L6 L8
+fbl      jac  -0.10->+0.52+-0.13  +0.17->+0.20+-0.14  +0.06->+0.56+-0.08  +0.19->+0.56+-0.04  +0.91->+0.92+-0.05
+fbl      fa   -0.00->-0.06+-0.05  +0.02->-0.01+-0.04  +0.10->+0.11+-0.02  -0.02->-0.00+-0.04  +0.06->+0.03+-0.03
+fbl      online -0.09->-0.04+-0.04  +0.05->-0.04+-0.05  +0.05->+0.05+-0.02  +0.10->+0.18+-0.05  +0.80->+0.90+-0.05
+
+## plastic low  TOY_DHAT=xmlearn

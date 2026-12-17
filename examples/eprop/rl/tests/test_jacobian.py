@@ -231,7 +231,7 @@ def test_hop_weight_synapse_code(hop, aligned):
     if hop == "learn":
         assert "What * (1.0 - JacZPrev_pre)" in code and "What +=" in code
         assert {"JacS_pre", "JacZPrev_pre"} <= set(wum.pre_neuron_var_refs)
-        assert "JacMM_post" in wum.post_neuron_var_refs and "(JacM_post - JacMM_post)" in code
+        assert {"JacIn_post", "JacInM_post"} <= set(wum.post_neuron_var_refs) and "(JacIn_post - JacInM_post)" in code
     else:
         assert "g * (1.0 - JacZPrev_pre)" in code and "What" not in code
 
@@ -240,8 +240,7 @@ def test_hop_ext_neuron_code():
     from ml_genn.compilers.eprop.neuron_logic import add_jacobian
     m = _M()
     add_jacobian(m, source=False, hop_ext=True)
-    assert {"JacZPrev", "JacS", "JacMM"} <= set(m.vars)
-    assert "if (JacM > -1e8) JacMM = 0.999 * JacMM + 0.001 * JacM;" in m.code
+    assert {"JacZPrev", "JacS"} <= set(m.vars)
     # prepended after "JacZ = 0.0;" (the stub appends prepends; the real model puts the later one first), so it
     # reads last step's JacZ / BernP before they are reset
     assert m.pre.index("JacZ = 0.0;") < m.pre.index("JacZPrev = JacZ; JacS = JacZ - BernP;")
@@ -253,34 +252,30 @@ def test_hop_validation():
         _rule({**BASE, "jacobian_hop_weight": "sign"})
 
 
-@pytest.mark.parametrize("g", [0.3, -0.4, 1.5])
-def test_learned_hop_weight_converges_under_genn_order(g):
-    """emulates GeNN's step (synapse update, then neuron update) with the generated arithmetic: k's pre-noise margin
-    leaks (V = 0.9 V + input), holds g z_j of the step before plus its own drive, and is undefined while refractory;
-    the synapse's What (NLMS of the margin minus its mean on z_j - p_j, the source's residual of the step before)
-    converges to g, also for |g| above the noise scale"""
+@pytest.mark.parametrize("g,rate,eta", [(0.3, 0.3, 0.002), (-0.4, 0.3, 0.002), (1.5, 0.3, 0.002), (0.05, 0.03, 2e-5)])
+def test_learned_hop_weight_converges_under_genn_order(g, rate, eta):
+    """emulates GeNN's step (synapse update, then neuron update) with the generated arithmetic: k's synaptic input of
+    update s holds g z_j(s-1) plus 100 other sources' input; the synapse's What (NLMS of the input minus its mean on
+    z_j - p_j, the source's residual of the step before) converges to g, also at a low source rate with a weight
+    small next to the other input (the device's regime)"""
     import numpy as np
     rng = np.random.default_rng(1)
-    eta = 0.002
     zj = bp_j = js = 0.0                       # source state after the last neuron update
-    v, refr, mk, mm = 0.0, 0, -1e9, 0.0        # target
+    inp, im = 0.0, 0.0                         # target: synaptic input of its last update and its mean
     what, wx2 = 0.0, 1e-3
-    for _ in range(100000):
+    others_w = rng.normal(0.0, 0.3, 100)
+    tail = []
+    for step in range(600000):
         # synapse update (reads the state of the last neuron update): learn What, deliver j's last spike
-        if mk > -1e8:
-            wx2 = 0.999 * wx2 + 0.001 * js * js
-            what += eta * ((mk - mm) - what * js) * js / (wx2 + 1e-6)
+        wx2 = 0.999 * wx2 + 0.001 * js * js
+        what += eta * ((inp - im) - what * js) * js / (wx2 + 1e-6)
         inflight = zj
-        # neuron update: source (prepended code: residual of its last step), then target
+        # neuron update: source (prepended: residual of its last step), then target (its input of this update)
         js = zj - bp_j
-        pj = rng.uniform(0.1, 0.5)
+        pj = rng.uniform(0.5, 1.5) * rate
         bp_j, zj = pj, float(rng.random() < pj)
-        v = 0.9 * v + g * inflight + rng.normal(0.0, 0.3)
-        refr = max(refr - 1, 0)
-        mk = -1e9 if refr else v - 1.0
-        if mk > -1e8:
-            mm = 0.999 * mm + 0.001 * mk
-        if not refr and v + 0.5 * rng.normal() > 1.0:
-            v -= 1.0
-            refr = 2
-    assert abs(what - g) < 0.1 * abs(g)
+        inp = g * inflight + others_w @ (rng.random(100) < 0.05)
+        im = 0.999 * im + 0.001 * inp
+        if step > 300000 and step % 1000 == 0:
+            tail.append(what)
+    assert abs(np.mean(tail) - g) < max(0.1 * abs(g), 0.01)

@@ -672,6 +672,7 @@ class EPropCompiler(Compiler):
         population (hidden or a source); its own synapses send the backward scalar (_add_jac_back)."""
         n = 0
         self._jac_hop_ext = False
+        self._jac_hop_learn = False
         for c in network.connections:
             if (self.gamma_lambda is None or c.is_feedback
                     or any(getattr(c, a, False) for a in self._SPECIAL_CONNS)):
@@ -683,7 +684,9 @@ class EPropCompiler(Compiler):
                 c.jac_back = True
                 n += 1
                 if rt.jacobian_flip_aligned or rt.jacobian_hop_weight:
-                    self._jac_hop_ext = True   # every jacobian neuron keeps its last spike, residual and mean rate
+                    self._jac_hop_ext = True   # every jacobian neuron keeps its last spike and residual
+                if rt.jacobian_hop_weight == "learn":
+                    self._jac_hop_learn = True   # every jacobian neuron records its synaptic input
         if n:
             print(f"[jac_back] {n} forward connections send the backward scalar")
 
@@ -725,20 +728,23 @@ class EPropCompiler(Compiler):
         else:
             wum.add_pre_neuron_var_ref("JacZ_pre", "scalar", "JacZ")
         if hop == "learn":
-            # What: NLMS regression of the target's pre-noise margin (minus its running mean) on the source's noise
-            # residual z_j - p_j of the step before (the spike that is in this margin): the margin holds w z_j exactly,
-            # so the slope is w (toys/jac_chain_toy.py TOY_DHAT=xmlearn: corr(What, w) 1.00; regressing the target's
-            # spike on psi_k (z_j - p_j) instead saturated at ~0.85). Refractory targets (no margin) are skipped.
-            # WX2: the running mean of x^2
+            # What: NLMS regression of the target's synaptic input (minus its running mean) on the source's noise
+            # residual z_j - p_j of the step before (the spike that is in this input): the input holds w z_j exactly,
+            # so the slope is w (toys/jac_chain_toy.py TOY_DHAT=xmlearn, where the margin has no memory: corr 1.00;
+            # regressing the target's spike on psi_k (z_j - p_j) instead saturated at ~0.85). WX2: running mean of x^2
             wum.var_vals = dict(wum.var_vals)
             wum.add_var("What", "scalar", 0.0)
             wum.add_var("WX2", "scalar", 1e-3)
             wum.add_pre_neuron_var_ref("JacS_pre", "scalar", "JacS")
-            wum.add_post_neuron_var_ref("JacMM_post", "scalar", "JacMM")
+            wum.add_post_neuron_var_ref("JacIn_post", "scalar", "JacIn")
+            wum.add_post_neuron_var_ref("JacInM_post", "scalar", "JacInM")
             eta = float(rt.jacobian_hop_eta)
-            learn = ("if (JacM_post > -1e8f) {\n"
+            # regression target: the target's synaptic input of the last update (holds w z_j(s-1) exactly; the
+            # margin's own history drowned the slope on the device). Every step (the input is defined while
+            # refractory too)
+            learn = ("{\n"
                      "WX2 = 0.999f * WX2 + 0.001f * JacS_pre * JacS_pre;\n"
-                     f"What += {eta!r} * ((JacM_post - JacMM_post) - What * JacS_pre) * JacS_pre / (WX2 + 1e-6f);\n"
+                     f"What += {eta!r} * ((JacIn_post - JacInM_post) - What * JacS_pre) * JacS_pre / (WX2 + 1e-6f);\n"
                      "}\n")
             w = "What"
         flip = (learn + "const scalar jr = 0.70710678f / JacSig_post;\n"
@@ -998,6 +1004,9 @@ StepRec[srI + 2] = PrevVal;
                 model_copy.add_additional_input_var("ISynPertEps", "scalar", 0.0)
         elif not isinstance(pop.neuron, Input):
             self._build_hidden_neuron_model(pop, model_copy, compile_state)
+            if getattr(self, "_jac_hop_learn", False) and model_copy.has_var("JacS"):   # learned hop weight: the
+                # step's synaptic input, after every input edit
+                neuron_logic.add_hop_input(model_copy)
         else:
             neuron_logic.add_input_noise_code(model_copy)
 

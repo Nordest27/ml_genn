@@ -684,7 +684,9 @@ class HiddenRuleConfig:
                                      # regression of the target's pre-noise margin (minus its running mean) on z_j - p_j,
                                      # the source's own noise residual (toys/jac_chain_toy.py TOY_DHAT=xmlearn); implies
                                      # jacobian_flip_aligned
-    jacobian_hop_eta: float = 0.002  # NLMS rate of What
+    jacobian_hop_eta: float = 2e-5   # NLMS rate of What (2e-5: unbiased at any rate, spread ~ sqrt(eta); at 3%
+                                     # source rates with 100 other inputs 2e-3 left a spread of 2x the weight, 2e-5
+                                     # 0.2x, settling in ~50k steps)
     jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward
                                      # synapses INTO it hold their flip effect, T <- d T + (1 - d) Delta (per synapse), and send
                                      # T C back instead of Delta C: credit for how the source's recent activity moved
