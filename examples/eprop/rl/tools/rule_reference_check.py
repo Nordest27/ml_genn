@@ -68,8 +68,7 @@ class RefCheck:
         for c, sg in cn.connection_populations.items():
             names = set(sg.vars.keys())
             if names & {"epsilonA", "eFiltered", "RLTrace", "NoiseTrace", "RLNoisePtrace", "RLHebbTrace", "What"} \
-                    or getattr(c, "jac_back", False) or (getattr(c, "is_jac_fb", False) and not c.jac_norm
-                                                         and not getattr(c, "jac_car", False)):
+                    or getattr(c, "jac_back", False) or (getattr(c, "is_jac_fb", False) and not c.jac_norm):
                 if c.source() not in gps or c.target() not in gps:
                     continue
                 self.groups.append(Group(c, sg, gps))
@@ -107,20 +106,21 @@ class RefCheck:
         return None
 
     def _snap(self):
-        s = {"pop": {}, "syn": {}}
+        s = {"pop": {}, "syn": {}, "n": int(self.cn.genn_model.timestep)}
         for pop, gp in self.pops.items():
             d = {"z": self._spikes(pop, gp)}
             for k in ("V", "A", "RefracTime", "Beta", "PG", "Noise1", "NoiseAmp", "PoolNoise", "JacM", "JacSig", "JacC", "JacCs", "JacBack",
-                      "JacL", "JacCPrev", "BernP", "JacS", "JacIn", "JacInM"):
+                      "JacL", "JacCPrev", "JacLOld", "JacLReg", "JacNL", "JacNLPrev", "BernP", "TdE", "PRew", "E", "ValReg", "JacS", "JacIn", "JacInM"):
                 if k in gp.vars:
                     d[k] = _arr(gp.vars[k])
             s["pop"][pop] = d
         for g in self.groups:
             d = {}
             for k in g.vars & {"g", "epsilonA", "eFiltered", "RLTrace", "NoiseTrace", "RLNoisePtrace",
-                               "RLNoiseGtrace", "RLHebbTrace", "What", "WX2", "LogSynSig", "SynSig"}:
+                               "RLNoiseGtrace", "RLHebbTrace", "What", "WX2", "LogSynSig", "SynSig", "DeltaG"}:
                 d[k] = _arr(g.sg.vars[k])
-            for k in g.post_vars & {"Psi", "PsiBar", "HebbZ", "HebbMean"}:
+            for k in g.post_vars & {"Psi", "PsiBar", "HebbZ", "HebbMean", "LocR", "LocMean", "ContrR", "ContrMean",
+                                    "SCZ", "SCZMean", "SCRate", "TdMean", "AbsTd"}:
                 v = self._fused(g, "post_vars", k, g.tgt)
                 if v is not None:
                     d["post_" + k] = v
@@ -143,6 +143,15 @@ class RefCheck:
                 var = getattr(sg, kind).get(k)
                 if var is not None and getattr(var, "_array", None) is not None:
                     return _arr(var)
+        # the owner can be a group the compiler added (not a connection of the network): every GeNN synapse group
+        # with the same source / target neuron group
+        gp = self.cn.neuron_populations[pop]
+        for sg in self.cn.genn_model.synapse_populations.values():
+            if (sg.src if kind == "pre_vars" else sg.trg) is not gp:
+                continue
+            var = getattr(sg, kind).get(k)
+            if var is not None and getattr(var, "_array", None) is not None:
+                return _arr(var)
         self.skipped.add(f"{g.name}: {kind} {k} not readable (fused)")
         return None
 
@@ -209,7 +218,7 @@ class RefCheck:
     def _check(self, s2, s1, s0):
         """s2 / s1 / s0 = the state after steps s-1 / s / s+1. The synapse step s+1 reads s1; what it sends into
         ISynJ / ISynC is consumed by neuron update s+1, so Back and C are compared with s0"""
-        self._flip, self._links = {}, {}
+        self._flip, self._links, self._car = {}, {}, {}
         self._groups_check(s2, s1, s0)
         for pop, (al, st) in self._flip.items():
             if "JacBack" in s0["pop"][pop]:
@@ -217,6 +226,12 @@ class RefCheck:
         for pop, c in self._links.items():
             if "JacC" in s0["pop"][pop]:
                 self._acc(f"{pop.name} C = B L", c, c, s0["pop"][pop]["JacC"])
+        for pop, car in self._car.items():   # relay carrier: L = clip tanh(norm sum / clip)
+            r = self.comp.rule_for(pop)
+            norm = 1.0 if (r.jacobian_relay_pick or r.jacobian_relay_gate) else 1.0 / np.sqrt(max(self._n_in(pop), 1))
+            clip = float(r.jacobian_relay_clip)
+            ref = clip * np.tanh(car * norm / clip) if clip > 0 else car * norm
+            self._acc(f"{pop.name} relay carrier L", ref, ref, s0["pop"][pop]["JacL"])
 
     def _groups_check(self, s2, s1, s0):
         for g in self.groups:
@@ -273,23 +288,28 @@ class RefCheck:
                                 pgx = sx["pop"][g.tgt]["PG"][g.post]
                                 self._acc(f"{g.name} RLTrace with {nm}", lam * d1["RLTrace"] + ef[0] * pgx,
                                           lam * d1["RLTrace"] + ef[0] * pgx, d0["RLTrace"])
-            if "NoiseTrace" in d1:
+            if "NoiseTrace" in d1 and getattr(self.comp.rule_for(g.tgt), "spike_event", False):
+                self.skipped.add(f"{g.name}: NoiseTrace of a spike_event rule (no per-step decay)")
+            elif "NoiseTrace" in d1:
                 r = self.comp.rule_for(g.tgt)
-                sig = (np.exp(float(r.log_syn_sigma) + d1["LogSynSig"]) if "LogSynSig" in d1
-                       else d1.get("SynSig"))
+                # the rule's base: log_syn_sigma (+ log soma_noise_gain at the soma); per synapse a learnable deviation
+                log_sig = float(r.log_syn_sigma) + (float(np.log(r.soma_noise_gain)) if r.noise_site == "soma" else 0.0)
+                sig = (np.exp(log_sig) if getattr(r, "const_syn_sigma", False)
+                       else np.exp(log_sig + d1["LogSynSig"]) if "LogSynSig" in d1 else None)
                 if sig is not None and "Noise1" in s0["pop"][g.tgt]:
                     # the spike of neuron update s+1 is delivered at step s+2; this step delivers z(s) with the
                     # target's noise sample of update s (drawn then, read by the synapse at s+1)
                     zs = s1["pop"][g.src]["z"][g.pre]
-                    if (getattr(r, "pool_noise", False) or getattr(r, "pool_noise_inject", False)) and "PoolNoise" in post1:
-                        # pooled motor rule: the trace holds the pool's shared sample (the transmitted perturbation)
-                        eps = sig * sig * post1["PoolNoise"][g.post] / (post1["NoiseAmp"][g.post] + 1e-12)
-                    elif r.noise_site == "soma" and "NoiseAmp" in post1:
+                    pooled = (getattr(r, "pool_noise", False) or getattr(r, "pool_noise_inject", False)) \
+                        and "PoolNoise" in post1
+                    # pooled motor rule: the trace holds the pool's shared sample (the transmitted perturbation)
+                    n1 = post1["PoolNoise"][g.post] if pooled else post1["Noise1"][g.post]
+                    if r.noise_site == "soma":
                         # soma-noise rule: the synapse records the share of the target's own soma sample it would
                         # have delivered, sigma^2 n / NoiseAmp (variants: synapse-delivered post noise)
-                        eps = sig * sig * post1["Noise1"][g.post] / (post1["NoiseAmp"][g.post] + 1e-12)
+                        eps = sig * sig * n1 / (post1["NoiseAmp"][g.post] + 1e-12)
                     else:
-                        eps = sig * post1["Noise1"][g.post]
+                        eps = sig * n1
                     nt = alpha * d1["NoiseTrace"] + zs * eps
                     self._acc(f"{g.name} NoiseTrace", nt, nt, d0["NoiseTrace"])
                     nxi = (1 - alpha * alpha) * d1["NoiseTrace"] / (sig * sig + 1e-6)
@@ -318,12 +338,26 @@ class RefCheck:
                     self._acc(f"{g.name} RLTrace (policy readout)",
                               *[lr_ * d1["RLTrace"] + zb * pgr for zb in (zb_al, zb_st)], d0["RLTrace"],
                               drives=[zb_al * pgr, zb_st * pgr])
+                elif g.tgt in self.comp.policy_heads and "PG" in post1:   # forward policy readout
+                    lr_ = float(self.comp.readout_td_lambda)
+                    pgr = post1["PG"][g.post]
+                    self._acc(f"{g.name} RLTrace (forward policy readout)",
+                              *[lr_ * d1["RLTrace"] + zb * pgr for zb in (zb_al, zb_st)], d0["RLTrace"],
+                              drives=[zb_al * pgr, zb_st * pgr])
+                elif g.tgt not in self.comp.policy_heads:   # forward value readout: gamma (or value_trace_decay)
+                    vtd = getattr(self.comp, "value_trace_decay", None)
+                    lr_ = float(self.comp.gamma if vtd is None else vtd)
+                    self._acc(f"{g.name} RLTrace (forward value readout)",
+                              *[lr_ * d1["RLTrace"] - zb for zb in (zb_al, zb_st)], d0["RLTrace"],
+                              drives=[-zb_al, -zb_st])
                 else:
                     self.skipped.add(f"{g.name}: RLTrace of an unknown readout model")
             if "RLHebbTrace" in d1 and "post_HebbZ" in d1 and "post_HebbMean" in d1:
                 h = d1["post_HebbZ"][g.post] - d1["post_HebbMean"][g.post]
                 self._acc(f"{g.name} RLHebbTrace", *[lam * d1["RLHebbTrace"] + h * zb for zb in (zb_al, zb_st)],
                           d0["RLHebbTrace"])
+            if "DeltaG" in d1 and "DeltaG" in d0:
+                self._check_delta_g(g, s1, d1, d0, zb_al)
             if getattr(g.c, "jac_back", False):
                 self._check_flip(g, s2, s1, s0)
             if getattr(g.c, "is_jac_fb", False):
@@ -364,24 +398,204 @@ class RefCheck:
         self._flip[g.src][0] += out[0]
         self._flip[g.src][1] += out[1]
 
-    def _check_links(self, g, s2, s1, s0):
-        """feedback links from a source (not relay carriers): C_j(s+1) += B L_m(s); NLMS inputs: the source's JacCPrev
-        holds L(s-1) after update s"""
-        ps1, ps2 = s1["pop"][g.src], s2["pop"][g.src]
-        if "JacL" not in ps1 or "JacCPrev" not in ps1 or "JacBack" in ps1:   # sources only
+    # options of the hidden rule whose DeltaG terms the reference does not model (attribute, value when off)
+    _DG_OFF = (("factor_norm", None), ("split_optimiser", False), ("exact_noise", False), ("route", 0.0),
+               ("homeostat", 0.0), ("surprise_drift", 0.0), ("contrast_drift", 0.0), ("revive", 0.0),
+               ("event_credit", 0.0), ("latch_write", 0.0), ("spike_write", 0.0), ("backprop", 0.0),
+               ("random_walk", 0.0), ("credit", 0.0), ("eprop_center_td", False), ("eprop_center_value", False),
+               ("eprop_broadcast", False), ("score_adaptation", False), ("drift_centre", "psibar"),
+               ("gradient_gate", "psibar"), ("fire_rate_gradient", False), ("vreg_gradient", 0.0),
+               ("spike_cost_abs_td", False), ("spike_cost_band", None), ("noise_adapt", False))
+
+    def _dg_unmodelled(self, r):
+        out = []
+        for a, off in self._DG_OFF:
+            if not hasattr(r, a):
+                continue
+            v = getattr(r, a)
+            if a in ("drift_centre", "gradient_gate"):
+                if v not in (None, "", "psibar", "mean"):
+                    out.append(f"{a}={v}")
+            elif v not in (off, None, 0, 0.0, False, ""):
+                out.append(f"{a}={v}")
+        if getattr(r, "eprop_mod", "td") not in ("td", None, ""):
+            out.append(f"eprop_mod={r.eprop_mod}")
+        loc = getattr(r, "local", None)
+        if loc is not None:
+            for a in ("td_route", "sensitivity", "contrast_critic", "contrast_gate"):
+                v = getattr(loc, a, None)
+                if v not in (None, 0, 0.0, False, ""):
+                    out.append(f"local.{a}={v}")
+        return out
+
+    def _check_delta_g(self, g, s1, d1, d0, zb):
+        """DeltaG(s+1) = DeltaG(s) + sum of coefficient x signal x trace: the traces as they were before this step's
+        update (d1), the signals from the state the synapse step reads (s1), the coefficients from the rule"""
+        post = s1["pop"][g.tgt]
+        get = lambda k: post[k][g.post] if k in post else None
+        zbp = d1.get("pre_ZFilterPrev", zb) if getattr(self.comp.rule_for(g.tgt), "trace_aligned", True) else zb
+        if "epsilonA" not in d1 and "NoiseTrace" not in d1 and "RLNoisePtrace" not in d1:   # readouts
+            E = get("E")
+            if E is None or "RLTrace" not in d1:
+                self.skipped.add(f"{g.name}: DeltaG of an unknown model"); return
+            if g.tgt in self.comp.policy_heads:
+                inc = get("TdE") * d1["RLTrace"] + zb * E
+            else:
+                if get("ValReg") is None:
+                    self.skipped.add(f"{g.name}: DeltaG (no ValReg)"); return
+                inc = d1["RLTrace"] * E + zb * get("ValReg")
+            self._acc(f"{g.name} DeltaG (readout)", d1["DeltaG"] + inc, d1["DeltaG"] + inc, d0["DeltaG"], drives=[inc])
             return
-        B = s1["syn"][g.name]["g"]
-        c = np.zeros(int(np.prod(g.tgt.shape)))
-        np.add.at(c, g.post, B * ps1["JacL"][g.pre])
-        self._links.setdefault(g.tgt, np.zeros_like(c))
-        self._links[g.tgt] += c
-        # the source's chain: JacC(s) = L(s-1), JacCPrev(s) = JacC(s-1) = L(s-2) (the NLMS pre factor); the
-        # hidden neuron's JacCPrev(s) = C(s-1) (the NLMS's prediction of the Back carrying the same L)
+        r = self.comp.rule_for(g.tgt)
+        un = self._dg_unmodelled(r)
+        if un:
+            self.skipped.add(f"{g.name}: DeltaG not modelled ({', '.join(un)})"); return
+        td = get("TdE")
+        if td is None:
+            self.skipped.add(f"{g.name}: DeltaG (TdE not readable)"); return
+        rew = td + (get("PRew") if get("PRew") is not None else 0.0)
+        tdm = d1.get("post_TdMean")
+        tdm = tdm[g.post] if tdm is not None else None
+        if tdm is None and (r.center_drift or getattr(r, "center_gradient", False)):
+            self.skipped.add(f"{g.name}: DeltaG (TdMean not readable)"); return
+        cen = lambda on: (rew - tdm) if on else rew
+        inc = np.zeros_like(d1["DeltaG"])
+        if r.eprop != 0 and "RLTrace" in d1:
+            inc = inc + r.eprop * rew * d1["RLTrace"]
+        if r.drift != 0 and "RLNoisePtrace" in d1:
+            mod = cen(r.center_drift) * float(getattr(r, "drift_td", 1.0))
+            inc = inc + r.drift * mod * d1["RLNoisePtrace"]
+        if r.gradient != 0 and "RLNoiseGtrace" in d1:
+            inc = inc + r.gradient * cen(getattr(r, "center_gradient", False)) * d1["RLNoiseGtrace"]
+        if r.hebb != 0 and "RLHebbTrace" in d1:
+            inc = inc - r.hebb * cen(r.center_drift) * d1["RLHebbTrace"]
+        loc = r.local
+        need = []
+        if loc is not None and loc.route is not None:
+            need += ["post_LocR", "post_LocMean", "post_PsiBar"]
+        if loc is not None and loc.contrast:
+            need += ["post_ContrR", "post_ContrMean", "post_PsiBar"]
+        if r.spike_cost_det != 0:
+            need += ["post_SCZ", "post_Psi"] + (["post_SCZMean"] if getattr(r, "spike_cost_det_tau", None) is not None
+                                                else [])
+        miss = sorted({k for k in need if k not in d1})
+        if miss:
+            self.skipped.add(f"{g.name}: DeltaG ({', '.join(miss)} not readable)"); return
+        if loc is not None and (loc.route is not None or loc.contrast):
+            alpha = self._alpha(g.tgt)
+            sig = None
+            log_sig = float(r.log_syn_sigma) + (float(np.log(r.soma_noise_gain)) if r.noise_site == "soma" else 0.0)
+            if getattr(r, "const_syn_sigma", False):
+                sig = np.exp(log_sig)
+            elif "LogSynSig" in d1:
+                sig = np.exp(log_sig + d1["LogSynSig"])
+            kap = (1 - alpha * alpha) if getattr(r, "kappa", True) else 1.0
+            nxi = kap * d1["NoiseTrace"] / (sig * sig + 1e-6)
+            pb = d1["post_PsiBar"][g.post]
+            g_inst = -pb * zbp * nxi
+            route = getattr(loc.route, "name", str(loc.route)) if loc.route is not None else None
+            if loc.route is not None:
+                adv = d1["post_LocR"][g.post] - d1["post_LocMean"][g.post]
+                if route == "GRADIENT_INSTANT":
+                    inc = inc + adv * g_inst
+                elif route == "GRADIENT_TRACE":
+                    inc = inc + adv * d1["RLNoiseGtrace"]
+                elif route is not None:
+                    self.skipped.add(f"{g.name}: DeltaG not modelled (local.route={route})"); return
+            if loc.contrast:
+                cr = getattr(loc.contrast_route, "name", None) if loc.contrast_route is not None else route
+                adv = d1["post_ContrR"][g.post] - d1["post_ContrMean"][g.post]
+                if loc.contrast_route is not None and loc.contrast_route is not loc.route:
+                    inc = inc + loc.contrast * adv * (d1["RLNoiseGtrace"] if cr == "GRADIENT_TRACE" else g_inst)
+        if r.spike_cost_det != 0:
+            psi = d1.get("post_Psi")
+            psi = psi[g.post] if psi is not None else None
+            if psi is None or "epsilonA" not in d1:
+                self.skipped.add(f"{g.name}: DeltaG spike cost (Psi / epsilonA)"); return
+            e = psi * zbp - psi * post["Beta"][g.post] * d1["epsilonA"] if "Beta" in post else psi * zbp
+            scz = d1["post_SCZ"][g.post] - (d1["post_SCZMean"][g.post] if "post_SCZMean" in d1 else 0.0)
+            gate = 1.0
+            if getattr(r, "spike_cost_floor", None):
+                f = float(r.spike_cost_floor)
+                gate = np.clip((d1["post_SCRate"][g.post] - f) / f, 0.0, 1.0)
+            inc = inc + r.spike_cost_det * gate * scz * e
+        self._acc(f"{g.name} DeltaG", d1["DeltaG"] + inc, d1["DeltaG"] + inc, d0["DeltaG"], drives=[inc])
+
+    @staticmethod
+    def _gate_u(pre, post, n, seed, salt=0):
+        """the compiler's per-link per-step gate hash (uint32 arithmetic), uniform u in (0, 1)"""
+        M = np.uint64(0xFFFFFFFF)
+        u32 = lambda x: np.asarray(x, np.uint64) & M
+        h = (u32(u32(pre) * np.uint64(73856093)) ^ u32(u32(post) * np.uint64(19349663))
+             ^ u32(np.uint64(n & 0xFFFFFFFF) * np.uint64(83492791)) ^ u32(np.uint64(int(seed)) * np.uint64(2654435761)))
+        if salt:
+            h = h ^ np.uint64(salt)
+        h = h ^ (h >> np.uint64(16)); h = u32(h * np.uint64(2146121005))
+        h = h ^ (h >> np.uint64(15)); h = u32(h * np.uint64(2221713035))
+        h = h ^ (h >> np.uint64(16))
+        return ((h >> np.uint64(8)).astype(np.float64) + 0.5) / 16777216.0
+
+    def _gate(self, g, n, salt=0):
+        r = self.comp.rule_for(g.tgt)
+        kind = r.jacobian_relay_gate if r.jacobian_relay else ""
+        if not kind:
+            return 1.0
+        jch = getattr(g.c, "jac_ch", 0)
+        seed = (int.from_bytes(f"{g.src.name}->{g.tgt.name}".encode()[-4:].ljust(4, b"\0"), "little")
+                + 2654435761 * jch) % (2 ** 24)
+        u = self._gate_u(g.pre, g.post, n, seed, salt)
+        return -np.log(u) if kind == "exp" else 2.0 * u
+
+    def _n_in(self, pop):
+        r = self.comp.rule_for(pop)
+        frm = getattr(self.comp, "_jac_relay_from", {}).get(pop, [])
+        return sum(min(int(r.jacobian), int(np.prod(f.shape))) for f in frm)
+
+    def _check_links(self, g, s2, s1, s0):
+        """feedback links (from a source or a relay carrier): C_j(s+1) += gate B L_m(s) (the synapse step s+1 reads
+        state s1, the neuron update s+1 consumes it); carriers: ISynCar += gate L_m; the gated NLMS of B. The
+        source's chain: JacC(s) = L(s-1), JacCPrev(s) = L(s-2)"""
+        ps1, ps2, pt1 = s1["pop"][g.src], s2["pop"][g.src], s1["pop"][g.tgt]
+        r = self.comp.rule_for(g.tgt)
+        jch = getattr(g.c, "jac_ch", 0)
+        relay_pre = getattr(g.c, "jac_relay_pre", False)
+        if jch or r.jacobian_relay_pick or r.jacobian_chain or (getattr(g.c, "jac_car", False)
+                                                                and self.comp._relay_signed(g.tgt)):
+            self.skipped.add(f"{g.name}: relay channels / pick / chain / signed carriers not modelled")
+            return
+        if "JacL" not in ps1:
+            return
+        n = s1["n"]   # the synapse step that produced s0 ran at t = n dt
+        L = ps1["JacL"][g.pre]
+        gate = self._gate(g, n)
+        if getattr(g.c, "jac_car", False):
+            car = self._car.setdefault(g.tgt, np.zeros(int(np.prod(g.tgt.shape))))
+            np.add.at(car, g.post, np.broadcast_to(gate, L.shape) * L)
+            return
+        B1 = s1["syn"][g.name]["g"]
+        c = self._links.setdefault(g.tgt, np.zeros(int(np.prod(g.tgt.shape))))
+        np.add.at(c, g.post, gate * B1 * L)
+        # NLMS of B (read at the synapse step from state s1)
+        relay_al = relay_pre and r.jacobian_relay and not r.jacobian_chain
+        reg = ps1.get("JacLOld" if relay_al else ("JacLReg" if relay_pre else "JacCPrev"))
+        post_c, post_nl = ("JacC", "JacNL") if relay_al else ("JacCPrev", "JacNLPrev")
+        if reg is not None and all(k in pt1 for k in ("JacBack", post_c, post_nl)):
+            if r.jacobian_relay and r.jacobian_relay_gate:
+                jgr = 1.0 if r.jacobian_relay_iv == "mean" else self._gate(g, n - (1 if relay_al else 2),
+                                                                         0x5bd1e995 if r.jacobian_relay_iv else 0)
+            else:
+                jgr = 1.0
+            err = pt1["JacBack"][g.post] - pt1[post_c][g.post]
+            B0 = B1 + float(r.jacobian_eta) * err * jgr * reg[g.pre] / (pt1[post_nl][g.post] + 1e-6)
+            self._acc(f"{g.name} B (link NLMS)", B0, B0, s0["syn"][g.name]["g"])
+        else:
+            self.skipped.add(f"{g.name}: NLMS refs not readable")
+        if relay_pre or "JacBack" in ps1:
+            return
         self._acc(f"{g.src.name} JacC = L one update back", ps2["JacL"], ps1["JacL"], ps1["JacC"])
         self._acc(f"{g.src.name} JacCPrev = JacC one update back", ps2["JacC"], ps1["JacC"], ps1["JacCPrev"])
-        pt1, pt2 = s1["pop"][g.tgt], s2["pop"][g.tgt]
         if "JacCPrev" in pt1:
-            self._acc(f"{g.tgt.name} JacCPrev = C one update back", pt2["JacC"], pt1["JacC"], pt1["JacCPrev"])
+            self._acc(f"{g.tgt.name} JacCPrev = C one update back", s2["pop"][g.tgt]["JacC"], pt1["JacC"], pt1["JacCPrev"])
 
     def _report(self):
         print("[ref] relative error |device - reference|^2 / |reference|^2   (aligned | stale)", flush=True)
@@ -400,6 +614,14 @@ class RefCheck:
             print(f"[ref] steps skipped as trace resets: {dict(self.resets)}", flush=True)
         for s in sorted(self.skipped):
             print(f"[ref] skipped: {s}", flush=True)
+        covered = {"DeltaG", "g", "epsilonA", "eFiltered", "RLTrace", "NoiseTrace", "RLNoisePtrace", "RLNoiseGtrace",
+                   "RLHebbTrace", "What", "WX2", "LogSynSig", "SynSig"}
+        unc = defaultdict(set)
+        for c, sg in self.cn.connection_populations.items():
+            for v in set(sg.vars.keys()) - covered:
+                unc[v].add(c.name)
+        for v, cs in sorted(unc.items()):
+            print(f"[ref] not checked: {v} ({len(cs)} groups, e.g. {sorted(cs)[0]})", flush=True)
         print(f"[ref] worst aligned relative error {worst:.3e}", flush=True)
 
 
