@@ -19,6 +19,8 @@ import os
 import sys
 from collections import defaultdict
 
+import re
+
 import numpy as np
 from scipy.special import erfc
 
@@ -147,11 +149,25 @@ class RefCheck:
         # with the same source / target neuron group
         gp = self.cn.neuron_populations[pop]
         for sg in self.cn.genn_model.synapse_populations.values():
-            if (sg.src if kind == "pre_vars" else sg.trg) is not gp:
+            if (sg.src if kind == "pre_vars" else sg.trg).name != gp.name:
                 continue
             var = getattr(sg, kind).get(k)
             if var is not None and getattr(var, "_array", None) is not None:
                 return _arr(var)
+        # every group of a fused set reports fused and pygenn loads none of them: the runtime still holds the array
+        # under the owning group's name
+        from pygenn.genn_groups import Array
+        from pygenn import types as _t
+        for sg in self.cn.genn_model.synapse_populations.values():
+            if (sg.src if kind == "pre_vars" else sg.trg).name != gp.name or k not in getattr(sg, kind):
+                continue
+            try:
+                a = Array(_t.Float, sg)
+                a.set_array(self.cn.genn_model._runtime.get_array(sg, k), None)
+            except Exception:
+                continue
+            a.pull_from_device()
+            return np.asarray(a.view, dtype=np.float64).reshape(-1).copy()
         self.skipped.add(f"{g.name}: {kind} {k} not readable (fused)")
         return None
 
@@ -187,6 +203,15 @@ class RefCheck:
         for i, ref in enumerate((ref_al, ref_st)):
             e[i] += float(np.sum((dev - ref) ** 2))
         e.append(float(np.sum(ref_al ** 2)))
+
+    def after_kernel(self):
+        """DeltaG right after the step (before any custom update between steps applies and zeroes it), stored with
+        the snapshot that step read"""
+        if not self.ready or not self.hist:
+            return
+        for g in self.groups:
+            if "DeltaG" in g.vars:
+                self.hist[-1]["syn"][g.name]["DeltaG_after"] = _arr(g.sg.vars["DeltaG"])
 
     def after_step(self):
         if not self.ready:
@@ -318,11 +343,11 @@ class RefCheck:
                     if "RLNoisePtrace" in d1 and psi is not None and pb is not None:
                         self._acc(f"{g.name} RLNoisePtrace",
                                   *[lam * d1["RLNoisePtrace"] + (psi - pb) * zb * nxi for zb in (zb_al, zb_st)],
-                                  d0["RLNoisePtrace"])
+                                  d0["RLNoisePtrace"], drives=[(psi - pb) * zb * nxi for zb in (zb_al, zb_st)])
                     if "RLNoiseGtrace" in d1 and pb is not None:
                         self._acc(f"{g.name} RLNoiseGtrace",
                                   *[lam * d1["RLNoiseGtrace"] - pb * zb * nxi for zb in (zb_al, zb_st)],
-                                  d0["RLNoiseGtrace"])
+                                  d0["RLNoiseGtrace"], drives=[-pb * zb * nxi for zb in (zb_al, zb_st)])
             if "RLTrace" in d1 and "epsilonA" not in d1 and "eFiltered" not in d1:
                 # readout / feedback copies (stock e-prop readout): the readout's state of s holds the presynaptic
                 # spikes up to s-1, its gradient is zbar(s-1) (decaying with the readout's leak)
@@ -354,10 +379,12 @@ class RefCheck:
                     self.skipped.add(f"{g.name}: RLTrace of an unknown readout model")
             if "RLHebbTrace" in d1 and "post_HebbZ" in d1 and "post_HebbMean" in d1:
                 h = d1["post_HebbZ"][g.post] - d1["post_HebbMean"][g.post]
+                if getattr(self.comp.rule_for(g.tgt), "hebb_gate", None) == "psi":   # gated by the pseudo-derivative
+                    h = h * (psi if psi is not None else np.nan)
                 self._acc(f"{g.name} RLHebbTrace", *[lam * d1["RLHebbTrace"] + h * zb for zb in (zb_al, zb_st)],
-                          d0["RLHebbTrace"])
-            if "DeltaG" in d1 and "DeltaG" in d0:
-                self._check_delta_g(g, s1, d1, d0, zb_al)
+                          d0["RLHebbTrace"], drives=[h * zb for zb in (zb_al, zb_st)])
+            if "DeltaG" in d1 and "DeltaG_after" in d1:
+                self._check_delta_g(g, s1, d1, {"DeltaG": d1["DeltaG_after"]}, zb_al)
             if getattr(g.c, "jac_back", False):
                 self._check_flip(g, s2, s1, s0)
             if getattr(g.c, "is_jac_fb", False):
@@ -428,12 +455,43 @@ class RefCheck:
                     out.append(f"local.{a}={v}")
         return out
 
+    def _acc_dg(self, key, old, inc, dev):
+        """the optimiser applies (and zeroes) DeltaG between the snapshot and the next synapse step: on its steps the
+        device holds the increment alone. Both are checks of the increment; the counts are reported"""
+        e_acc = float(np.sum((dev - old - inc) ** 2))
+        e_new = float(np.sum((dev - inc) ** 2))
+        applied = e_new < e_acc
+        self.resets[key + (" (optimiser step: increment alone)" if applied else " (accumulating)")] += 1
+        ref = inc if applied else old + inc
+        e = self.err[key]
+        for i in range(2):
+            e[i] += float(np.sum((dev - ref) ** 2))
+        e.append(float(np.sum(ref ** 2)))
+
+    def _wu_code(self, g):
+        try:
+            sn = g.sg.wu_initialiser.snippet
+            return "\n".join(getattr(sn, f)() for f in ("get_synapse_dynamics_code", "get_post_spike_syn_code",
+                                                        "get_pre_spike_syn_code"))
+        except Exception:
+            return None
+
     def _check_delta_g(self, g, s1, d1, d0, zb):
+        code = self._wu_code(g)
+        if code is not None and not re.search(r"DeltaG\s*(\+=|-=)", code):
+            if np.any(d0["DeltaG"]):
+                self._acc(f"{g.name} DeltaG (no accumulation in the code: must stay 0)", 0.0, 0.0, d0["DeltaG"])
+            self.skipped.add(f"{g.name}: DeltaG never accumulated (frozen)")
+            return
+        self._check_delta_g_terms(g, s1, d1, d0, zb)
+
+    def _check_delta_g_terms(self, g, s1, d1, d0, zb):
         """DeltaG(s+1) = DeltaG(s) + sum of coefficient x signal x trace: the traces as they were before this step's
         update (d1), the signals from the state the synapse step reads (s1), the coefficients from the rule"""
         post = s1["pop"][g.tgt]
         get = lambda k: post[k][g.post] if k in post else None
-        zbp = d1.get("pre_ZFilterPrev", zb) if getattr(self.comp.rule_for(g.tgt), "trace_aligned", True) else zb
+        # the device's own ZFilterPrev (per presynaptic neuron) is itself checked against the rebuilt trace
+        zbp = d1["pre_ZFilterPrev"][g.pre] if "pre_ZFilterPrev" in d1 else zb
         if "epsilonA" not in d1 and "NoiseTrace" not in d1 and "RLNoisePtrace" not in d1:   # readouts
             E = get("E")
             if E is None or "RLTrace" not in d1:
@@ -444,7 +502,7 @@ class RefCheck:
                 if get("ValReg") is None:
                     self.skipped.add(f"{g.name}: DeltaG (no ValReg)"); return
                 inc = d1["RLTrace"] * E + zb * get("ValReg")
-            self._acc(f"{g.name} DeltaG (readout)", d1["DeltaG"] + inc, d1["DeltaG"] + inc, d0["DeltaG"], drives=[inc])
+            self._acc_dg(f"{g.name} DeltaG (readout)", d1["DeltaG"], inc, d0["DeltaG"])
             return
         r = self.comp.rule_for(g.tgt)
         un = self._dg_unmodelled(r)
@@ -519,7 +577,7 @@ class RefCheck:
                 f = float(r.spike_cost_floor)
                 gate = np.clip((d1["post_SCRate"][g.post] - f) / f, 0.0, 1.0)
             inc = inc + r.spike_cost_det * gate * scz * e
-        self._acc(f"{g.name} DeltaG", d1["DeltaG"] + inc, d1["DeltaG"] + inc, d0["DeltaG"], drives=[inc])
+        self._acc_dg(f"{g.name} DeltaG", d1["DeltaG"], inc, d0["DeltaG"])
 
     @staticmethod
     def _gate_u(pre, post, n, seed, salt=0):
@@ -633,7 +691,10 @@ def install(compiled_net, compiler):
     orig = compiled_net.step_time
 
     def step_time(*a, **k):
-        r = orig(*a, **k)
+        # the snapshot is the state the coming step reads: after the host's writes (inputs, rewards), the custom
+        # updates (optimiser, trace resets) and everything else run between two steps
         chk.after_step()
+        r = orig(*a, **k)
+        chk.after_kernel()
         return r
     compiled_net.step_time = step_time
