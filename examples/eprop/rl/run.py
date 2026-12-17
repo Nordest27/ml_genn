@@ -446,6 +446,24 @@ def jacobian_debug(compiled_net, ep, every=10):
                   f"nan {int(np.isnan(_gv).sum())}", flush=True)
 
 
+def what_debug(compiled_net, ep, every=1000):
+    """jacobian_hop_weight "learn": every `every` episodes, per forward connection with a learned hop weight, the
+    correlation of What with the live weight g over the existing synapses and mean |What| / mean |g| (2026-12-17)"""
+    if ep % every:
+        return
+    for c, sg in compiled_net.connection_populations.items():
+        if not getattr(c, "jac_back", False) or "What" not in sg.vars:
+            continue
+        sg.vars["What"].pull_from_device()
+        sg.vars["g"].pull_from_device()
+        w = np.asarray(sg.vars["What"].values, float).ravel()
+        g = np.asarray(sg.vars["g"].values, float).ravel()
+        m = g != 0
+        if m.sum() > 2:
+            print(f"[what] ep {ep} {c.name}: corr(What, g) {np.corrcoef(w[m], g[m])[0, 1]:+.3f}  "
+                  f"|What|/|g| {np.abs(w[m]).mean() / (np.abs(g[m]).mean() + 1e-30):.3f}  n {int(m.sum())}", flush=True)
+
+
 def prop_debug(compiled_net, ep, every=50):
     """RL_PROP_DEBUG (every `every` episodes): prop_back's held learning signal PropL (a snapshot, per incoming
     connection: rms over its target neurons, and max |PropL|) - does the propagated signal reach each layer, and does
@@ -3067,6 +3085,7 @@ def train_agent(episodes=10000,
                 from ml_genn.compilers.eprop.compiler import sync_pivot_shadows   # weights -> dense pivot shadows
                 sync_pivot_shadows(compiled_net, compiled_net.pivot_shadow_pairs)
             jacobian_debug(compiled_net, ep)
+            what_debug(compiled_net, ep)
             prop_debug(compiled_net, ep)
             if HP["dale"] is not None and _HAS_DALE and ep % int(HP["dale"].get("every_episodes", 1)) == 0:
                 compiled_net.genn_model.custom_update("DalePrune")
