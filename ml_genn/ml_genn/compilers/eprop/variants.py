@@ -666,6 +666,18 @@ class HiddenRuleConfig:
                                      # overtook the pools' ~14x in amplitude; the source speaks more quietly)
     jacobian_source_decay: float = 0.99  # per step: zbar of the "contrast" / "hebb" source signals
     jacobian_eta: float = 0.002      # NLMS rate of the feedback links B (per step)
+    jacobian_flip_aligned: bool = False   # on a population (2026-12-17): the forward synapses INTO it evaluate the flip
+                                     # effect one step later, pairing the target's margin with the source spike that is
+                                     # actually in it (GeNN runs the synapse update before the neuron update, so the
+                                     # default pairs the margin of step t - 1 with the spike delivered at t: a margin
+                                     # one step stale, corrected for the wrong spike)
+    jacobian_hop_weight: str = ""    # on a population (2026-12-17, user: "how do I affect this neighbour", forward-only
+                                     # synapses): the weight in the flip formula of the synapses INTO it. "": the
+                                     # forward weight g; "learn": a per-synapse stand-in What, learned online by NLMS
+                                     # regression of the target's spike (minus its running mean) on psi_k (z_j - p_j), the
+                                     # source's own noise residual (toys/jac_chain_toy.py TOY_DHAT=xlearn); implies
+                                     # jacobian_flip_aligned
+    jacobian_hop_eta: float = 0.002  # NLMS rate of What
     jacobian_tag_decay: float = 0.0  # on a population (2026-12-11; toys/learn_latch_src_toy.py "tag"): the forward
                                      # synapses INTO it hold their flip effect, T <- d T + (1 - d) Delta (per synapse), and send
                                      # T C back instead of Delta C: credit for how the source's recent activity moved
@@ -1126,6 +1138,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_source_decay must be in [0, 1)")
         if not 0.0 <= self.jacobian_tag_decay < 1.0:
             raise ValueError("jacobian_tag_decay must be in [0, 1)")
+        if self.jacobian_hop_weight not in ("", "learn"):
+            raise ValueError("jacobian_hop_weight: '' (the forward weight) or 'learn'")
+        if self.jacobian_hop_eta <= 0:
+            raise ValueError("jacobian_hop_eta must be > 0")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
         if self.jacobian_credit_scramble and (not self.jacobian or self.jacobian_source):

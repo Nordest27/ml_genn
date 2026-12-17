@@ -554,7 +554,7 @@ def add_bernoulli_score(model_copy):
 
 def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, source_gain=1.0, relay_norm=None, chain_pub=False, relay_pick=0,
                  relay_clip=0.0, relay_aligned=False, credit_clip=0.0, relay_channels=1,
-                 credit_norm=0.0, pooled=False):
+                 credit_norm=0.0, pooled=False, hop_ext=False):
     """rule.jacobian (2026-12-10): learned sparse feedback = the mean Jacobian.
     Every jacobian neuron publishes, for its incoming shadows, its pre-noise margin JacM = V - BernNz - (Vthresh + Beta A)
     (very negative while refractory: no flip possible), its noise amplitude JacSig, whether it spiked last step (JacZ,
@@ -600,6 +600,11 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
             zbar = (f"JacZBar = {decay!r} * JacZBar + {1.0 - decay!r} * jz;" if signal != "bern" else "")
             pre = f"{{ const scalar jz = JacZ; JacZ = 0.0; JacL = {expr if source_gain == 1.0 else f'{float(source_gain)!r} * ({expr})'}; {zbar} }}"
     model_copy.prepend_sim_code(pre)
+    if hop_ext:   # jacobian_flip_aligned / jacobian_hop_weight: last step's spike (JacZPrev), its noise residual
+        # JacS = z - p (BernP still holds that step's probability here) and the running mean rate JacZM
+        for v, init in (("JacZPrev", 0.0), ("JacS", 0.0), ("JacZM", 0.0)):
+            model_copy.add_var(v, "scalar", init)
+        model_copy.prepend_sim_code("JacZPrev = JacZ; JacS = JacZ - BernP; JacZM = 0.999f * JacZM + 0.001f * JacZ;")
     model_copy.append_reset_code("JacZ = 1.0;")
     code = [f"JacM = ({refr}) ? -1e9 : (V - BernNz - (Vthresh + (Beta * A)));", "JacSig = NoiseAmp;",
             "JacCPrev = JacC;"]

@@ -648,6 +648,7 @@ class EPropCompiler(Compiler):
         """rule.jacobian: mark every forward connection from a jacobian population (not a source) into a jacobian
         population (hidden or a source); its own synapses send the backward scalar (_add_jac_back)."""
         n = 0
+        self._jac_hop_ext = False
         for c in network.connections:
             if (self.gamma_lambda is None or c.is_feedback
                     or any(getattr(c, a, False) for a in self._SPECIAL_CONNS)):
@@ -658,6 +659,8 @@ class EPropCompiler(Compiler):
                     and type(src.neuron) in _JAC_NEURONS and type(tgt.neuron) in _JAC_NEURONS):
                 c.jac_back = True
                 n += 1
+                if rt.jacobian_flip_aligned or rt.jacobian_hop_weight:
+                    self._jac_hop_ext = True   # every jacobian neuron keeps its last spike, residual and mean rate
         if n:
             print(f"[jac_back] {n} forward connections send the backward scalar")
 
@@ -688,9 +691,35 @@ class EPropCompiler(Compiler):
             wum.add_post_neuron_var_ref(f"{v}_post", "scalar", csend if v == "JacC" else v)
         rt = self.rule_for(conn.target())
         lam = float(getattr(rt, "jacobian_tag_decay", 0.0) or 0.0)
-        flip = ("const scalar jr = 0.70710678f / JacSig_post;\n"
-                "const scalar jd = 0.5 * erfc(-(JacM_post + g * (1.0 - JacZ_pre)) * jr)"
-                " - 0.5 * erfc(-(JacM_post - g * JacZ_pre) * jr);\n")
+        hop = str(getattr(rt, "jacobian_hop_weight", "") or "")
+        aligned = bool(getattr(rt, "jacobian_flip_aligned", False)) or bool(hop)
+        # GeNN runs the synapse update before the neuron update: here JacM_post is the target's margin of the last
+        # neuron step, which holds the source spike of the step before (JacZPrev), not the one delivered now (JacZ)
+        zj = "JacZPrev_pre" if aligned else "JacZ_pre"
+        w = "g"
+        learn = ""
+        if aligned:
+            wum.add_pre_neuron_var_ref("JacZPrev_pre", "scalar", "JacZPrev")
+        if hop == "learn":
+            # What: NLMS regression of the target's spike (minus its mean) on psi_k (z_j - p_j), the source's own noise
+            # residual (one step before: the spike that is in the target's margin); WX2 the running mean of x^2
+            wum.var_vals = dict(wum.var_vals)
+            wum.add_var("What", "scalar", 0.0)
+            wum.add_var("WX2", "scalar", 1e-3)
+            wum.add_pre_neuron_var_ref("JacS_pre", "scalar", "JacS")
+            for v in ("JacZ", "JacZM"):
+                wum.add_post_neuron_var_ref(f"{v}_post", "scalar", v)
+            eta = float(rt.jacobian_hop_eta)
+            learn = ("{\n"
+                     "const scalar hm = JacM_post / JacSig_post;\n"
+                     "const scalar hx = 0.39894228f * exp(-0.5f * fmin(hm * hm, 100.0f)) / JacSig_post * JacS_pre;\n"
+                     "WX2 = 0.999f * WX2 + 0.001f * hx * hx;\n"
+                     f"What += {eta!r} * ((JacZ_post - JacZM_post) - What * hx) * hx / (WX2 + 1e-6f);\n"
+                     "}\n")
+            w = "What"
+        flip = (learn + "const scalar jr = 0.70710678f / JacSig_post;\n"
+                f"const scalar jd = 0.5 * erfc(-(JacM_post + {w} * (1.0 - {zj})) * jr)"
+                f" - 0.5 * erfc(-(JacM_post - {w} * {zj}) * jr);\n")
         if lam > 0.0:
             # held flip effect (rule.jacobian_tag_decay on the target): T <- lam T + (1 - lam) Delta (a running mean: the
             # instantaneous rule's scale - a plain sum is 1 / (1 - lam) larger and blew up), and T C goes back - credit
@@ -1402,7 +1431,8 @@ StepRec[srI + 2] = PrevVal;
                                           credit_clip=(pop_rule.jacobian_credit_clip
                                                        if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0),
                                           credit_norm=(pop_rule.jacobian_credit_norm
-                                                       if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0))
+                                                       if pop_rule.jacobian and not pop_rule.jacobian_source else 0.0),
+                                          hop_ext=getattr(self, "_jac_hop_ext", False))
                 if pop_rule.jacobian_credit_scramble:   # control: a fixed random sign per neuron on its own credit
                     model_copy.append_sim_code("PG *= (((((unsigned int)id) * 2654435761u) / 65536u) % 2u == 1u) ? 1.0 : -1.0;")
                 if pop in getattr(self, "_jac_pd_pops", set()):

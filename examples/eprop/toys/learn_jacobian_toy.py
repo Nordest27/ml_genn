@@ -104,11 +104,14 @@ DHAT = os.environ.get("TOY_DHAT", "")   # user 2026-12-17: "sign": the backward 
 def delta_fb(W, zj, ak):
     """the flip effect used by the fbl arms' backward hop. TOY_DHAT "sign" (forward-only synapses, sign known, e.g.
     by Dale's law): sign(w_kj) x the connection's mean |w| over its synapses x psi_k (k's logistic slope at its
-    margin); the magnitude of each weight is never used. Default: the exact flip effect."""
-    if DHAT != "sign":
+    margin); the magnitude of each weight is never used. "xsign": the exact flip formula with sign(w) x mean|w| in place
+    of w (the device form). Default: the exact flip effect."""
+    if DHAT not in ("sign", "xsign"):
         return delta(W, zj, ak)
     nz = W != 0
     mag = np.abs(W)[nz].mean() if nz.any() else 0.0
+    if DHAT == "xsign":
+        return delta(np.sign(W) * mag, zj, ak)
     sk = T.sig(ak / T.NOISE)
     return (np.sign(W) * mag)[None] * (sk * (1 - sk) / T.NOISE)[..., :, None] * np.ones_like(zj)[..., None, :]
 

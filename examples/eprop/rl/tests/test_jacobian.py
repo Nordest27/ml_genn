@@ -206,3 +206,75 @@ def test_relay_sign_validation():
                 {**BASE, "jacobian_relay": True, "jacobian_relay_sign": True, "jacobian_relay_sign_from": -1}):
         with pytest.raises(ValueError):
             _rule(bad)
+
+
+@pytest.mark.parametrize("hop,aligned", [("", True), ("learn", False)])
+def test_hop_weight_synapse_code(hop, aligned):
+    """jacobian_flip_aligned / jacobian_hop_weight "learn" (2026-12-17): the flip pairs the target's margin with the
+    source's previous spike (JacZPrev); "learn" puts the NLMS stand-in What in place of g"""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.compiler import EPropCompiler
+    from ml_genn.utils.model import WeightUpdateModel
+    wum = WeightUpdateModel(model={"vars": [("g", "scalar")], "synapse_dynamics_code": "g += 0.0;"},
+                            var_vals={"g": 0.1})
+    tgt = object()
+    conn = SimpleNamespace(name="c", exc_inh_sign=1, target=lambda: tgt)
+    stub = SimpleNamespace(inhibitory_reversal=None, rule_for=lambda p: SimpleNamespace(
+        jacobian_tag_decay=0.0, jacobian_flip_aligned=aligned, jacobian_hop_weight=hop, jacobian_hop_eta=0.002))
+    EPropCompiler._add_jac_back(stub, conn, wum, SimpleNamespace(jac_back_connections=[]))
+    code = wum.model["synapse_dynamics_code"]
+    assert "JacZPrev_pre" in code and "JacZ_pre" not in code.replace("JacZPrev_pre", "")
+    if hop == "learn":
+        assert "What * (1.0 - JacZPrev_pre)" in code and "What +=" in code
+        assert {"JacS_pre", "JacZPrev_pre"} <= set(wum.pre_neuron_var_refs)
+        assert {"JacZ_post", "JacZM_post"} <= set(wum.post_neuron_var_refs)
+    else:
+        assert "g * (1.0 - JacZPrev_pre)" in code and "What" not in code
+
+
+def test_hop_ext_neuron_code():
+    from ml_genn.compilers.eprop.neuron_logic import add_jacobian
+    m = _M()
+    add_jacobian(m, source=False, hop_ext=True)
+    assert {"JacZPrev", "JacS", "JacZM"} <= set(m.vars)
+    # prepended after "JacZ = 0.0;" (the stub appends prepends; the real model puts the later one first), so it
+    # reads last step's JacZ / BernP before they are reset
+    assert m.pre.index("JacZ = 0.0;") < m.pre.index("JacZPrev = JacZ; JacS = JacZ - BernP;")
+
+
+def test_hop_validation():
+    _rule({**BASE, "jacobian_hop_weight": "learn"})
+    with pytest.raises(ValueError):
+        _rule({**BASE, "jacobian_hop_weight": "sign"})
+
+
+@pytest.mark.parametrize("g", [0.3, -0.4])
+def test_learned_hop_weight_converges_under_genn_order(g):
+    """emulates GeNN's step (synapse update, then neuron update) with the generated arithmetic: j fires with p_j, k's
+    margin holds g z_j of the step before plus its own drive; the synapse's What (NLMS on psi_k (z_j - p_j)) reaches
+    the sign of g and roughly its size (the slope of k's response at its margins, ~ g for |g| < sigma)"""
+    import numpy as np
+    rng = np.random.default_rng(1)
+    sig, eta = 0.5, 0.002
+    zj = zk = bp_j = 0.0                       # neuron state after the last neuron update
+    jzprev = js = jzm_k = 0.0
+    mk = -1e9
+    what, wx2 = 0.0, 1e-3
+    inflight = 0.0                             # the spike delivered by this step's synapse update (z_j of last step)
+    for _ in range(200000):
+        # synapse update (state of the last neuron update): learn What
+        if mk > -1e8:
+            hx = np.exp(-0.5 * min((mk / sig) ** 2, 100.0)) * 0.39894228 / sig * js
+            wx2 = 0.999 * wx2 + 0.001 * hx * hx
+            what += eta * ((zk - jzm_k) - what * hx) * hx / (wx2 + 1e-6)
+        inflight = zj
+        # neuron update (prepended code first)
+        jzprev, js = zj, zj - bp_j
+        jzm_k = 0.999 * jzm_k + 0.001 * zk
+        drive = rng.normal(-0.2, 0.3)
+        mk = drive + g * inflight              # pre-noise margin of k: holds j's spike of the step before
+        pj = rng.uniform(0.1, 0.5)
+        bp_j = pj
+        zj = float(rng.random() < pj)
+        zk = float(rng.random() < _phi(mk / sig))
+    assert np.sign(what) == np.sign(g) and 0.5 * abs(g) < abs(what) < 1.5 * abs(g)
