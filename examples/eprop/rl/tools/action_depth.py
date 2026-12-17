@@ -11,8 +11,8 @@ frame of that decision is inp[t-1] of the same episode.
 
 Decoder: top 100 principal components (fit on the training part), multinomial logistic regression (softmax, L2,
 L-BFGS), first 70% of the window for training, last 30% for testing (time order). A softmax readout can represent
-the argmax over the pools exactly, so the pools score ~0.75 (perfect); least squares on one-hot targets cannot. Score: balanced accuracy above chance (mean recall over the
-actions minus 1/4), so 0 = no information, 0.75 = perfect.
+the argmax over the pools exactly, so the pools score ~1 (perfect); least squares on one-hot targets cannot. Score: balanced accuracy (mean recall over the four actions),
+so 0.25 = chance, 1 = perfect.
 
 Usage (from examples/eprop): python rl/tools/action_depth.py outputs/RUN(5)_probe.npz [...] [--csv out.csv]
 """
@@ -63,14 +63,14 @@ def balanced_gain(x, y, n_classes=4):
     u, s, vt = np.linalg.svd(xc[:cut], full_matrices=False)
     k = min(PCS, int((s > 1e-8 * s[0]).sum()) if s.size and s[0] > 0 else 0)
     if k == 0:
-        return 0.0
+        return 1.0 / n_classes
     z = xc @ vt[:k].T
     z /= z[:cut].std(0) + 1e-9
     w = softmax_fit(z[:cut], y[:cut], n_classes)
     pred = np.argmax(np.hstack([z[cut:], np.ones((n - cut, 1))]) @ w, 1)
     yt = y[cut:]
     rec = [float((pred[yt == c] == c).mean()) for c in range(n_classes) if (yt == c).any()]
-    return float(np.mean(rec) - 1.0 / n_classes)
+    return float(np.mean(rec))
 
 
 def windows(p):
@@ -113,7 +113,7 @@ def main():
     for path in args.probes:
         labels, rows = analyse(path)
         cols = ["input"] + labels + ["pools"]
-        print(f"\n{path}\n  balanced accuracy above chance (0 = none, 0.75 = perfect)")
+        print(f"\n{path}\n  balanced accuracy (0.25 = chance, 1 = perfect)")
         print("  " + f"{'window':>7s} {'n':>5s} " + " ".join(f"{c:>12s}" for c in cols))
         for r in rows:
             print("  " + f"{r['window']:>7s} {r['n']:5d} " + " ".join(f"{r[c]:12.3f}" for c in cols))
