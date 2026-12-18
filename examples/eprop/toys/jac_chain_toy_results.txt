@@ -209,3 +209,16 @@ khopmixK (user 2026-12-18): Back^1..Back^K (h hops of exact state, then C from o
   khopmix4 biascos   +0.26±0.16  +0.45±0.34  +0.86±0.06  +0.76±0.00  +0.58±0.14
   (second khopmix4 block: TOY_KMIX 0.8; first: 0.5)
   Reading: within the chain's reach (2 below) the mix beats both ends (biascos .89 vs Back^1 .81 vs Back^4 .73; Back^4 is exact instantaneously, corr 1.00, but its gradient is noisier); deep (4, 8 below) all equal within seed noise. Reference only: user keeps neighbours one-hop.
+
+alpha TOY_ALPHA_TGT (user 2026-12-18): lambda-return Back^lam only as C's target, update credit = one-hop sum Delta C; output links (TOY_ALPHA_POOL=out, all 4 outputs), depth 16, 2 seeds, biascos (8 4 2 1 0 below)
+  == a 0 target-only
+  alpha    biascos   +0.20±0.20  +0.44±0.36  +0.81±0.02  +0.82±0.03  +0.58±0.14
+  == a 0.3 target-only
+  alpha    biascos   +0.20±0.23  +0.44±0.34  +0.80±0.03  +0.82±0.03  +0.58±0.14
+  == a 0.6 target-only
+  alpha    biascos   +0.21±0.21  +0.44±0.34  +0.79±0.03  +0.82±0.03  +0.58±0.14
+  == a 0.9 target-only
+  alpha    biascos   +0.28±0.13  +0.42±0.36  +0.78±0.04  +0.82±0.03  +0.58±0.14
+  == a 0.6 full (old alpha)
+  alpha    biascos   +0.23±0.19  +0.45±0.36  +0.79±0.03  +0.73±0.04  +0.58±0.14
+  Reading: no gain from the lambda target at any lam (deep sd huge); the old alpha (lambda-return also as credit) loses at 1 below. User 2026-12-18: inner (exact one hop) and outer (mean) parts generalise separately, not fused.
