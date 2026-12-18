@@ -250,6 +250,29 @@ def test_hop_validation():
     _rule({**BASE, "jacobian_hop_weight": "learn"})
     with pytest.raises(ValueError):
         _rule({**BASE, "jacobian_hop_weight": "sign"})
+    for route in ("mirror", "separate"):
+        _rule({**BASE, "jacobian_hop_weight": "learn", "jacobian_hop_route": route})
+        with pytest.raises(ValueError):      # a separate connection cannot read the forward weight
+            _rule({**BASE, "jacobian_hop_route": route})
+    with pytest.raises(ValueError):
+        _rule({**BASE, "jacobian_hop_weight": "learn", "jacobian_hop_route": "random"})
+
+
+def test_backward_link_model_mirrors_the_forward_flip():
+    """jacobian_hop_route: the backward connection k -> j holds the same NLMS and flip as the forward synapse, with
+    the roles of pre and post swapped, and sends into the post (j)"""
+    from types import SimpleNamespace
+    from ml_genn.compilers.eprop.compiler import EPropCompiler
+    rule = _rule({**BASE, "jacobian_hop_weight": "learn", "jacobian_hop_route": "separate"})
+    comp = SimpleNamespace(rule_for=lambda p: rule)
+    cs = SimpleNamespace(jac_bk_connections=[])
+    conn = SimpleNamespace(source=lambda: "k", target=lambda: "j")
+    wum = EPropCompiler._jac_bk_model(comp, conn, cs)
+    code = wum.model["synapse_dynamics_code"]
+    assert "addToPost(jd * JacC_pre)" in code and "addToPre" not in code
+    assert "(JacIn_pre - JacInM_pre) - What * JacS_post" in code
+    assert "JacM_pre + What * (1.0 - JacZPrev_post)" in code
+    assert cs.jac_bk_connections == [conn]
 
 
 @pytest.mark.parametrize("g,rate,eta", [(0.3, 0.3, 0.002), (-0.4, 0.3, 0.002), (1.5, 0.3, 0.002), (0.05, 0.03, 2e-5)])

@@ -385,45 +385,53 @@ class RefCheck:
                           d0["RLHebbTrace"], drives=[h * zb for zb in (zb_al, zb_st)])
             if "DeltaG" in d1 and "DeltaG_after" in d1:
                 self._check_delta_g(g, s1, d1, {"DeltaG": d1["DeltaG_after"]}, zb_al)
-            if getattr(g.c, "jac_back", False):
+            if getattr(g.c, "jac_back", False) and not getattr(g.c, "jac_route", ""):
                 self._check_flip(g, s2, s1, s0)
-            if getattr(g.c, "is_jac_fb", False):
+            if getattr(g.c, "jac_bk", False):
+                self._check_flip(g, s2, s1, s0)
+            elif getattr(g.c, "is_jac_fb", False):
                 self._check_links(g, s2, s1, s0)
 
     def _check_flip(self, g, s2, s1, s0):
-        """Back_j after step s+1 = sum_k Delta(M_k(s), w_kj, z_j(s-1)) C_k(s); learned What: NLMS of the margin"""
-        p1, t1 = s1["pop"][g.src], s1["pop"][g.tgt]
+        """Back_j after step s+1 = sum_k Delta(M_k(s), w_kj, z_j(s-1)) C_k(s); learned What: NLMS of k's synaptic
+        input on j's residual. A forward group j -> k (pre j, post k), or a backward one of jacobian_hop_route
+        (k -> j: pre k, post j, its own What)"""
+        bk = getattr(g.c, "jac_bk", False)
+        jp, kp = (g.tgt, g.src) if bk else (g.src, g.tgt)
+        ji, ki = (g.post, g.pre) if bk else (g.pre, g.post)
+        p1, t1 = s1["pop"][jp], s1["pop"][kp]
         if "JacM" not in t1:
             return
         C = t1["JacCs"] if "JacCs" in t1 else t1["JacC"]
-        M, sig = t1["JacM"][g.post], t1["JacSig"][g.post]
-        w = s1["syn"][g.name].get("g")
+        M, sig = t1["JacM"][ki], t1["JacSig"][ki]
+        w = None if bk else s1["syn"][g.name].get("g")
         if "What" in s1["syn"][g.name]:   # learned first (same synapse step), then used
             if "JacS" not in p1 or "JacIn" not in t1:
                 return
-            if "BernP" in s2["pop"][g.src]:   # JacS after update s = z(s-1) - BernP(s-1)
-                self._acc(f"{g.src.name} JacS", s2["pop"][g.src]["z"] - s2["pop"][g.src]["BernP"],
-                          s1["pop"][g.src]["z"] - s1["pop"][g.src]["BernP"], p1["JacS"])
+            if "BernP" in s2["pop"][jp]:   # JacS after update s = z(s-1) - BernP(s-1)
+                self._acc(f"{jp.name} JacS", s2["pop"][jp]["z"] - s2["pop"][jp]["BernP"],
+                          s1["pop"][jp]["z"] - s1["pop"][jp]["BernP"], p1["JacS"])
             d1, d0 = s1["syn"][g.name], s0["syn"][g.name]
-            x = p1["JacS"][g.pre]
+            x = p1["JacS"][ji]
             wx2 = 0.999 * d1["WX2"] + 0.001 * x * x
-            eta = float(self.comp.rule_for(g.tgt).jacobian_hop_eta)
-            w = d1["What"] + eta * ((t1["JacIn"][g.post] - t1["JacInM"][g.post]) - d1["What"] * x) * x / (wx2 + 1e-6)
+            eta = float(self.comp.rule_for(kp).jacobian_hop_eta)
+            w = d1["What"] + eta * ((t1["JacIn"][ki] - t1["JacInM"][ki]) - d1["What"] * x) * x / (wx2 + 1e-6)
             self._acc(f"{g.name} What", w, w, d0["What"])
         if w is None:
             return
         out = []
-        for z in (s2["pop"][g.src]["z"], s1["pop"][g.src]["z"]):   # z(s-1) aligned, z(s) stale
-            zj = z[g.pre]
+        for z in (s2["pop"][jp]["z"], s1["pop"][jp]["z"]):   # z(s-1) aligned, z(s) stale
+            zj = z[ji]
             jr = 0.70710678 / sig
             d = 0.5 * erfc(-(M + w * (1 - zj)) * jr) - 0.5 * erfc(-(M - w * zj) * jr)
-            d[w == 0] = 0.0
-            b = np.zeros(int(np.prod(g.src.shape)))
-            np.add.at(b, g.pre, d * C[g.post])
+            if not bk:
+                d[s1["syn"][g.name]["g"] == 0] = 0.0   # the forward code skips synapses with g == 0
+            b = np.zeros(int(np.prod(jp.shape)))
+            np.add.at(b, ji, d * C[ki])
             out.append(b)
-        self._flip.setdefault(g.src, [np.zeros_like(out[0]), np.zeros_like(out[1])])
-        self._flip[g.src][0] += out[0]
-        self._flip[g.src][1] += out[1]
+        self._flip.setdefault(jp, [np.zeros_like(out[0]), np.zeros_like(out[1])])
+        self._flip[jp][0] += out[0]
+        self._flip[jp][1] += out[1]
 
     # options of the hidden rule whose DeltaG terms the reference does not model (attribute, value when off)
     _DG_OFF = (("factor_norm", None), ("split_optimiser", False), ("exact_noise", False), ("route", 0.0),
@@ -661,7 +669,8 @@ class RefCheck:
         for k, (ea, es, *nrm) in sorted(self.err.items()):
             n = sum(nrm) + 1e-300
             worst = max(worst, ea / n)
-            print(f"[ref] {k:60s} {ea / n:10.3e} | {es / n:10.3e}", flush=True)
+            print(f"[ref] {k:60s} {ea / n:10.3e} | {es / n:10.3e}"
+                  + (f"   (|ref| rms {np.sqrt(sum(nrm) / max(len(nrm), 1)):.3g})" if "Back" in k else ""), flush=True)
         for k, f in sorted(self.fits.items()):
             try:
                 ab = np.linalg.solve(f[:, :2] + 1e-30 * np.eye(2), f[:, 2])

@@ -681,9 +681,16 @@ class HiddenRuleConfig:
     jacobian_hop_weight: str = ""    # on a population (2026-12-17, user: "how do I affect this neighbour", forward-only
                                      # synapses): the weight in the flip formula of the synapses INTO it. "": the
                                      # forward weight g; "learn": a per-synapse stand-in What, learned online by NLMS
-                                     # regression of the target's pre-noise margin (minus its running mean) on z_j - p_j,
+                                     # regression of the target's synaptic input (minus its running mean) on z_j - p_j,
                                      # the source's own noise residual (toys/jac_chain_toy.py TOY_DHAT=xmlearn); implies
                                      # jacobian_flip_aligned
+    jacobian_hop_route: str = ""     # with jacobian_hop_weight "learn" (2026-12-18, user: only the locality prior of the
+                                     # connectivity should be needed): where the backward value travels. "": over the
+                                     # forward synapses themselves; "mirror": separate backward connections k -> j on
+                                     # exactly the forward pairs (a check: must equal ""); "separate": separate backward
+                                     # connections drawn independently from the same connectivity prior (the forward
+                                     # connection's sampler, another seed) - a backward link carries credit only where a
+                                     # forward synapse j -> k happens to exist, elsewhere its What learns ~0
     jacobian_hop_eta: float = 2e-5   # NLMS rate of What (2e-5: unbiased at any rate, spread ~ sqrt(eta); at 3%
                                      # source rates with 100 other inputs 2e-3 left a spread of 2x the weight, 2e-5
                                      # 0.2x, settling in ~50k steps)
@@ -1151,6 +1158,10 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_hop_weight: '' (the forward weight) or 'learn'")
         if self.jacobian_hop_eta <= 0:
             raise ValueError("jacobian_hop_eta must be > 0")
+        if self.jacobian_hop_route not in ("", "mirror", "separate"):
+            raise ValueError("jacobian_hop_route: '', 'mirror' or 'separate'")
+        if self.jacobian_hop_route and self.jacobian_hop_weight != "learn":
+            raise ValueError("jacobian_hop_route needs jacobian_hop_weight 'learn' (a separate connection cannot read g)")
         if self.jacobian_credit not in ("back", "c"):
             raise ValueError("jacobian_credit: 'back' or 'c'")
         if self.jacobian_credit_scramble and (not self.jacobian or self.jacobian_source):

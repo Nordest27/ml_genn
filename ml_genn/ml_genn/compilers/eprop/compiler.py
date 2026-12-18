@@ -545,11 +545,13 @@ class EPropCompiler(Compiler):
         self._add_shadow_relays(network)
         self._add_pivot_shadows(network)
         self._mark_jac_back(network)
+        self._add_jac_back_links(network)
         self._add_jac_feedback(network)
         self._add_jac_predict(network)
         compile_state = CompileState(self.losses, readouts)
         compile_state.pivot_shadow_connections = []
         compile_state.jac_back_connections = []
+        compile_state.jac_bk_connections = []
         compile_state.jac_fb_connections = []
         compile_state.jac_pd_connections = []
         compile_state.jac_pt_connections = []
@@ -682,6 +684,7 @@ class EPropCompiler(Compiler):
             if (rs is not None and rt is not None and rs.jacobian and (rt.jacobian or rt.jacobian_source)
                     and type(src.neuron) in _JAC_NEURONS and type(tgt.neuron) in _JAC_NEURONS):
                 c.jac_back = True
+                c.jac_route = str(getattr(rt, "jacobian_hop_route", "") or "")
                 n += 1
                 if rt.jacobian_flip_aligned or rt.jacobian_hop_weight:
                     self._jac_hop_ext = True   # every jacobian neuron keeps its last spike and residual
@@ -690,11 +693,94 @@ class EPropCompiler(Compiler):
         if n:
             print(f"[jac_back] {n} forward connections send the backward scalar")
 
+    def _add_jac_back_links(self, network: Network):
+        """rule.jacobian_hop_route "mirror" / "separate" (2026-12-18): for every forward connection j -> k marked
+        jac_back, a separate backward connection k -> j that computes the flip effect with its own learned weight What
+        and sends Delta_kj C_k into j's ISynJ (the forward synapses then send nothing back). "mirror": on exactly the
+        forward pairs (a check); "separate": the forward connection's sampler drawn again with another seed (same
+        locality prior, independent pairs), transposed."""
+        import copy
+        from ...connectivity import Explicit
+        made = {c.name for c in network.connections if getattr(c, "jac_bk", False)}
+        new = []
+        for c in list(network.connections):
+            route = getattr(c, "jac_route", "") if getattr(c, "jac_back", False) else ""
+            if not route:
+                continue
+            name = f"JacBk_{c.name}"
+            if name in made:
+                continue
+            conn = c.connectivity
+            if route == "mirror":
+                if not hasattr(conn, "pre_ind"):
+                    raise NotImplementedError(f"{c.name}: jacobian_hop_route 'mirror' needs explicit / sampled sparse "
+                                              "connectivity (pre_ind / post_ind)")
+                pre_f, post_f = np.asarray(conn.pre_ind), np.asarray(conn.post_ind)
+            else:
+                if isinstance(conn, Explicit) or not hasattr(conn, "connect") or not hasattr(conn, "pre_ind"):
+                    raise NotImplementedError(f"{c.name}: jacobian_hop_route 'separate' needs a sampled sparse "
+                                              "connectivity to draw again")
+                twin = copy.deepcopy(conn)
+                seed = int.from_bytes(f"bk:{c.name}".encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 32)
+                state = np.random.get_state()
+                np.random.seed(seed)
+                try:
+                    twin.connect(c.source(), c.target())
+                finally:
+                    np.random.set_state(state)
+                pre_f, post_f = np.asarray(twin.pre_ind), np.asarray(twin.post_ind)
+            new.append((c, name, post_f, pre_f))   # backward: pre = the forward target k, post = the forward source j
+        if new:
+            with network:
+                for c, name, pre, post in new:
+                    b = Connection(c.target(), c.source(), Explicit(pre, post, 0.0), name=name)
+                    b.is_jac_fb = True        # excluded wherever the feedback links are (rules, optimisers, relays)
+                    b.jac_bk = True
+                    b.jac_bk_of = c
+                    b.jac_norm = False
+                    b.jac_car = False
+                    b.jac_relay_pre = False
+                    b.jac_ch = 0
+            n_f = sum(len(np.asarray(c.connectivity.pre_ind)) for c, *_ in new)
+            n_b = sum(len(p) for _, _, p, _ in new)
+            print(f"[jac_bk] {len(new)} backward connections ({new[0][0].jac_route}): {n_b} links for {n_f} forward "
+                  "synapses", flush=True)
+
+    def _jac_bk_model(self, conn, compile_state):
+        """the backward connection k -> j of jacobian_hop_route: What learned by the same NLMS as on the forward
+        synapse (k's synaptic input minus its running mean on j's residual), the flip with What, Delta C_k into j's
+        ISynJ. Timing as on the forward synapse: k's margin of the last update holds j's spike of the step before"""
+        k_pop = conn.source()
+        tr = self.rule_for(k_pop)
+        csend = "JacCs" if (tr.jacobian and not tr.jacobian_source
+                            and (tr.jacobian_credit_clip > 0 or tr.jacobian_credit_norm > 0
+                                 or tr.jacobian_predict > 0)) else "JacC"
+        eta = float(tr.jacobian_hop_eta)
+        compile_state.jac_bk_connections.append(conn)
+        code = ("WX2 = 0.999f * WX2 + 0.001f * JacS_post * JacS_post;\n"
+                f"What += {eta!r} * ((JacIn_pre - JacInM_pre) - What * JacS_post) * JacS_post / (WX2 + 1e-6f);\n"
+                "const scalar jr = 0.70710678f / JacSig_pre;\n"
+                "const scalar jd = 0.5 * erfc(-(JacM_pre + What * (1.0 - JacZPrev_post)) * jr)"
+                " - 0.5 * erfc(-(JacM_pre - What * JacZPrev_post) * jr);\n"
+                "addToPost(jd * JacC_pre);\n")
+        return WeightUpdateModel(
+            model={"vars": [("g", "scalar", VarAccess.READ_ONLY), ("What", "scalar"), ("WX2", "scalar")],
+                   "pre_neuron_var_refs": [("JacM_pre", "scalar"), ("JacSig_pre", "scalar"), ("JacC_pre", "scalar"),
+                                           ("JacIn_pre", "scalar"), ("JacInM_pre", "scalar")],
+                   "post_neuron_var_refs": [("JacZPrev_post", "scalar"), ("JacS_post", "scalar")],
+                   "synapse_dynamics_code": code},
+            var_vals={"g": 0.0, "What": 0.0, "WX2": 1e-3},
+            pre_neuron_var_refs={"JacM_pre": "JacM", "JacSig_pre": "JacSig", "JacC_pre": csend,
+                                 "JacIn_pre": "JacIn", "JacInM_pre": "JacInM"},
+            post_neuron_var_refs={"JacZPrev_post": "JacZPrev", "JacS_post": "JacS"})
+
     def _add_jac_back(self, conn, wum, compile_state):
         """rule.jacobian on a forward connection: every step its own synapses send Delta_kj C_k to the presynaptic
         neuron's ISynJ (synapse dynamics, the live weight g; Delta from the target's pre-noise margin JacM and the
         source's last spike JacZ). A synapse group adds into one presynaptic variable only: a rule that already sends
         something back over these synapses is refused."""
+        if getattr(conn, "jac_route", ""):   # a separate backward connection carries it (_add_jac_back_links)
+            return
         m = wum.model
         if any("addToPre" in str(m.get(k, "")) for k in ("synapse_dynamics_code", "pre_spike_syn_code",
                                                          "pre_event_syn_code", "post_spike_syn_code")):
@@ -1209,6 +1295,8 @@ StepRec[srI + 2] = PrevVal;
                 var_vals={"g": connect_snippet.weight},
                 pre_neuron_var_refs={"JacZ_pre": "JacZ", "PdZ_pre": "PdZ"},
                 post_neuron_var_refs={"PdA_post": "PdA", "PdE_post": "PdE"})
+        if getattr(conn, "jac_bk", False):
+            return self._jac_bk_model(conn, compile_state)
         if getattr(conn, "is_jac_fb", False):
             compile_state.jac_fb_connections.append(conn)
             relay_pre = getattr(conn, "jac_relay_pre", False)
@@ -1802,6 +1890,8 @@ StepRec[srI + 2] = PrevVal;
         # presynaptic target would otherwise win (its rule sends nothing back: _add_jac_back checks for addToPre)
         for c in getattr(compile_state, "jac_back_connections", []):
             connection_populations[c].pre_target_var = "ISynJ"
+        for c in getattr(compile_state, "jac_bk_connections", []):
+            connection_populations[c].post_target_var = "ISynJ"
 
     def _add_weight_optimisers(self, genn_model, connection_populations, compile_state,
                                optimiser_custom_updates, readout_custom_updates,

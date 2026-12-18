@@ -439,7 +439,8 @@ def jacobian_debug(compiled_net, ep, every=10):
                   f"(per neuron)  cos(C, Back) {v['JacSCB'] / (np.sqrt(v['JacSCC'] * v['JacSBB']) + 1e-30):.3f}{extra}",
                   flush=True)
     for c, sg in compiled_net.connection_populations.items():
-        if getattr(c, "is_jac_fb", False) and not c.jac_norm and not getattr(c, "jac_car", False):
+        if (getattr(c, "is_jac_fb", False) and not c.jac_norm and not getattr(c, "jac_car", False)
+                and not getattr(c, "jac_bk", False)):
             sg.vars["g"].pull_from_device()
             _gv = np.asarray(sg.vars['g'].values)
             print(f"[jac] ep {ep} {c.name}: |B| {np.abs(_gv).mean():.3g} max {np.abs(_gv).max():.3g} n {_gv.size} "
@@ -451,7 +452,31 @@ def what_debug(compiled_net, ep, every=1000):
     correlation of What with the live weight g over the existing synapses and mean |What| / mean |g| (2026-12-17)"""
     if ep % every:
         return
-    for c, sg in compiled_net.connection_populations.items():
+    cps = compiled_net.connection_populations
+    for c, sg in cps.items():
+        if getattr(c, "jac_bk", False):   # jacobian_hop_route: the backward link k -> j against the forward j -> k
+            f = c.jac_bk_of
+            sgf = cps[f]
+            sg.vars["What"].pull_from_device()
+            sgf.vars["g"].pull_from_device()
+            sg.pull_connectivity_from_device()
+            sgf.pull_connectivity_from_device()
+            w = np.asarray(sg.vars["What"].values, float).ravel()
+            gf = np.asarray(sgf.vars["g"].values, float).ravel()
+            nk = int(np.prod(f.target().shape))
+            key_f = np.asarray(sgf.get_sparse_pre_inds(), np.int64) * nk + np.asarray(sgf.get_sparse_post_inds())
+            key_b = np.asarray(sg.get_sparse_post_inds(), np.int64) * nk + np.asarray(sg.get_sparse_pre_inds())
+            pos = {k_: i_ for i_, k_ in enumerate(key_f)}
+            idx = np.array([pos.get(k_, -1) for k_ in key_b])
+            m = idx >= 0
+            msg = f"[what] ep {ep} {c.name}: {int(m.sum())}/{m.size} links on a forward synapse"
+            if m.sum() > 2:
+                msg += (f", corr(What, g) {np.corrcoef(w[m], gf[idx[m]])[0, 1]:+.3f}"
+                        f" |What|/|g| {np.abs(w[m]).mean() / (np.abs(gf[idx[m]]).mean() + 1e-30):.3f}")
+            if (~m).sum():
+                msg += f"; off-synapse |What|/|g| {np.abs(w[~m]).mean() / (np.abs(gf).mean() + 1e-30):.3f}"
+            print(msg, flush=True)
+            continue
         if not getattr(c, "jac_back", False) or "What" not in sg.vars:
             continue
         sg.vars["What"].pull_from_device()
