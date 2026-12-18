@@ -191,3 +191,21 @@ exp gates                 biascos 0.50+-0.36 0.76+-0.10 0.89+-0.03 0.97 0.98 | s
 exp gates + IV (2nd gate) biascos 0.51+-0.30 0.71+-0.12 0.93+-0.03 0.97 0.98 | size 0.10 0.22 0.78 0.93
 exp gates + IV (mean)     biascos 0.46+-0.41 0.75+-0.11 0.91+-0.03 0.97 0.98 | size 0.10 0.20 0.74 0.92
 -> gates do not improve direction at equal K (ungated as good or better); with the instrument they ~double the deep size.
+
+khopmixK (user 2026-12-18): Back^1..Back^K (h hops of exact state, then C from output links) mixed as a lambda-return ONLY in the update, C learns from Back^1; depth 16, 2 seeds, (8 4 2 1 0 below the top)
+  layers below the top:     8     4     2     1     0
+  khop1    corr      +0.03  +0.15  +0.33  +0.48  +1.00
+  khop1    gradcos   +0.17  +0.43  +0.77  +0.73  +0.53
+  khop1    biascos   +0.20±0.20  +0.44±0.36  +0.81±0.02  +0.82±0.03  +0.58±0.14
+  khop4    corr      +0.10  +0.45  +1.00  +1.00  +1.00
+  khop4    gradcos   +0.19  +0.44  +0.65  +0.60  +0.53
+  khop4    biascos   +0.23±0.19  +0.46±0.33  +0.73±0.11  +0.70±0.01  +0.58±0.14
+  khopmix4 corr      +0.08  +0.37  +0.76  +0.89  +1.00
+  khopmix4 gradcos   +0.19  +0.43  +0.83  +0.72  +0.53
+  khopmix4 biascos   +0.23±0.17  +0.45±0.36  +0.89±0.00  +0.82±0.02  +0.58±0.14
+  layers below the top:     8     4     2     1     0
+  khopmix4 corr      +0.10  +0.46  +0.97  +0.99  +1.00
+  khopmix4 gradcos   +0.21  +0.44  +0.78  +0.65  +0.53
+  khopmix4 biascos   +0.26±0.16  +0.45±0.34  +0.86±0.06  +0.76±0.00  +0.58±0.14
+  (second khopmix4 block: TOY_KMIX 0.8; first: 0.5)
+  Reading: within the chain's reach (2 below) the mix beats both ends (biascos .89 vs Back^1 .81 vs Back^4 .73; Back^4 is exact instantaneously, corr 1.00, but its gradient is noisier); deep (4, 8 below) all equal within seed noise. Reference only: user keeps neighbours one-hop.

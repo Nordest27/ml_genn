@@ -24,6 +24,8 @@ Credit methods (C each neuron sends back, Back_j = sum_k Delta_kj C_k over its r
    relayrec recurrent relay: links from the own layer, layers above or the outputs, nearer more likely (TOY_RDIST
             exp / unif, TOY_RLAM); carrier = mean of the linked carriers (TOY_RSIGN: signed sum) (2026-12-14)
    live     C = Back(t-1)
+   alpha    publish P = (1 - a) C + a Back (TOY_ALPHA); TOY_ALPHA_TGT=1: Back^lam only as C's target, credit = sum Delta C
+   khopK / khopmixK  K hops of state then the mean (khopmixK: lambda-return of Back^1..K in the update only)
 Reported per layer (from the top): corr(Back, exact credit) at lag 0, accumulated-gradient cosine with the exact
 gradient, and the ceiling: cosine between the exact gradients of two halves of the streams.
 Env: TOY_DEPTH (16) TOY_N (32) TOY_M (4) TOY_S (32) TOY_STEPS (4000) TOY_RHO (0.97) TOY_WIRE (rand) TOY_SEEDS (2)
@@ -92,7 +94,7 @@ def run(method, seed):
     spec = method.startswith("spec")
     # feedback specialisation (forward wiring untouched): neuron j serves source sp[l, j] (balanced, random)
     sp = np.stack([(np.arange(N) * M // N)[rng.permutation(N)] for _ in range(DEPTH)])
-    nreg = M if method == "src" or spec else NCAR
+    nreg = M if method == "src" or spec or method.startswith("khop") else NCAR
     # alpha (user 2026-12-11): every neuron publishes P = (1 - ALPHA) C + ALPHA Back; R feedback links from ANY unit
     # (outputs: L; hidden: their P); Back_j = sum_k T_kj P_k over the forward synapses (T: trace of Delta, TOY_KLAM)
     ALPHA = float(E("TOY_ALPHA", 0.5))
@@ -245,10 +247,18 @@ def run(method, seed):
     khop = method.startswith("khop")
     if khop:
         KTR = method.endswith("t")            # khopKt: ONE trace of Delta per synapse (decay TOY_KLAM) for every hop >= 2
-        KH = int(method[4:].rstrip("t"))
+        # khopmixK (user 2026-12-18): the graded estimates Back^1..Back^K (h hops of state, then the mean C) enter ONLY
+        # the update, as a lambda-return over h (TOY_KMIX), each aligned to the state it credits; B (the propagated
+        # mean) still learns from Back^1
+        kmix = method.startswith("khopmix")
+        KH = int(method[7:]) if kmix else int(method[4:].rstrip("t"))
         ktr = [None] * (KH + 1)
-        klam = [((h - 1) / ((h - 1) + 1.0)) for h in range(KH + 1)]   # each of 2 stages: mean lag (h - 1) -> total 2(h - 1)
-        KT = KH if E("TOY_KTGT", "K") == "K" else 1
+        klam = [(max(h - 1, 0) / (max(h - 1, 0) + 1.0)) for h in range(KH + 1)]   # each of 2 stages: mean lag (h - 1) -> total 2(h - 1)
+        KT = 1 if kmix else (KH if E("TOY_KTGT", "K") == "K" else 1)
+        if kmix:
+            lmx = float(E("TOY_KMIX", 0.5))
+            wmix = [(1 - lmx) * lmx ** (q - 1) for q in range(1, KH)] + [lmx ** (KH - 1)]
+            rec_bkh = xp.zeros((KH, TR, S, DEPTH, N), f32)
         bkh = [xp.zeros((S, DEPTH, N), f32) for _ in range(KH)]
         Dh, Doh, Lh = [], [], []
         lagged = KH > 1
@@ -467,6 +477,10 @@ def run(method, seed):
             Pn = (1 - ALPHA) * Cn + ALPHA * back
             bk[:, :-1] = xp.einsum("slkj,slk->slj", T_al, Pn[:, 1:])
             P_al = Pn
+            if E("TOY_ALPHA_TGT"):   # user 2026-12-18: the lambda-return Back^lam is ONLY C's regression target; the update
+                # credit is the one-hop Back = sum Delta C, and neighbours still send C for it (P is a second channel)
+                bk1 = bk.copy()
+                bk1[:, :-1] = xp.einsum("slkj,slk->slj", D, Cn[:, 1:])
         elif khop:
             Dh, Doh, Lh = (Dh + [D])[-(2 * KH):], (Doh + [Do])[-(2 * KH):], (Lh + [L])[-(2 * KH):]
             new = []
@@ -485,7 +499,7 @@ def run(method, seed):
                 bh[:, :-1] = xp.einsum("slkj,slk->slj", Dl, Cn[:, 1:] if h == 1 else bkh[h - 2][:, 1:])
                 new.append(bh)
             bkh = new
-            bk = bkh[KH - 1]
+            bk = bkh[0] if kmix else bkh[KH - 1]
             Lt = Lh[max(0, len(Lh) - 1 - 2 * (KT - 1))]
             tgt = bkh[KT - 1]
             pred = xp.einsum("ljm,sm->slj", B, Lt)
@@ -582,7 +596,11 @@ def run(method, seed):
             print(f"  t {t} carriers: " + " | ".join(row), flush=True)
         if t >= T0:
             i = t - T0
-            rec_a[i], rec_z[i], rec_x[i], rec_ao[i], rec_L[i], rec_bk[i] = a, z, x, ao, L, bk
+            rec_a[i], rec_z[i], rec_x[i], rec_ao[i], rec_L[i], rec_bk[i] = a, z, x, ao, L, (
+                bk1 if (method == "alpha" and E("TOY_ALPHA_TGT")) else bk)
+            if khop and kmix:
+                for q in range(KH):
+                    rec_bkh[q, i] = bkh[q]
         pz = sig(a / NOISE)
         z_old = z
         z = (rs.random_sample((S, DEPTH, N)) < pz).astype(f32)
@@ -644,6 +662,11 @@ def run(method, seed):
                 idx = np.minimum(i + lagl, TR - 1)
                 e = rec_bk[xp.asarray(idx), :, xp.asarray(np.arange(DEPTH))[:, None], xp.asarray(np.arange(N))[None, :]]
                 e = xp.moveaxis(e, -1, 0) * xp.asarray((i + lagl) < TR, dtype=f32)[None]
+            elif khop and kmix:
+                e = xp.zeros((S, DEPTH, N), f32)
+                for q in range(KH):
+                    if i + 2 * q < TR:
+                        e += wmix[q] * rec_bkh[q, i + 2 * q]
             elif khop:
                 lg = np.full(DEPTH, 2 * (KH - 1))
                 e = xp.stack([rec_bk[i + int(lg[l]), :, l] if i + lg[l] < TR else xp.zeros((S, N), f32)
