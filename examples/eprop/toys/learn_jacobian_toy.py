@@ -23,6 +23,8 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 C_j = B_j . L (fast, one number). ONE scalar travels per synapse: Back_j = sum_k Delta_kj C_k (+ the
                 output link at the top). B_j learns by LMS on it: B_j += ETA_B (Back_j - C_j) L (fixed point: the mean
                 Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
+   fblr         fbl with the links B starting at random (e-prop's R) instead of 0: the bridge between e-prop with a first
+                hop (B fixed) and ours (B learned); TOY_BINIT scales the initial B (user 2026-12-18)
    fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
    bp           (user 2026-12-14, the ceiling) exact backprop through the current state, flushed: each step the
                 forward state is frozen and the backward pass is iterated L + 3 times (c <- Delta^T c + the output
@@ -88,7 +90,7 @@ SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feed
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
-FBL = ("fbl", "fbl_c")
+FBL = ("fbl", "fbl_c", "fblr")
 BP = ("bp", "bplive")
 BPTT_W = int(os.environ.get("TOY_BPTT_W", 0))   # 0: L + 3
 ORACLE_EVERY = int(os.environ.get("TOY_ORACLE_EVERY", 0))   # 0: every step, all batch elements (no oracle)
@@ -257,6 +259,12 @@ def run(args):
         ybar = np.zeros((B, H))
     if fbl:
         Bfb = {q: np.zeros((net["size"][q], T.M + H)) for q in net["pops"][1:]}
+        if arm == "fblr":   # user 2026-12-18: the bridge to e-prop - links start at random (e-prop's fixed feedback R on
+            # the E layers, the same draw as the fa / fahop arms; I layers drawn alike) instead of 0, then learn as fbl
+            rng_bi = np.random.default_rng(2000 + seed)
+            sc = float(os.environ.get("TOY_BINIT", 1.0))
+            for q in Bfb:
+                Bfb[q][:, :T.M] = sc * (R[q] if q in R else rng_bi.normal(size=(net["size"][q], T.M)))
         EL = f"E{L}"
     if src_a is not None:
         mid_l = max(1, L // 2)
