@@ -18,6 +18,9 @@ Estimators: C = u + gamma D^T C with D the state-averaged flip effect computed f
   oracX     redrawn pairs, the TRUE mixture (1 - X) sum X^tau (J^(tau+1))_kj (X = lam; 'orac0' = true one-step)
   sepR      redrawn pairs, lam 0, links with a non-significant w^ redrawn from the prior every TOY_RWIN steps
             (first half of the run; structural plasticity)
+  sep0J     sep0 + links with a non-significant w^ add a DIRECT mean Jacobian (k's spike regressed on j's residual
+            trace, lam TOY_LAM) times C_k to j's credit, not propagated (user 2026-12-18)
+  mirror0J  the same on the forward pairs (a check that the extra term does not hurt when one hop is complete)
   sepA      redrawn pairs, adaptive lam (grows while w^ is near 0, max TOY_LMAX)
 Reports cos(C, g) per layer below the top (mean over seeds).
 Env: TOY_N 64 TOY_LAYERS 6 TOY_SIG 3 TOY_PF 0.6 TOY_PL 0.3 TOY_STEPS 40000 TOY_GAMMA 0.9 TOY_ETA 0.002 TOY_LAM 0.5
@@ -72,8 +75,8 @@ def run(seed):
     on = np.array([(a, b) in fset for a, b in zip(bpre.tolist(), bpost.tolist())])
     graphs = {"exact": (fpre, fpost), "mirror0": (fpre, fpost), "sep0": (bpre, bpost),
               "sepL": (bpre, bpost), "sepA": (bpre, bpost),
-              "sepR": (bpre.copy(), bpost.copy())}
-    lam0 = {"sepR": 0.0, "mirror0": 0.0, "sep0": 0.0, "sepL": LAM, "sepA": 0.0}
+              "sepR": (bpre.copy(), bpost.copy()), "sep0J": (bpre, bpost), "mirror0J": (fpre, fpost)}
+    lam0 = {"sep0J": 0.0, "mirror0J": 0.0, "sepR": 0.0, "mirror0": 0.0, "sep0": 0.0, "sepL": LAM, "sepA": 0.0}
     st = {}
     for m in METHODS:
         if m == "exact" or m.startswith("orac"):
@@ -81,9 +84,10 @@ def run(seed):
         pr, po = graphs[m]
         st[m] = dict(pr=pr, po=po, wh=np.zeros(pr.size), X=np.zeros(pr.size), x2=np.full(pr.size, 1e-2),
                      lam=np.full(pr.size, lam0[m]), m1=np.zeros(pr.size), m2=np.zeros(pr.size),
-                     D=np.zeros(pr.size), Dn=0)
+                     D=np.zeros(pr.size), Dn=0, XJ=np.zeros(pr.size), xj2=np.full(pr.size, 1e-2),
+                     dj=np.zeros(pr.size))
     z = np.zeros(NT); xi = np.zeros(NT)
-    Imean = np.zeros(NT)
+    Imean = np.zeros(NT); zmean = np.full(NT, 0.2)
     Dex = np.zeros(fpre.size)
     burn = STEPS // 2
     for s in range(STEPS):
@@ -123,6 +127,14 @@ def run(seed):
             zj = z[fpre]; Vk = V[fpost]
             Dex += sig(Vk + w * (1 - zj)) - sig(Vk - w * zj)
         znew = (rng.random(NT) < p).astype(float)
+        zmean += 0.001 * (znew - zmean)
+        for m, d in st.items():
+            if m.endswith("J"):
+                # direct mean Jacobian of k's spike at s on j's residual trace up to s - 1 (lam TOY_LAM), not via a w
+                d["XJ"] = LAM * d["XJ"] + xi[d["pr"]]
+                x = d["XJ"]
+                d["xj2"] += 0.001 * (x * x - d["xj2"])
+                d["dj"] += ETA * ((znew - zmean)[d["po"]] - d["dj"] * x) * x / (d["xj2"] + 1e-6)
         xi = znew - p
         z = znew
     Dex /= (STEPS - burn)
@@ -141,6 +153,15 @@ def run(seed):
             d = st[m]; Dm, pr, po = d["D"] / d["Dn"], d["pr"], d["po"]
         Jm = np.zeros((NT, NT)); np.add.at(Jm, (po, pr), Dm)
         C = np.linalg.solve(np.eye(NT) - GAMMA * Jm.T, u)
+        if m.endswith("J"):
+            # non-propagated: the links whose one-hop w^ is not significant add their direct mean Jacobian times C_k to
+            # j's credit only (j does not send it on)
+            d = st[m]
+            sd = np.sqrt(np.maximum(d["m2"] - d["m1"] ** 2, 0))
+            off = np.abs(d["m1"]) < HC * sd
+            Dj = np.zeros((NT, NT)); np.add.at(Dj, (d["po"][off], d["pr"][off]), d["dj"][off] / (1 + LAM))
+            C = C + GAMMA * Dj.T @ C
+            out[m + "_off"] = float(off.mean())
         cs = []
         for l in range(NL - 2, -1, -1):
             a, b = C[l * N:(l + 1) * N], g[l * N:(l + 1) * N]
@@ -162,6 +183,9 @@ if __name__ == "__main__":
     for m in METHODS:
         a = np.array([r[m] for r in res])
         print(f"  {m:8s} " + " ".join(f"{v:5.2f}" for v in a.mean(0)) + "   sd " + " ".join(f"{v:4.2f}" for v in a.std(0)))
+    for m in ("sep0J", "mirror0J"):
+        if m in METHODS:
+            print("  %s fraction of links treated as beyond one hop: %.2f" % (m, np.mean([r[m + "_off"] for r in res])))
     if "sepR" in METHODS:
         print("  sepR links on a forward synapse after redrawing: %.2f" % np.mean([r["sepR_on"] for r in res]))
     if "sepA" in METHODS:

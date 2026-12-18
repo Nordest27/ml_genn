@@ -29,3 +29,24 @@ cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
 
 
 Reading: learned traced w^ = oracle mixture, so estimation is not the limit; indirect (multi-step) effects of a non-target are weak and add little (+0.0-0.07, within sd). The loss is coverage: overlap 0.35 gives cos ~ sqrt(0.35) at the first hop and compounds with depth. Redrawing links whose w^ is not significant (same j, new k from the same prior) raises coverage to 0.64-0.67 and the deep alignment from 0.12-0.26 to 0.59-0.78 (longer run).
+
+== 2026-12-18 direct non-propagated mean Jacobian on links beyond one hop (sep0J / mirror0J)
+N 64 layers 6 sig 3.0 steps 40000 gamma 0.9 eta 0.002 lam 0.5 lmax 0.8 hc 2.0 | overlap of the redrawn graph 0.35
+cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
+  mirror0   1.00  1.00  1.00  1.00  1.00   sd 0.00 0.00 0.00 0.00 0.00
+  mirror0J  1.00  1.00  1.00  1.00  1.00   sd 0.00 0.00 0.00 0.00 0.00
+  sep0      0.57  0.27  0.12  0.27  0.22   sd 0.06 0.08 0.14 0.12 0.11
+  sep0J     0.59  0.28  0.11  0.26  0.20   sd 0.05 0.06 0.13 0.12 0.11
+  sep0J fraction of links treated as beyond one hop: 0.64
+  mirror0J fraction of links treated as beyond one hop: 0.09
+
+N 64 layers 6 sig 3.0 steps 40000 gamma 0.9 eta 0.002 lam 0.8 lmax 0.8 hc 2.0 | overlap of the redrawn graph 0.35
+cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
+  mirror0   1.00  1.00  1.00  1.00  1.00   sd 0.00 0.00 0.00 0.00 0.00
+  mirror0J  1.00  1.00  1.00  1.00  1.00   sd 0.00 0.00 0.00 0.00 0.00
+  sep0      0.57  0.27  0.12  0.27  0.22   sd 0.06 0.08 0.14 0.12 0.11
+  sep0J     0.58  0.28  0.11  0.27  0.21   sd 0.05 0.07 0.14 0.13 0.11
+  sep0J fraction of links treated as beyond one hop: 0.64
+  mirror0J fraction of links treated as beyond one hop: 0.09
+
+Reading: no gain over sep0 at lam 0.5 or 0.8 (within sd); does not hurt on the forward pairs (mirror0J = 1.00).
