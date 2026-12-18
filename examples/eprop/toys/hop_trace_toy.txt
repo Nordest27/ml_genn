@@ -1,0 +1,31 @@
+hop_trace_toy.py results 2026-12-18 (3 seeds; cos(C, g) by layer below the top)
+
+== default (lam 0.5, lmax 0.8)
+N 64 layers 6 sig 3.0 steps 40000 gamma 0.9 eta 0.002 lam 0.5 lmax 0.8 hc 2.0 | overlap of the redrawn graph 0.35
+cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
+  sep0      0.57  0.27  0.12  0.27  0.22   sd 0.06 0.08 0.14 0.12 0.11
+  sepL      0.61  0.30  0.19  0.33  0.25   sd 0.03 0.05 0.08 0.16 0.16
+  sepA      0.59  0.29  0.15  0.29  0.23   sd 0.05 0.07 0.10 0.13 0.12
+  orac0     0.57  0.27  0.13  0.28  0.23   sd 0.06 0.08 0.13 0.12 0.11
+  orac0.5   0.62  0.31  0.21  0.32  0.24   sd 0.03 0.05 0.09 0.15 0.15
+  orac0.8   0.65  0.33  0.25  0.33  0.24   sd 0.03 0.05 0.10 0.16 0.16
+  sepA mean lam on / off a forward synapse: 0.15 / 0.79
+
+
+== structural redraw
+N 64 layers 6 sig 3.0 steps 40000 gamma 0.9 eta 0.002 lam 0.5 lmax 0.8 hc 2.0 | overlap of the redrawn graph 0.35
+cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
+  mirror0   1.00  1.00  1.00  1.00  1.00   sd 0.00 0.00 0.00 0.00 0.00
+  sep0      0.57  0.26  0.12  0.26  0.22   sd 0.06 0.08 0.14 0.12 0.10
+  sepA      0.59  0.28  0.15  0.28  0.22   sd 0.04 0.07 0.11 0.13 0.11
+  sepR      0.82  0.71  0.59  0.60  0.51   sd 0.08 0.09 0.26 0.30 0.18
+  sepR links on a forward synapse after redrawing: 0.64
+  sepA mean lam on / off a forward synapse: 0.16 / 0.79
+
+N 64 layers 6 sig 3.0 steps 120000 gamma 0.9 eta 0.002 lam 0.5 lmax 0.8 hc 2.0 | overlap of the redrawn graph 0.35
+cos(C, g) by layer below the top (1 .. 5), mean over 3 seeds
+  sepR      0.86  0.84  0.78  0.76  0.67   sd 0.05 0.02 0.10 0.12 0.17
+  sepR links on a forward synapse after redrawing: 0.67
+
+
+Reading: learned traced w^ = oracle mixture, so estimation is not the limit; indirect (multi-step) effects of a non-target are weak and add little (+0.0-0.07, within sd). The loss is coverage: overlap 0.35 gives cos ~ sqrt(0.35) at the first hop and compounds with depth. Redrawing links whose w^ is not significant (same j, new k from the same prior) raises coverage to 0.64-0.67 and the deep alignment from 0.12-0.26 to 0.59-0.78 (longer run).
