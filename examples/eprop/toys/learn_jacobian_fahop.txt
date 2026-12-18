@@ -1,0 +1,30 @@
+e-prop with a first hop (user 2026-12-18), learn_jacobian_toy.py 4 seeds 20000 steps eta 0.01; fahop = exact first hop into the targets' FIXED random feedback; fa+hop = unit(fa) + unit(fahop); fbl = ours
+learning toy  seeds 4  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fahop    loss 0.205+-0.010 -> 0.086+-0.013   acc 0.410+-0.012 -> 0.872+-0.035   rate 0.199+-0.008
+fa       loss 0.210+-0.011 -> 0.240+-0.015   acc 0.398+-0.011 -> 0.514+-0.032   rate 0.324+-0.030
+fbl      loss 0.185+-0.011 -> 0.018+-0.001   acc 0.466+-0.022 -> 0.981+-0.001   rate 0.264+-0.017
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fahop    loss 0.232+-0.012 -> 0.168+-0.010   acc 0.334+-0.003 -> 0.541+-0.061   rate 0.198+-0.016
+fa       loss 0.235+-0.011 -> 0.238+-0.060   acc 0.333+-0.006 -> 0.581+-0.085   rate 0.335+-0.024
+fbl      loss 0.212+-0.012 -> 0.027+-0.001   acc 0.381+-0.004 -> 0.966+-0.002   rate 0.273+-0.010
+learning toy  seeds 4  steps 20000  eta 0.01  plastic low  evals 6  TAU 2000
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fahop    loss 0.210+-0.011 -> 0.195+-0.008   acc 0.402+-0.012 -> 0.493+-0.016   rate 0.194+-0.010
+fa       loss 0.210+-0.012 -> 0.208+-0.017   acc 0.400+-0.011 -> 0.469+-0.026   rate 0.258+-0.016
+fbl      loss 0.203+-0.012 -> 0.104+-0.009   acc 0.424+-0.018 -> 0.773+-0.035   rate 0.303+-0.016
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fahop    loss 0.234+-0.012 -> 0.217+-0.010   acc 0.329+-0.001 -> 0.396+-0.006   rate 0.202+-0.015
+fa       loss 0.235+-0.012 -> 0.231+-0.012   acc 0.330+-0.002 -> 0.362+-0.009   rate 0.272+-0.018
+fbl      loss 0.230+-0.012 -> 0.169+-0.014   acc 0.342+-0.006 -> 0.553+-0.012   rate 0.324+-0.018
+learning toy  seeds 4  steps 20000  eta 0.01  plastic all  evals 6  TAU 2000
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fa+hop   loss 0.207+-0.010 -> 0.080+-0.023   acc 0.404+-0.011 -> 0.831+-0.108   rate 0.290+-0.013
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fa+hop   loss 0.232+-0.011 -> 0.082+-0.032   acc 0.336+-0.007 -> 0.870+-0.089   rate 0.340+-0.024
+learning toy  seeds 4  steps 20000  eta 0.01  plastic low  evals 6  TAU 2000
+== L 4   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fa+hop   loss 0.210+-0.011 -> 0.198+-0.016   acc 0.401+-0.011 -> 0.510+-0.029   rate 0.252+-0.004
+== L 8   loss / accuracy: early (blocks 2-3) -> late (last 20%);   final mean E rate
+fa+hop   loss 0.235+-0.012 -> 0.228+-0.010   acc 0.330+-0.003 -> 0.368+-0.013   rate 0.281+-0.015
+Reading: all plastic 4L the hop alone lifts e-prop (0.51 -> 0.87), at 8L it is back at e-prop (0.54); fa+hop 0.83/0.87 with large seed spread; ours 0.98/0.97. Bottom half plastic (credit crosses frozen layers): every fixed-feedback arm at chance (0.36-0.51), ours 0.77/0.55 - the frozen layers cannot align to fixed feedback, the hop does not fix that.

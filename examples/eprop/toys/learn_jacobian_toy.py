@@ -9,6 +9,8 @@ Credit C (n, M) per E layer, scaled to unit rms per layer each step (arms differ
    b  fa      fixed random feedback per neuron (feedback alignment)
    c  jac+fa  unit(jac) + unit(fa)
    d  frozen  no hidden learning (control)
+   fa+hop     unit(fa) + unit(fahop): e-prop's own feedback plus the propagated hop (double counting allowed)
+   fahop      e-prop with a first hop (2026-12-18): exact first hop into the targets' FIXED random feedback R
 Online arms (what a device would do; user 2026-12-10: "S as a quantity injected by all motor neurons"): every step each
 synapse sends Delta_kj(t) x S_k back (exact flip effect, dense); S_j <- S_j + (msg_j - S_j) / tau (slow mean of what
 arrives); credit = msg_j (the first hop into the neighbours' slow S); the outputs inject at the top through Delta_out.
@@ -471,6 +473,9 @@ def run(args):
         if arm != "frozen" and t >= T.WARM and sched:
             if arm in ("jac", "jac+fa"):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
+            elif arm in ("fahop", "fa+hop"):   # user 2026-12-18: e-prop with a first hop - the exact flip hop into the targets'
+                # FIXED random feedback (no learning of the feedback); the top layer hops into the outputs' error
+                Cj = jac_credit(net, z, a, {k: (R[k] if k in R else np.zeros_like(v)) for k, v in Sbar.items()}, lpops)
             for i in plastic_conns:
                 src, tgt, W, m = net["conns"][i]
                 if arm == "oracle":
@@ -493,8 +498,10 @@ def run(args):
                     Cu = unit(msg[tgt])
                     Ls = (np.einsum("bkc,bc->bk", Cu, err) if arm == "vec" else
                           Cu[..., 0] * (err.sum(1)[:, None] if arm == "sc_one" else 1.0))
-                elif arm == "jac":
+                elif arm in ("jac", "fahop"):
                     C = unit(Cj[tgt])
+                elif arm == "fa+hop":   # user 2026-12-18: e-prop's own fixed feedback PLUS the propagated hop
+                    C = unit(unit(R[tgt])[None] + unit(Cj[tgt]))
                 elif arm == "fa":
                     C = np.broadcast_to(unit(R[tgt]), (B,) + R[tgt].shape)
                 elif arm != "oracle":     # jac+fa (the oracle's Ls is set above)
