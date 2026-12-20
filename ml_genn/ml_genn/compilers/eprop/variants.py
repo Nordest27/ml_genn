@@ -745,6 +745,10 @@ class HiddenRuleConfig:
                                        # learning) instead of the gate its regressor was delivered with, removing the
                                        # errors-in-variables shrink of B from the gate noise (toy: deep credit size x2,
                                        # direction 0.87 -> 0.92 rand / 0.89 mean at 4 below)
+    jacobian_local_norm: bool = False   # (user 2026-12-20: updates local to the synapse) the links' NLMS divides by the
+                                     # running power of the synapse's OWN presynaptic carrier (synapse var JacPw, tau
+                                     # 1000 steps), not by the sum over the neuron's links (ISynNL twins): g += Eta err
+                                     # L_m / <L_m^2>; input-conditioned U likewise (features standardised). Ungated only
     jacobian_in_feat: str = ""    # (user 2026-12-20; toys/learn_jacobian_infeat.txt) input-conditioned feedback links:
                                      # each link's weight is g + sum_f U_f F_f, F the neuron's standardised local features,
                                      # U learned by the same NLMS error (rate jacobian_in_eta, normalised by sum F^2).
@@ -1118,6 +1122,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_credit_clip must be >= 0 and needs jacobian")
         if self.jacobian_in_feat not in ("", "ei", "in", "rate"):
             raise ValueError("jacobian_in_feat: '', 'ei', 'in' or 'rate'")
+        if self.jacobian_local_norm and self.jacobian and self.jacobian_relay_gate:
+            raise ValueError("jacobian_local_norm: ungated links only (not with jacobian_relay_gate)")
         if self.jacobian_in_feat and self.jacobian and self.jacobian_relay_gate:   # no jacobian: unused (rules derived
             raise ValueError("jacobian_in_feat: ungated links only (not with jacobian_relay_gate)")   # from the hidden one)
         object.__setattr__(self, "jacobian_in_taus", tuple(float(t) for t in self.jacobian_in_taus))
