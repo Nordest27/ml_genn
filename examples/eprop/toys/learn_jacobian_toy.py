@@ -95,6 +95,7 @@ SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feed
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
+LOCAL_NORM = os.environ.get("TOY_LOCAL_NORM", "") == "1"
 FBL = ("fbl", "fbl_c", "fblr", "fblx", "fblin", "fblrate")
 CBIAS = os.environ.get("TOY_CBIAS", "") == "1"   # user 2026-12-21: a constant carrier, L -> [L, 1] (fbl arms)
 FLIPRO = os.environ.get("TOY_FLIPRO", "") == "1"   # user 2026-12-20: XOR credit - the readout's sign flips with the context
@@ -271,6 +272,7 @@ def run(args):
         ybar = np.zeros((B, H))
     if fbl:
         Bfb = {q: np.zeros((net["size"][q], T.M + H + CBIAS)) for q in net["pops"][1:]}
+        Pcar = np.ones(T.M + H + CBIAS)   # TOY_LOCAL_NORM: running power of each carrier, read by its own synapses
         if arm == "fblx":
             Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
         if arm in ("fblin", "fblrate"):   # user 2026-12-20: links conditioned on the neuron's own local information
@@ -538,7 +540,12 @@ def run(args):
                 back[sp_l] += np.einsum("bhj,bh->bj", Dh, sp_w * eh)
                 Wh += sp_eta * (eh_learn.T @ z[sp_l] / B) * Wmask
                 bh += sp_eta * eh_learn.mean(0)
-            nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
+            if LOCAL_NORM:   # user 2026-12-20: no neuron-level normalisation - each link synapse divides by the running
+                # power of its OWN presynaptic carrier (diagonal normalisation), not by the sum over the neuron's links
+                Pcar += ((Lall ** 2).mean(0) - Pcar) / 1000.0
+                nl = (Pcar + 1e-6)[None, None, :]
+            else:
+                nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
                 Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
             if arm in ("fblin", "fblrate"):   # same residual, NLMS on the feature x carrier regressor
@@ -548,8 +555,11 @@ def run(args):
                         Ec_t[q] += (((back[q] - Cf[q]) ** 2).mean(0) - Ec_t[q]) / TRUST_TAU
                         alpha_t[q] = np.clip((Ep_t[q] - Ec_t[q]) / (Ep_t[q] + 1e-12), 0.0, 1.0)
                 for q in Bfb:
-                    f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
-                    nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
+                    if LOCAL_NORM:   # per feature x carrier: the features are standardised (<F^2> = 1), so only the
+                        nf = nl[:, :, None, :]   # carrier's own power remains
+                    else:
+                        f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
+                        nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
                     Ufb[q] += eta_u * np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
                                               * Lall[:, None, None, :] / nf, 0)
                 if REC and t >= steps - rec_n and t % rec_every == 0:
