@@ -38,3 +38,5 @@ Total input at 3 taus (0.119) ~ random groups (0.112) > every split (0.13) > own
 features do not help at 8L (the oracle shows per-context credit is learnable there). Testing U eta 0.03 / 40k steps.
 8L U eta sweep (random K=4, 3 taus): 0.01 0.221 (40k steps: 0.218), 0.03 0.192+-0.011, 0.1 0.157+-0.014 = oracle 0.158.
 The feature weights must learn fast enough; at 8L the oracle is reached.
+8L U eta 0.3: 0.157+-0.014 (same as 0.1). 4L low: U eta 0.03 0.100+-0.009, 0.1 0.100+-0.009 = oracle 0.099 (0.01: 0.112).
+=> with U fast enough, input-conditioned links match the per-context oracle at 4L and 8L (only bottom plastic); flat above.
