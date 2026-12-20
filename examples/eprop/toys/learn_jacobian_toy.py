@@ -96,6 +96,7 @@ WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 FBL = ("fbl", "fbl_c", "fblr", "fblx", "fblin", "fblrate")
+CBIAS = os.environ.get("TOY_CBIAS", "") == "1"   # user 2026-12-21: a constant carrier, L -> [L, 1] (fbl arms)
 FLIPRO = os.environ.get("TOY_FLIPRO", "") == "1"   # user 2026-12-20: XOR credit - the readout's sign flips with the context
 # and the target is (0.9, 0.1) in both, so every hidden neuron's effect on the output reverses with the context: its
 # state-averaged credit is ~0 below the top. fblx = fbl with one set of links per context (links that see the context)
@@ -269,19 +270,38 @@ def run(args):
         sp_tau = float(os.environ.get("TOY_SP_SMOOTH", 0))   # >0: the head predicts the low-pass (tau steps) of its bit
         ybar = np.zeros((B, H))
     if fbl:
-        Bfb = {q: np.zeros((net["size"][q], T.M + H)) for q in net["pops"][1:]}
+        Bfb = {q: np.zeros((net["size"][q], T.M + H + CBIAS)) for q in net["pops"][1:]}
         if arm == "fblx":
             Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
         if arm in ("fblin", "fblrate"):   # user 2026-12-20: links conditioned on the neuron's own local information
             KIN = 1 if arm == "fblrate" else int(os.environ.get("TOY_IN_K", 4))
-            tau_f, tau_m = float(os.environ.get("TOY_IN_TAU", 100)), 4000.0
+            taus_f = np.array([float(x) for x in os.environ.get("TOY_IN_TAUS", os.environ.get("TOY_IN_TAU", "100")).split(",")])
+            tau_m = 4000.0
+            KF = KIN * len(taus_f)   # TOY_IN_TAUS "30,100,300": each group drive low-passed at every tau (user 2026-12-21)
             eta_u = float(os.environ.get("TOY_U_ETA", ETA_B))
             rng_g = np.random.default_rng(4000 + seed)
             grp = {i: rng_g.integers(0, KIN, size=W.shape) for i, (src, tgt, W, _) in enumerate(net["conns"])}
-            Ufb = {q: np.zeros((net["size"][q], KIN, T.M + H)) for q in Bfb}
-            fbar = {q: np.zeros((B, net["size"][q], KIN)) for q in Bfb}
-            fmu = {q: np.zeros((net["size"][q], KIN)) for q in Bfb}
-            fvar = {q: np.ones((net["size"][q], KIN)) for q in Bfb}
+            IN_GROUP = os.environ.get("TOY_IN_GROUP", "rand")
+            if IN_GROUP in ("len", "len_i"):   # user 2026-12-20: compartments by connection length: long = crossing a layer
+                lay = lambda p: 0 if p == "IN" else int(p[1:])   # (feedforward, incl. input), short = within the layer
+                KIN = 2 if IN_GROUP == "len" else 3   # len_i: inhibitory (local) as its own third group
+                KF = KIN * len(taus_f)
+                grp = {i: np.full(W.shape, 2 if (IN_GROUP == "len_i" and src[0] == "I" and src != "IN")
+                                  else int(lay(src) != lay(tgt)))
+                       for i, (src, tgt, W, _) in enumerate(net["conns"])}
+            if IN_GROUP == "src":   # groups by source kind (device-friendly): inh / recurrent / from below
+                KIN = 3
+                KF = KIN * len(taus_f)
+                grp = {i: np.full(W.shape, 0 if src[0] == "I" else (1 if src == tgt else 2))
+                       for i, (src, tgt, W, _) in enumerate(net["conns"])}
+            Ufb = {q: np.zeros((net["size"][q], KF, T.M + H + CBIAS)) for q in Bfb}
+            fbar = {q: np.zeros((B, net["size"][q], KIN, len(taus_f))) for q in Bfb}
+            fmu = {q: np.zeros((net["size"][q], KF)) for q in Bfb}
+            fvar = {q: np.ones((net["size"][q], KF)) for q in Bfb}
+            draw = {}
+            REC = os.environ.get("TOY_REC", "")        # offline feature study: record Back, raw group drives, L, ctx
+            rec_n, rec_every = int(os.environ.get("TOY_REC_N", 4000)), 2
+            recd = {"ctx": [], "L": [], **{f"back_{q}": [] for q in Bfb if q[0] == "E"}, **{f"d_{q}": [] for q in Bfb if q[0] == "E"}}
         if arm == "fblr":   # user 2026-12-18: the bridge to e-prop - links start at random (e-prop's fixed feedback R on
             # the E layers, the same draw as the fa / fahop arms; I layers drawn alike) instead of 0, then learn as fbl
             rng_bi = np.random.default_rng(2000 + seed)
@@ -454,6 +474,8 @@ def run(args):
                     Rrel = np.sqrt((rel_cov ** 2).sum(1))
                     eh = eh * (Rrel / (Rrel.mean() + 1e-12))[None]
                 Lall = np.concatenate([errT, sp_w * eh], 1)
+            if CBIAS:
+                Lall = np.concatenate([Lall, np.ones((B, 1))], 1)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
                 for q in Bfb:
@@ -467,10 +489,13 @@ def run(args):
                             if tgt == q:
                                 for k in range(KIN):
                                     d[:, :, k] += z[src] @ (W * (grp[i] == k)).T
-                    fbar[q] += (d - fbar[q]) / tau_f
-                    fmu[q] += (fbar[q].mean(0) - fmu[q]) / tau_m
-                    fvar[q] += (((fbar[q] - fmu[q][None]) ** 2).mean(0) - fvar[q]) / tau_m
-                fin = {q: (fbar[q] - fmu[q][None]) / np.sqrt(fvar[q][None] + 1e-6) for q in Bfb}
+                    draw[q] = d
+                    fbar[q] += (d[..., None] - fbar[q]) / taus_f
+                    ff = fbar[q].reshape(B, net["size"][q], KF)
+                    fmu[q] += (ff.mean(0) - fmu[q]) / tau_m
+                    fvar[q] += (((ff - fmu[q][None]) ** 2).mean(0) - fvar[q]) / tau_m
+                fin = {q: (fbar[q].reshape(B, net["size"][q], KF) - fmu[q][None]) / np.sqrt(fvar[q][None] + 1e-6)
+                       for q in Bfb}
                 for q in Bfb:
                     Cf[q] = Cf[q] + np.einsum("bjk,jkm,bm->bj", fin[q], Ufb[q], Lall)
             send = Cf
@@ -506,6 +531,11 @@ def run(args):
                     nf = nl[:, :, :, None] * ((fin[q] ** 2).sum(2)[:, :, None, None] + 1e-6)
                     Ufb[q] += eta_u * np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
                                               * Lall[:, None, None, :] / nf, 0)
+                if REC and t >= steps - rec_n and t % rec_every == 0:
+                    recd["ctx"].append(ctx); recd["L"].append(Lall.astype(np.float32))
+                    for q in Bfb:
+                        if q[0] == "E":
+                            recd[f"back_{q}"].append(back[q].astype(np.float32)); recd[f"d_{q}"].append(draw[q].astype(np.float32))
         if t in eval_steps:
             z0 = {q: z[q][:1] for q in net["pops"]}
             a0 = {q: a[q][:1] for q in a}
@@ -582,6 +612,8 @@ def run(args):
         if (t + 1) % WIN == 0:
             curve.append((float(np.mean(loss[-WIN:])), float(np.mean(acc[-WIN:]))))
         zprev, z, p = z, znew, pnew
+    if fbl and arm in ("fblin", "fblrate") and REC:
+        np.savez_compressed(f"{REC}/rec_{arm}_L{L}_{plastic}_s{seed}.npz", **{k: np.array(v) for k, v in recd.items()})
     rate = float(np.mean([z[f"E{l}"].mean() for l in range(1, L + 1)]))
     if WHAT:
         cw = [float(np.corrcoef(WHAT[i][W != 0], W[W != 0])[0, 1]) for i, (src, tgt, W, _) in enumerate(net["conns"])
