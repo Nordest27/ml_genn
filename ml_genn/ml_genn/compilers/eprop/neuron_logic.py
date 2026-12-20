@@ -677,6 +677,41 @@ def add_hop_input(model_copy):
     model_copy.append_sim_code(f"JacIn = {inp};\nJacInM = 0.999 * JacInM + 0.001 * JacIn;")
 
 
+def add_link_features(model_copy, kind, taus, tau_stat=4000.0):
+    """jacobian_in_feat (user 2026-12-20): the local features the input-conditioned feedback links read. Raw drives
+    ("ei": Isyn and ISynInh, "in": their sum, "rate": own spikes JacZ), each low-passed at every tau, standardised by
+    a slow running mean / variance (tau_stat): JacFs<j>; JacFn = sum_j JacFs<j>^2 (the NLMS normaliser of U).
+    Runs after every input edit (reads the step's synaptic input)."""
+    names = [v[0] for v in model_copy.model.get("additional_input_vars", [])]
+    if kind == "ei":
+        if "ISynInh" not in names:
+            raise RuntimeError("jacobian_in_feat 'ei' needs the inhibitory channel")
+        raw = ["Isyn", "ISynInh"]
+    elif kind == "in":
+        raw = ["Isyn + ISynInh" if "ISynInh" in names else "Isyn"]
+    else:
+        raw = ["JacZ"]
+    pre, code, j = [], [], 0
+    for r, x in enumerate(raw):
+        for tau in taus:
+            a = 1.0 / float(tau)
+            for v, init in ((f"JacFr{j}", 0.0), (f"JacFm{j}", 0.0), (f"JacFv{j}", 1.0), (f"JacFs{j}", 0.0)):
+                model_copy.add_var(v, "scalar", init)
+            upd = f"JacFr{j} += {a!r} * (({x}) - JacFr{j});"
+            (pre if kind == "rate" else code).append(upd)   # rate: before add_jacobian's prepended "JacZ = 0.0"
+            b = 1.0 / float(tau_stat)
+            code += [f"JacFm{j} += {b!r} * (JacFr{j} - JacFm{j});",
+                     f"JacFv{j} += {b!r} * ((JacFr{j} - JacFm{j}) * (JacFr{j} - JacFm{j}) - JacFv{j});",
+                     f"JacFs{j} = (JacFr{j} - JacFm{j}) / sqrt(JacFv{j} + 1e-6);"]
+            j += 1
+    model_copy.add_var("JacFn", "scalar", 0.0)
+    code.append("JacFn = " + " + ".join(f"JacFs{i} * JacFs{i}" for i in range(j)) + ";")
+    if pre:
+        model_copy.prepend_sim_code("\n".join(pre))
+    model_copy.append_sim_code("\n".join(code))
+    return j
+
+
 def add_jacobian_predict(model_copy, weight, tau, eta, relay, task=1.0):
     """rule.jacobian_predict (2026-12-13): the prediction dendrite of a jacobian hidden neuron (after add_jacobian).
     ISynPd = sum w z_pre (its lateral dendrite, last step's spikes), ISynPt = its target input's spike (one-to-one),

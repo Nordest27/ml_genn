@@ -745,6 +745,13 @@ class HiddenRuleConfig:
                                        # learning) instead of the gate its regressor was delivered with, removing the
                                        # errors-in-variables shrink of B from the gate noise (toy: deep credit size x2,
                                        # direction 0.87 -> 0.92 rand / 0.89 mean at 4 below)
+    jacobian_in_feat: str = ""    # (user 2026-12-20; toys/learn_jacobian_infeat.txt) input-conditioned feedback links:
+                                     # each link's weight is g + sum_f U_f F_f, F the neuron's standardised local features,
+                                     # U learned by the same NLMS error (rate jacobian_in_eta, normalised by sum F^2).
+                                     # "ei": excitatory and inhibitory input (turns on the inhibitory channel), "in": the
+                                     # total input, "rate": own spikes; each low-passed at every jacobian_in_taus
+    jacobian_in_taus: tuple = (30.0, 100.0, 300.0)
+    jacobian_in_eta: float = 0.01
     jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
                                        # carriers (they compound ~16x in power per layer with exp gates); 0: off
     jacobian_credit_norm: float = 0.0  # >0 (user 2026-12-12, credit vanishing at depth; toy TOY_CSEND var): tau (steps) of
@@ -1109,6 +1116,11 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_credit_norm must be >= 0 and needs jacobian")
         if self.jacobian_credit_clip < 0 or (self.jacobian_credit_clip > 0 and not self.jacobian):
             raise ValueError("jacobian_credit_clip must be >= 0 and needs jacobian")
+        if self.jacobian_in_feat not in ("", "ei", "in", "rate"):
+            raise ValueError("jacobian_in_feat: '', 'ei', 'in' or 'rate'")
+        if self.jacobian_in_feat and self.jacobian and self.jacobian_relay_gate:   # no jacobian: unused (rules derived
+            raise ValueError("jacobian_in_feat: ungated links only (not with jacobian_relay_gate)")   # from the hidden one)
+        object.__setattr__(self, "jacobian_in_taus", tuple(float(t) for t in self.jacobian_in_taus))
         if self.jacobian_relay_clip < 0 or (self.jacobian_relay_clip > 0 and not self.jacobian_relay):
             raise ValueError("jacobian_relay_clip must be >= 0 and needs jacobian_relay")
         if self.spike_cost_band is not None:

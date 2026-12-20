@@ -450,7 +450,8 @@ class EPropCompiler(Compiler):
         # to know the inhibition its neurons receive (decorrelation reward)
         self.inhibitory_channel = (inhibitory_reversal is not None or
                                    any(r.local is not None and (r.local.decorr != 0 or r.local.cancel != 0)
-                                       for r in rules))
+                                       for r in rules)
+                                   or any(getattr(r, "jacobian_in_feat", "") == "ei" for r in rules))
         self.inhibition_scaling = {}
         for c, cfg in self.plastic_inhibition.items():
             if cfg.scaling > 0:
@@ -1093,6 +1094,9 @@ StepRec[srI + 2] = PrevVal;
             if getattr(self, "_jac_hop_learn", False) and model_copy.has_var("JacS"):   # learned hop weight: the
                 # step's synaptic input, after every input edit
                 neuron_logic.add_hop_input(model_copy)
+            r = self.rule_for(pop) if type(pop.neuron) in _JAC_NEURONS else None
+            if r is not None and r.jacobian and r.jacobian_in_feat and model_copy.has_var("JacBack"):
+                neuron_logic.add_link_features(model_copy, r.jacobian_in_feat, r.jacobian_in_taus)
         else:
             neuron_logic.add_input_noise_code(model_copy)
 
@@ -1377,6 +1381,26 @@ StepRec[srI + 2] = PrevVal;
                                          var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
             # learned feedback link: C_j += B L_m (L one step late); NLMS on the first hop, both sides on the L of
             # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
+            r_in = self.rule_for(target_pop)
+            if r_in.jacobian_in_feat:   # input-conditioned link (user 2026-12-20): weight g + sum_f U_f F_f
+                nf = len(r_in.jacobian_in_taus) * (2 if r_in.jacobian_in_feat == "ei" else 1)
+                eff = "g + " + " + ".join(f"U{f} * JacFs{f}_post" for f in range(nf))
+                upd = "\n".join(f"U{f} += EtaU * jerr * JacFs{f}_post / (JacFn_post + 1e-6);" for f in range(nf))
+                return WeightUpdateModel(
+                    model={"params": [("Eta", "scalar"), ("EtaU", "scalar")],
+                           "vars": [("g", "scalar")] + [(f"U{f}", "scalar") for f in range(nf)],
+                           "pre_neuron_var_refs": [("PG_pre", "scalar"), ("JacCPrev_pre", "scalar")],
+                           "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
+                                                    ("JacNLPrev_post", "scalar"), ("JacFn_post", "scalar")]
+                                                   + [(f"JacFs{f}_post", "scalar") for f in range(nf)],
+                           "synapse_dynamics_code": (
+                               f"addToPost(({eff}) * PG_pre);\n"
+                               "const scalar jerr = (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n"
+                               "g += Eta * jerr;\n" + upd)},
+                    param_vals={"Eta": float(r_in.jacobian_eta), "EtaU": float(r_in.jacobian_in_eta)},
+                    var_vals={"g": 0.0, **{f"U{f}": 0.0 for f in range(nf)}},
+                    pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre},
+                    post_neuron_var_refs={**post_refs, "JacFn_post": "JacFn", **{f"JacFs{f}_post": f"JacFs{f}" for f in range(nf)}})
             return WeightUpdateModel(
                 model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")],
                        "pre_neuron_var_refs": [("PG_pre", "scalar"), ("JacCPrev_pre", "scalar")],
