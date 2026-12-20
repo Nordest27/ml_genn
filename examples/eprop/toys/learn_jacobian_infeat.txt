@@ -36,3 +36,5 @@ Total input at 3 taus (0.119) ~ random groups (0.112) > every split (0.13) > own
 8L flipped readout, only bottom plastic (4 seeds): frozen 0.236, plain links 0.210+-0.006, per-context oracle (fblx)
 0.158+-0.014, bptt 0.184+-0.009; random groups K=4 3 taus 0.221+-0.004, total input 3 taus 0.217+-0.003 -> the input
 features do not help at 8L (the oracle shows per-context credit is learnable there). Testing U eta 0.03 / 40k steps.
+8L U eta sweep (random K=4, 3 taus): 0.01 0.221 (40k steps: 0.218), 0.03 0.192+-0.011, 0.1 0.157+-0.014 = oracle 0.158.
+The feature weights must learn fast enough; at 8L the oracle is reached.
