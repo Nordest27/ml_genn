@@ -25,6 +25,7 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
    fblr         fbl with the links B starting at random (e-prop's R) instead of 0: the bridge between e-prop with a first
                 hop (B fixed) and ours (B learned); TOY_BINIT scales the initial B (user 2026-12-18)
+   fblx         fbl with one set of links per context (the links see the context; for TOY_FLIPRO, user 2026-12-20)
    fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
    bp           (user 2026-12-14, the ceiling) exact backprop through the current state, flushed: each step the
                 forward state is frozen and the backward pass is iterated L + 3 times (c <- Delta^T c + the output
@@ -90,7 +91,10 @@ SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feed
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
-FBL = ("fbl", "fbl_c", "fblr")
+FBL = ("fbl", "fbl_c", "fblr", "fblx")
+FLIPRO = os.environ.get("TOY_FLIPRO", "") == "1"   # user 2026-12-20: XOR credit - the readout's sign flips with the context
+# and the target is (0.9, 0.1) in both, so every hidden neuron's effect on the output reverses with the context: its
+# state-averaged credit is ~0 below the top. fblx = fbl with one set of links per context (links that see the context)
 BP = ("bp", "bplive")
 BPTT_W = int(os.environ.get("TOY_BPTT_W", 0))   # 0: L + 3
 ORACLE_EVERY = int(os.environ.get("TOY_ORACLE_EVERY", 0))   # 0: every step, all batch elements (no oracle)
@@ -162,6 +166,8 @@ def delta_fb(W, zj, ak, key=None):
 
 
 def target(ctx):
+    if FLIPRO:
+        return np.array([0.9, 0.1])
     return np.array([0.9, 0.1]) if ctx == 0 else np.array([0.1, 0.9])
 
 
@@ -189,6 +195,7 @@ def run(args):
     seed, L, steps, eta, plastic, n_eval, arm = args
     rng = np.random.default_rng(seed)
     net = T.make_net(rng, L)        # same network for every arm of a seed
+    Wo0 = net["Wo"].copy()
     rng_fb = np.random.default_rng(1000 + seed)
     R = {f"E{l}": rng_fb.normal(size=(T.S * T.S, T.M)) for l in range(1, L + 1)}
     rng = np.random.default_rng(10_000 + seed)   # same dynamics noise stream start for every arm
@@ -259,6 +266,8 @@ def run(args):
         ybar = np.zeros((B, H))
     if fbl:
         Bfb = {q: np.zeros((net["size"][q], T.M + H)) for q in net["pops"][1:]}
+        if arm == "fblx":
+            Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
         if arm == "fblr":   # user 2026-12-18: the bridge to e-prop - links start at random (e-prop's fixed feedback R on
             # the E layers, the same draw as the fa / fahop arms; I layers drawn alike) instead of 0, then learn as fbl
             rng_bi = np.random.default_rng(2000 + seed)
@@ -291,6 +300,10 @@ def run(args):
     loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
+        if FLIPRO:
+            net["Wo"] = Wo0 if ctx == 0 else -Wo0
+        if arm == "fblx":
+            Bfb = Bctx[ctx]
         a, pnew, znew = T.step(net, z, ctx, rng)
         if fbl and DHAT.lstrip("x") in ("learn", "learnsign", "mlearn", "mlearnsign"):
             if t == 0:

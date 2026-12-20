@@ -1,0 +1,23 @@
+# 2026-12-20 Bellman view check (bellman_bias_toy.py) on the context-switch network at init (no weight learning), 4 seeds, 8000 steps x 16 streams
+# Reading: per-pair Cov(Delta, G) is a few % of its Cauchy-Schwarz bound, but summed over targets it is comparable to the (small) deep mean Jbar
+# (rel one-step bias > 1 at 8L middle layers: the state-specific part outweighs the mean). Still the fixed point C* aligns with Jbar (0.78-0.95 at 8L, L2-L8)
+# and the update at the fixed point (hop into C*, current error) aligns with the true gradient 0.59-0.94 at 8L L2-L7 (0.77-1.00 at 4L L2-L4),
+# 0.05-0.07 above the mean alone; random feedback ~0; true gradient well estimated (ceiling >= 0.96) except 8L L1.
+# Layer 1 anomaly (both depths): C* anti-aligned with Jbar, gradient cos low; not understood (input-driven layer, tiny Jbar).
+bellman bias toy  seeds 4  steps 8000  B 16  (mean +- s.e. over seeds)
+== L 4   per E layer (bottom -> top)
+  one-step bias |bias|/|Jbar|    +0.63+-0.02  +0.72+-0.02  +0.22+-0.03  +0.04+-0.00
+  |cov| / CS bound               +0.02+-0.00  +0.10+-0.01  +0.06+-0.01  +0.10+-0.00
+  cos(C*, Jbar)                  -0.40+-0.05  +0.91+-0.01  +0.96+-0.00  +1.00+-0.00
+  grad cos: hop into C*          +0.25+-0.05  +0.77+-0.03  +0.92+-0.01  +1.00+-0.00
+  grad cos: mean C* alone        +0.30+-0.04  +0.75+-0.03  +0.90+-0.01  +0.94+-0.03
+  grad cos: random fb            -0.02+-0.04  -0.02+-0.03  +0.03+-0.03  +0.08+-0.00
+  ceiling: true halves cos       +0.94+-0.00  +1.00+-0.00  +1.00+-0.00  +1.00+-0.00
+== L 8   per E layer (bottom -> top)
+  one-step bias |bias|/|Jbar|    +0.89+-0.08  +1.39+-0.02  +1.29+-0.02  +1.09+-0.04  +0.89+-0.04  +0.71+-0.04  +0.35+-0.09  +0.05+-0.00
+  |cov| / CS bound               +0.00+-0.00  +0.03+-0.00  +0.04+-0.00  +0.05+-0.01  +0.06+-0.01  +0.08+-0.01  +0.07+-0.01  +0.12+-0.01
+  cos(C*, Jbar)                  -0.65+-0.12  +0.78+-0.06  +0.84+-0.05  +0.84+-0.05  +0.84+-0.04  +0.89+-0.01  +0.95+-0.00  +1.00+-0.00
+  grad cos: hop into C*          +0.06+-0.03  +0.59+-0.04  +0.71+-0.02  +0.77+-0.01  +0.86+-0.02  +0.70+-0.09  +0.94+-0.01  +1.00+-0.00
+  grad cos: mean C* alone        +0.18+-0.08  +0.53+-0.04  +0.64+-0.03  +0.71+-0.02  +0.80+-0.02  +0.70+-0.07  +0.94+-0.01  +0.95+-0.02
+  grad cos: random fb            -0.02+-0.02  -0.03+-0.04  -0.00+-0.05  -0.01+-0.04  -0.03+-0.05  -0.07+-0.04  -0.10+-0.05  -0.09+-0.04
+  ceiling: true halves cos       +0.27+-0.02  +0.96+-0.00  +0.98+-0.00  +0.99+-0.00  +0.99+-0.00  +1.00+-0.00  +1.00+-0.00  +1.00+-0.00
