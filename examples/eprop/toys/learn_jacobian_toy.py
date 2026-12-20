@@ -457,7 +457,9 @@ def run(args):
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
                 for q in Bfb:
-                    if arm == "fblrate":
+                    if os.environ.get("TOY_IN_ORACLE", "") == "1":   # diagnostic: the context itself as the feature
+                        d = np.full((B, net["size"][q], KIN), 2.0 * ctx - 1.0)
+                    elif arm == "fblrate":
                         d = z[q][:, :, None]
                     else:
                         d = np.zeros((B, net["size"][q], KIN))
