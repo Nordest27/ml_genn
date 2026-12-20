@@ -289,6 +289,10 @@ def run(args):
                 grp = {i: np.full(W.shape, 2 if (IN_GROUP == "len_i" and src[0] == "I" and src != "IN")
                                   else int(lay(src) != lay(tgt)))
                        for i, (src, tgt, W, _) in enumerate(net["conns"])}
+            if IN_GROUP == "ei":   # what the device already separates: excitatory (Isyn) vs inhibitory (ISynInh)
+                KIN = 2
+                KF = KIN * len(taus_f)
+                grp = {i: np.full(W.shape, int(src[0] == "I" and src != "IN")) for i, (src, tgt, W, _) in enumerate(net["conns"])}
             if IN_GROUP == "src":   # groups by source kind (device-friendly): inh / recurrent / from below
                 KIN = 3
                 KF = KIN * len(taus_f)

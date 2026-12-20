@@ -11,6 +11,7 @@ random groups K=4, 1 tau                0.028+-0.007     0.132
 random groups K=4, 3 taus               0.019+-0.001     0.112+-0.008
   K=2, 3 taus                                            0.113+-0.007
   K=8, 3 taus                                            0.112+-0.008
+  K=16, 3 taus                                           0.110+-0.009
 own rate only (fblrate), 1 tau          0.092            0.193
 own rate only, 3 taus                   0.017+-0.001     0.172+-0.013
 source groups (inh/rec/below), 1 tau    0.036+-0.010     0.152+-0.017
@@ -18,6 +19,7 @@ source groups, 3 taus                                    0.129+-0.009
 length groups (long = crosses a layer), 1 tau   0.027+-0.005   0.156+-0.013
 length groups + inh separate, 1 tau     0.031+-0.009     0.147+-0.017
 length groups, 3 taus                                    0.127+-0.009
+exc / inh groups (device split), 3 taus                  0.134+-0.008
 carrier constant [L,1] (TOY_CBIAS), 1 tau   0.033+-0.013  0.125+-0.009   (dropped)
 
 Normal task, low: plain 4L 0.104 / 8L 0.169; random K=4 1 tau 0.103 / 0.161; 3 taus 0.101+-0.009 / 0.159+-0.014 (no harm).
@@ -25,3 +27,6 @@ Normal task, low: plain 4L 0.104 / 8L 0.169; random K=4 1 tau 0.103 / 0.161; 3 t
 Reading: timescales matter more than the grouping. All plastic: the neuron's own rate at 3 taus is enough (= oracle).
 Only-bottom plastic: input groups needed; random groups (any K 2-8) ~0.112, structured splits (source, length) ~0.128
 (~2 sem worse); number of random groups does not matter.
+Every structured split (source, length, exc/inh) ~0.13; random synapse groups ~0.11 at any K. Guess: a random half of
+the synapses carries input-pattern detail beyond the total drive (which tracks the neuron's own rate). Biological
+reading: dendritic branches = random synapse subsets.
