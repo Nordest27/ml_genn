@@ -279,6 +279,9 @@ def run(args):
             tau_m = 4000.0
             KF = KIN * len(taus_f)   # TOY_IN_TAUS "30,100,300": each group drive low-passed at every tau (user 2026-12-21)
             eta_u = float(os.environ.get("TOY_U_ETA", ETA_B))
+            U_NORM = os.environ.get("TOY_U_NORM", "sum")   # "mean": normalise by the mean F^2 (rate independent of KF)
+            TRUST = os.environ.get("TOY_TRUST", "") == "1"
+            TRUST_TAU = float(os.environ.get("TOY_TRUST_TAU", 1000))
             rng_g = np.random.default_rng(4000 + seed)
             grp = {i: rng_g.integers(0, KIN, size=W.shape) for i, (src, tgt, W, _) in enumerate(net["conns"])}
             IN_GROUP = os.environ.get("TOY_IN_GROUP", "rand")
@@ -302,6 +305,9 @@ def run(args):
             fbar = {q: np.zeros((B, net["size"][q], KIN, len(taus_f))) for q in Bfb}
             fmu = {q: np.zeros((net["size"][q], KF)) for q in Bfb}
             fvar = {q: np.ones((net["size"][q], KF)) for q in Bfb}
+            Ep_t = {q: np.ones(net["size"][q]) for q in Bfb}
+            Ec_t = {q: np.ones(net["size"][q]) for q in Bfb}
+            alpha_t = {q: np.zeros(net["size"][q]) for q in Bfb}
             draw = {}
             REC = os.environ.get("TOY_REC", "")        # offline feature study: record Back, raw group drives, L, ctx
             rec_n, rec_every = int(os.environ.get("TOY_REC_N", 4000)), 2
@@ -500,9 +506,14 @@ def run(args):
                     fvar[q] += (((ff - fmu[q][None]) ** 2).mean(0) - fvar[q]) / tau_m
                 fin = {q: (fbar[q].reshape(B, net["size"][q], KF) - fmu[q][None]) / np.sqrt(fvar[q][None] + 1e-6)
                        for q in Bfb}
+                Cpl = dict(Cf)   # plain part (B . L), for the trust gate
                 for q in Bfb:
                     Cf[q] = Cf[q] + np.einsum("bjk,jkm,bm->bj", fin[q], Ufb[q], Lall)
             send = Cf
+            if arm in ("fblin", "fblrate") and TRUST:   # user 2026-12-20: use the conditioned part only as far as it
+                # has been shown to reduce the error: alpha = clip((E_plain - E_cond) / E_plain, 0, 1), per neuron
+                # (errors measured on Back below, one step late); U and B still learn on the full prediction
+                send = {q: Cpl[q] + alpha_t[q][None] * (Cf[q] - Cpl[q]) for q in Bfb}
             if src_a is not None:
                 hist.append((z[mid], p[mid]))
                 if len(hist) > lag + 1:
@@ -531,8 +542,14 @@ def run(args):
             for q in Bfb:
                 Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
             if arm in ("fblin", "fblrate"):   # same residual, NLMS on the feature x carrier regressor
+                if TRUST:
+                    for q in Bfb:
+                        Ep_t[q] += (((back[q] - Cpl[q]) ** 2).mean(0) - Ep_t[q]) / TRUST_TAU
+                        Ec_t[q] += (((back[q] - Cf[q]) ** 2).mean(0) - Ec_t[q]) / TRUST_TAU
+                        alpha_t[q] = np.clip((Ep_t[q] - Ec_t[q]) / (Ep_t[q] + 1e-12), 0.0, 1.0)
                 for q in Bfb:
-                    nf = nl[:, :, :, None] * ((fin[q] ** 2).sum(2)[:, :, None, None] + 1e-6)
+                    f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
+                    nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
                     Ufb[q] += eta_u * np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
                                               * Lall[:, None, None, :] / nf, 0)
                 if REC and t >= steps - rec_n and t % rec_every == 0:
