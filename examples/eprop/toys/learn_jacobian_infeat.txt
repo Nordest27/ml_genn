@@ -40,3 +40,13 @@ features do not help at 8L (the oracle shows per-context credit is learnable the
 The feature weights must learn fast enough; at 8L the oracle is reached.
 8L U eta 0.3: 0.157+-0.014 (same as 0.1). 4L low: U eta 0.03 0.100+-0.009, 0.1 0.100+-0.009 = oracle 0.099 (0.01: 0.112).
 => with U fast enough, input-conditioned links match the per-context oracle at 4L and 8L (only bottom plastic); flat above.
+
+Synapse-local normalisation (TOY_LOCAL_NORM=1: each link synapse divides by its own carrier's running power; no sum
+over the neuron's links or features; user rule 2026-12-20), only bottom plastic, 4 seeds, final loss:
+                         4L flipped   8L flipped   4L normal   8L normal
+plain links              0.223        0.204        0.103       0.169      (NLMS: 0.218 / 0.210 / 0.104 / 0.169)
+fblin U eta 0.001        0.141        0.210
+fblin U eta 0.003        0.120        0.212        0.101       0.161
+fblin U eta 0.01         0.103        0.204
+=> the local normalisation costs nothing for plain links; at 4L input-conditioned links reach the oracle (0.099) at
+U eta 0.01; at 8L no gain yet up to 0.01 (testing 0.03-0.3); no harm on the normal task.
