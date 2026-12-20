@@ -746,9 +746,10 @@ class HiddenRuleConfig:
                                        # errors-in-variables shrink of B from the gate noise (toy: deep credit size x2,
                                        # direction 0.87 -> 0.92 rand / 0.89 mean at 4 below)
     jacobian_local_norm: bool = False   # (user 2026-12-20: updates local to the synapse) the links' NLMS divides by the
-                                     # running power of the synapse's OWN presynaptic carrier (synapse var JacPw, tau
-                                     # 1000 steps), not by the sum over the neuron's links (ISynNL twins): g += Eta err
-                                     # L_m / <L_m^2>; input-conditioned U likewise (features standardised). Ungated only
+                                     # synapse's OWN presynaptic carrier power: running <L_m^2> (synapse var JacPw, tau
+                                     # 1000 steps) plus its instantaneous L_m^2 (bounds the step for sparse / pulsed
+                                     # carriers; without it snake NaN'd), not the sum over the neuron's links (ISynNL
+                                     # twins). Input-conditioned U likewise (features standardised). Ungated only
     jacobian_in_feat: str = ""    # (user 2026-12-20; toys/learn_jacobian_infeat.txt) input-conditioned feedback links:
                                      # each link's weight is g + sum_f U_f F_f, F the neuron's standardised local features,
                                      # U learned by the same NLMS error (rate jacobian_in_eta, normalised by sum F^2).

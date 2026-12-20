@@ -1398,7 +1398,7 @@ StepRec[srI + 2] = PrevVal;
                            "synapse_dynamics_code": (
                                f"addToPost(({eff}) * PG_pre);\n"
                                + ("JacPw += 0.001 * (JacCPrev_pre * JacCPrev_pre - JacPw);\n"
-                                  "const scalar jerr = (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacPw + 1e-6);\n" if ln else
+                                  "const scalar jerr = (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacPw + JacCPrev_pre * JacCPrev_pre + 1e-6);\n" if ln else
                                   "const scalar jerr = (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);\n")
                                + "g += Eta * jerr;\n" + upd)},
                     param_vals={"Eta": float(r_in.jacobian_eta), "EtaU": float(r_in.jacobian_in_eta)},
@@ -1414,7 +1414,7 @@ StepRec[srI + 2] = PrevVal;
                            "synapse_dynamics_code": (
                                "addToPost(g * PG_pre);\n"
                                "JacPw += 0.001 * (JacCPrev_pre * JacCPrev_pre - JacPw);\n"
-                               "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacPw + 1e-6);")},
+                               "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacPw + JacCPrev_pre * JacCPrev_pre + 1e-6);")},
                     param_vals={"Eta": float(r_in.jacobian_eta)}, var_vals={"g": 0.0, "JacPw": 1.0},
                     pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre}, post_neuron_var_refs=post_refs)
             return WeightUpdateModel(

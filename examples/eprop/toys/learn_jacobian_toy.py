@@ -96,6 +96,7 @@ WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
 LOCAL_NORM = os.environ.get("TOY_LOCAL_NORM", "") == "1"
+LOCAL_NORM_INST = os.environ.get("TOY_LOCAL_NORM", "") == "1" and os.environ.get("TOY_LOCAL_INST", "1") == "1"
 FBL = ("fbl", "fbl_c", "fblr", "fblx", "fblin", "fblrate")
 CBIAS = os.environ.get("TOY_CBIAS", "") == "1"   # user 2026-12-21: a constant carrier, L -> [L, 1] (fbl arms)
 FLIPRO = os.environ.get("TOY_FLIPRO", "") == "1"   # user 2026-12-20: XOR credit - the readout's sign flips with the context
@@ -543,7 +544,8 @@ def run(args):
             if LOCAL_NORM:   # user 2026-12-20: no neuron-level normalisation - each link synapse divides by the running
                 # power of its OWN presynaptic carrier (diagonal normalisation), not by the sum over the neuron's links
                 Pcar += ((Lall ** 2).mean(0) - Pcar) / 1000.0
-                nl = (Pcar + 1e-6)[None, None, :]
+                nl = ((Pcar[None] + Lall ** 2) if LOCAL_NORM_INST else (Pcar[None] + 0 * Lall))[:, None, :] + 1e-6
+                # LOCAL_NORM_INST: + the synapse's own instantaneous L^2 (bounds the step when the carrier is sparse)
             else:
                 nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
@@ -556,7 +558,7 @@ def run(args):
                         alpha_t[q] = np.clip((Ep_t[q] - Ec_t[q]) / (Ep_t[q] + 1e-12), 0.0, 1.0)
                 for q in Bfb:
                     if LOCAL_NORM:   # per feature x carrier: the features are standardised (<F^2> = 1), so only the
-                        nf = nl[:, :, None, :]   # carrier's own power remains
+                        nf = nl[:, :, None, :]   # carrier's own power remains (nl: (B, 1, Mc))
                     else:
                         f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
                         nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
