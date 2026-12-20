@@ -20,6 +20,7 @@ length groups (long = crosses a layer), 1 tau   0.027+-0.005   0.156+-0.013
 length groups + inh separate, 1 tau     0.031+-0.009     0.147+-0.017
 length groups, 3 taus                                    0.127+-0.009
 exc / inh groups (device split), 3 taus                  0.134+-0.008
+total input (K=1), 3 taus                                0.119+-0.008
 carrier constant [L,1] (TOY_CBIAS), 1 tau   0.033+-0.013  0.125+-0.009   (dropped)
 
 Normal task, low: plain 4L 0.104 / 8L 0.169; random K=4 1 tau 0.103 / 0.161; 3 taus 0.101+-0.009 / 0.159+-0.014 (no harm).
@@ -30,3 +31,4 @@ Only-bottom plastic: input groups needed; random groups (any K 2-8) ~0.112, stru
 Every structured split (source, length, exc/inh) ~0.13; random synapse groups ~0.11 at any K. Guess: a random half of
 the synapses carries input-pattern detail beyond the total drive (which tracks the neuron's own rate). Biological
 reading: dendritic branches = random synapse subsets.
+Total input at 3 taus (0.119) ~ random groups (0.112) > every split (0.13) > own rate (0.172): the input drive carries what the thresholded output loses; splitting adds little.
