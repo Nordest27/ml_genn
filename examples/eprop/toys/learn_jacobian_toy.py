@@ -25,6 +25,10 @@ arrives); credit = msg_j (the first hop into the neighbours' slow S); the output
                 Jacobian, bootstrapped like TD). Credit = Back_j (the first hop, current state)
    fblr         fbl with the links B starting at random (e-prop's R) instead of 0: the bridge between e-prop with a first
                 hop (B fixed) and ours (B learned); TOY_BINIT scales the initial B (user 2026-12-18)
+   fblin        fbl + links conditioned on the neuron's own inputs (user 2026-12-20): K = TOY_IN_K random groups of its
+                input synapses, group drives low-passed (TOY_IN_TAU), centred and scaled by running stats (f_jk);
+                C_j = (B_j + sum_k f_jk U_jk) . L, U from 0 by NLMS on the same residual (TOY_U_ETA, default ETA_B)
+   fblrate      the same with one feature: the neuron's own low-passed spikes (the cheap baseline)
    fblx         fbl with one set of links per context (the links see the context; for TOY_FLIPRO, user 2026-12-20)
    fbl_c        the same, credit = C_j (the stored feedback alone, e-prop with B = the learned mean)
    bp           (user 2026-12-14, the ceiling) exact backprop through the current state, flushed: each step the
@@ -91,7 +95,7 @@ SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feed
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
-FBL = ("fbl", "fbl_c", "fblr", "fblx")
+FBL = ("fbl", "fbl_c", "fblr", "fblx", "fblin", "fblrate")
 FLIPRO = os.environ.get("TOY_FLIPRO", "") == "1"   # user 2026-12-20: XOR credit - the readout's sign flips with the context
 # and the target is (0.9, 0.1) in both, so every hidden neuron's effect on the output reverses with the context: its
 # state-averaged credit is ~0 below the top. fblx = fbl with one set of links per context (links that see the context)
@@ -268,6 +272,16 @@ def run(args):
         Bfb = {q: np.zeros((net["size"][q], T.M + H)) for q in net["pops"][1:]}
         if arm == "fblx":
             Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
+        if arm in ("fblin", "fblrate"):   # user 2026-12-20: links conditioned on the neuron's own local information
+            KIN = 1 if arm == "fblrate" else int(os.environ.get("TOY_IN_K", 4))
+            tau_f, tau_m = float(os.environ.get("TOY_IN_TAU", 100)), 4000.0
+            eta_u = float(os.environ.get("TOY_U_ETA", ETA_B))
+            rng_g = np.random.default_rng(4000 + seed)
+            grp = {i: rng_g.integers(0, KIN, size=W.shape) for i, (src, tgt, W, _) in enumerate(net["conns"])}
+            Ufb = {q: np.zeros((net["size"][q], KIN, T.M + H)) for q in Bfb}
+            fbar = {q: np.zeros((B, net["size"][q], KIN)) for q in Bfb}
+            fmu = {q: np.zeros((net["size"][q], KIN)) for q in Bfb}
+            fvar = {q: np.ones((net["size"][q], KIN)) for q in Bfb}
         if arm == "fblr":   # user 2026-12-18: the bridge to e-prop - links start at random (e-prop's fixed feedback R on
             # the E layers, the same draw as the fa / fahop arms; I layers drawn alike) instead of 0, then learn as fbl
             rng_bi = np.random.default_rng(2000 + seed)
@@ -331,7 +345,8 @@ def run(args):
         po = T.p_out(net, z)
         err = target(ctx)[None] - po                            # (B, M)
         loss.append(float((err ** 2).mean()))
-        acc.append(float((po[:, ctx] > po[:, 1 - ctx]).mean()))
+        tc = int(np.argmax(target(ctx)))   # the output the target favours (TOY_FLIPRO: always output 0)
+        acc.append(float((po[:, tc] > po[:, 1 - tc]).mean()))
         if mean.n >= TAU:
             mean.n = TAU - 1
         mean.update(z, p, znew, pnew, T.p_out(net, znew), np.ones((B, 1)))
@@ -440,6 +455,22 @@ def run(args):
                     eh = eh * (Rrel / (Rrel.mean() + 1e-12))[None]
                 Lall = np.concatenate([errT, sp_w * eh], 1)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
+            if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
+                for q in Bfb:
+                    if arm == "fblrate":
+                        d = z[q][:, :, None]
+                    else:
+                        d = np.zeros((B, net["size"][q], KIN))
+                        for i, (src, tgt, W, _) in enumerate(net["conns"]):
+                            if tgt == q:
+                                for k in range(KIN):
+                                    d[:, :, k] += z[src] @ (W * (grp[i] == k)).T
+                    fbar[q] += (d - fbar[q]) / tau_f
+                    fmu[q] += (fbar[q].mean(0) - fmu[q]) / tau_m
+                    fvar[q] += (((fbar[q] - fmu[q][None]) ** 2).mean(0) - fvar[q]) / tau_m
+                fin = {q: (fbar[q] - fmu[q][None]) / np.sqrt(fvar[q][None] + 1e-6) for q in Bfb}
+                for q in Bfb:
+                    Cf[q] = Cf[q] + np.einsum("bjk,jkm,bm->bj", fin[q], Ufb[q], Lall)
             send = Cf
             if src_a is not None:
                 hist.append((z[mid], p[mid]))
@@ -468,6 +499,11 @@ def run(args):
             nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
                 Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
+            if arm in ("fblin", "fblrate"):   # same residual, NLMS on the feature x carrier regressor
+                for q in Bfb:
+                    nf = nl[:, :, :, None] * ((fin[q] ** 2).sum(2)[:, :, None, None] + 1e-6)
+                    Ufb[q] += eta_u * np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
+                                              * Lall[:, None, None, :] / nf, 0)
         if t in eval_steps:
             z0 = {q: z[q][:1] for q in net["pops"]}
             a0 = {q: a[q][:1] for q in a}
