@@ -205,6 +205,33 @@ def delta_fb(W, zj, ak, key=None):
     return (np.sign(W) * mag)[None] * (sk * (1 - sk) / T.NOISE)[..., :, None] * np.ones_like(zj)[..., None, :]
 
 
+SELECT = os.environ.get("TOY_SELECT", "") == "1"   # user 2026-12-21: selection with a KNOWN (code, action) table
+# A candidate type c (4 binary features, 16 types) is shown per block: feature j present -> input quadrant j fires at 0.4
+# (else 0.05). Output 0's probability is P(commit); the action a ~ Bernoulli(p0) is sampled per batch element and step.
+# Known table: Q(c, commit) = +1 if features 0 and 1 are both present (good) else -1, Q(c, skip) = 0. The output's
+# learning signal (carrier of output 0) = (Q(c, a) - V(c)) (a - p0), V = p0 Q(c, commit): policy gradient with the known
+# table, no reward timing. Output 1 carries 0. The situation code (TOY_SHARED=ctxcode) is the candidate type.
+NCTX = 16 if SELECT else 2
+
+
+def sel_good(c):
+    return (c & 1) and (c & 2)
+
+
+def sel_rate(c):
+    r = np.full((T.S, T.S), 0.05)
+    h = T.S // 2
+    for j, (ys, xs) in enumerate(((slice(0, h), slice(0, h)), (slice(0, h), slice(h, None)),
+                                  (slice(h, None), slice(0, h)), (slice(h, None), slice(h, None)))):
+        if (c >> j) & 1:
+            r[ys, xs] = 0.4
+    return r.ravel()
+
+
+if SELECT:
+    T.in_rate = sel_rate
+
+
 def target(ctx):
     if FLIPRO:
         return np.array([0.9, 0.1])
@@ -240,6 +267,7 @@ def run(args):
     rng_fb = np.random.default_rng(1000 + seed)
     R = {f"E{l}": rng_fb.normal(size=(T.S * T.S, T.M)) for l in range(1, L + 1)}
     rng = np.random.default_rng(10_000 + seed)   # same dynamics noise stream start for every arm
+    rng_sel = np.random.default_rng(5100 + seed)   # TOY_SELECT: action samples
     B = T.B
     mean = T.Stats(net, 1)
     learn = [l for l in range(1, L + 1) if plastic == "all" or l <= max(1, L // 2)]
@@ -311,7 +339,7 @@ def run(args):
         L_PULSE = float(os.environ.get("TOY_L_PULSE", 1.0))
         rng_pulse = np.random.default_rng(5000 + seed)   # TOY_LOCAL_NORM: running power of each carrier, read by its own synapses
         if arm == "fblx":
-            Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
+            Bctx = {c: (Bfb if c == 0 else {q: v.copy() for q, v in Bfb.items()}) for c in range(NCTX)}
         if arm in ("fblin", "fblrate"):   # user 2026-12-20: links conditioned on the neuron's own local information
             KIN = 1 if arm == "fblrate" else int(os.environ.get("TOY_IN_K", 4))
             taus_f = np.array([float(x) for x in os.environ.get("TOY_IN_TAUS", os.environ.get("TOY_IN_TAU", "100")).split(",")])
@@ -345,7 +373,7 @@ def run(args):
             if SHARED == "ctxcode":   # user 2026-12-21: arbitrary slow state code; TOY_CODE_ACT active units of KIN
                 rng_c = np.random.default_rng(7100 + seed)
                 nact = int(os.environ.get("TOY_CODE_ACT", 2))
-                Csh = {c: np.isin(np.arange(KIN), rng_c.choice(KIN, nact, replace=False)).astype(float) for c in (0, 1)}
+                Csh = {c: np.isin(np.arange(KIN), rng_c.choice(KIN, nact, replace=False)).astype(float) for c in range(NCTX)}
             elif SHARED == "drift":
                 code_tau = float(os.environ.get("TOY_CODE_TAU", 400))
                 rng_sd = np.random.default_rng(7200 + seed)
@@ -401,6 +429,8 @@ def run(args):
             _nblk = steps // T.BLOCK + 2
             ctx_seq = (np.random.default_rng(7300 + seed).integers(0, 2, _nblk) if os.environ.get("TOY_CTX_RANDOM", "") == "1"
                        else np.arange(_nblk) % 2)
+            if SELECT:
+                ctx_seq = np.random.default_rng(7300 + seed).integers(0, NCTX, _nblk)
             L_DELAY = int(os.environ.get("TOY_L_DELAY", 0))   # carriers L reach the network L_DELAY steps late
             Lbuf = __import__("collections").deque(maxlen=L_DELAY + 1)
         ctx = int(ctx_seq[t // T.BLOCK])
@@ -435,10 +465,21 @@ def run(args):
         pnew["IN"] = np.broadcast_to(rin, (B, T.S * T.S))
         znew["IN"] = (rng.random((B, T.S * T.S)) < rin).astype(T.DT)
         po = T.p_out(net, z)
-        err = target(ctx)[None] - po                            # (B, M)
-        loss.append(float((err ** 2).mean()))
-        tc = int(np.argmax(target(ctx)))   # the output the target favours (TOY_FLIPRO: always output 0)
-        acc.append(float((po[:, tc] > po[:, 1 - tc]).mean()))
+        if SELECT:
+            p0 = po[:, 0]
+            act = (rng_sel.random(B) < p0).astype(float)                 # 1 = commit
+            qc = 1.0 if sel_good(ctx) else -1.0
+            adv = act * qc - p0 * qc                                      # Q(c, a) - V(c)
+            err = np.zeros_like(po)
+            err[:, 0] = adv * (act - p0)
+            opt = 1.0 if sel_good(ctx) else 0.0
+            loss.append(float(((p0 - opt) ** 2).mean()))
+            acc.append(float(((p0 > 0.5) == (opt > 0.5)).mean()))
+        else:
+            err = target(ctx)[None] - po                            # (B, M)
+            loss.append(float((err ** 2).mean()))
+            tc = int(np.argmax(target(ctx)))   # the output the target favours (TOY_FLIPRO: always output 0)
+            acc.append(float((po[:, tc] > po[:, 1 - tc]).mean()))
         if mean.n >= TAU:
             mean.n = TAU - 1
         mean.update(z, p, znew, pnew, T.p_out(net, znew), np.ones((B, 1)))
