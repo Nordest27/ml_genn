@@ -27,7 +27,8 @@ E = os.environ.get
 L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000)); FLIP = E("MT_FLIP", "1") == "1"
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2
-K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))   # random sparse code: K units, KACT active per type
+K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+TASK = E("MT_TASK", "conj"); FLIPRULE = E("MT_FLIPRULE", "f3")   # harder: MT_TASK parity3, MT_FLIPRULE xor23   # random sparse code: K units, KACT active per type
 # MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
 
 
@@ -60,8 +61,12 @@ def run(args):
         c = rng.integers(0, 16, B)
         feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
         x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
-        good = (feat[:, 0] * feat[:, 1]) > 0
-        s = np.where(feat[:, 3] > 0, -1.0, 1.0) if FLIP else np.ones(B)
+        if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
+            good = ((feat[:, 0] + feat[:, 1] + feat[:, 2]) % 2) > 0
+        else:
+            good = (feat[:, 0] * feat[:, 1]) > 0
+        fl = (feat[:, 2] != feat[:, 3]) if FLIPRULE == "xor23" else (feat[:, 3] > 0)   # xor23: not linear in the bits
+        s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
         xs, us = [x0], []
         for l in range(L):
             u = xs[-1] @ W[l].T + bias[l]
@@ -117,12 +122,12 @@ if __name__ == "__main__":
     for seed in range(SEEDS):
         for arm in E("MT_ARMS", "frozen,plain,code,onehot,feat,bp").split(","):
             jobs.append((seed, arm, "joint", "table"))
-        for car in (() if E("MT_JOINT_ONLY") else ("table", "reward", "random")):
-            for arm in ("plain", "code", "onehot"):
+        for car in (() if E("MT_JOINT_ONLY") else E("MT_CARS", "table,reward,random").split(",")):
+            for arm in E("MT_TWO_ARMS", "plain,code,onehot").split(","):
                 jobs.append((seed, arm, "two", car))
     with Pool(min(len(jobs), int(E("MT_POOL", 8)))) as pool:
         res = pool.map(run, jobs)
-    print(f"L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
+    print(f"task {TASK} fliprule {FLIPRULE} K {K}/{KACT} L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
           f"accuracy start -> last 20% of the learning phase (mean+-sd over seeds)")
     keys = sorted({(r[1], r[2], r[0]) for r in res}, key=lambda k: (k[0] != "joint", k[1], k[2]))
     for mode, car, arm in keys:

@@ -64,3 +64,70 @@ K 32 act 4: code 0.895+-0.024 feat 0.855+-0.013 onehot 0.858+-0.009
 K 64 act 8: code 0.931+-0.047 feat 0.855+-0.012 onehot 0.882+-0.025 
 -> a random sparse code needs ~K >= 16 for 16 types (then = one-hot or better); a 4-unit structured code (feature bits) = one-hot: the code only has to make the credit pattern linearly readable.
 Snake sit_l001_s0 (rate 0.001): flat 0.6-1.0 to ep 10.6k, firing up to 31 Hz, vs plain reference 2.5-3.7 at ep 7-11k; shuffle control similar early (0.3-0.95 to ep 4.5k) -> the code features cost learning, consistent with mini toy: no gain without situation-dependent sensitivity.
+
+Depth x harder task (MT_TASK parity3 + MT_FLIPRULE xor23: the sign flip is not linear in the feature bits), K 32/4, bottom half plastic, 3 seeds:
+task conj fliprule f3 K 32/4 L 4 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.55 -> 0.964+-0.037
+joint table  code    0.46 -> 0.942+-0.033
+joint table  feat    0.46 -> 0.870+-0.004
+joint table  frozen  0.46 -> 0.459+-0.033
+joint table  onehot  0.46 -> 0.896+-0.037
+joint table  plain   0.46 -> 0.510+-0.012
+two   random code    0.46 -> 0.901+-0.042
+two   random onehot  0.46 -> 0.901+-0.043
+task conj fliprule f3 K 32/4 L 8 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.55 -> 0.911+-0.059
+joint table  code    0.49 -> 0.863+-0.006
+joint table  feat    0.49 -> 0.855+-0.011
+joint table  frozen  0.49 -> 0.492+-0.030
+joint table  onehot  0.49 -> 0.861+-0.009
+joint table  plain   0.49 -> 0.509+-0.016
+two   random code    0.49 -> 0.853+-0.012
+two   random onehot  0.49 -> 0.853+-0.012
+task conj fliprule f3 K 32/4 L 16 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.51 -> 0.872+-0.064
+joint table  code    0.50 -> 0.755+-0.020
+joint table  feat    0.50 -> 0.719+-0.026
+joint table  frozen  0.50 -> 0.499+-0.004
+joint table  onehot  0.50 -> 0.738+-0.048
+joint table  plain   0.50 -> 0.498+-0.005
+two   random code    0.50 -> 0.673+-0.052
+two   random onehot  0.50 -> 0.668+-0.031
+task parity3 fliprule xor23 K 32/4 L 4 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.52 -> 0.987+-0.007
+joint table  code    0.50 -> 0.912+-0.111
+joint table  feat    0.50 -> 0.491+-0.016
+joint table  frozen  0.50 -> 0.498+-0.013
+joint table  onehot  0.50 -> 0.951+-0.039
+joint table  plain   0.50 -> 0.498+-0.013
+two   random code    0.50 -> 0.937+-0.061
+two   random onehot  0.50 -> 0.940+-0.056
+task parity3 fliprule xor23 K 32/4 L 8 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.50 -> 0.946+-0.059
+joint table  code    0.50 -> 0.711+-0.065
+joint table  feat    0.50 -> 0.499+-0.007
+joint table  frozen  0.50 -> 0.491+-0.002
+joint table  onehot  0.50 -> 0.891+-0.115
+joint table  plain   0.50 -> 0.490+-0.004
+two   random code    0.49 -> 0.822+-0.083
+two   random onehot  0.49 -> 0.928+-0.048
+task parity3 fliprule xor23 K 32/4 L 16 N 32 steps 12000 flip 1 act tanh plastic low seeds 3 PH1 4000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.50 -> 0.837+-0.109
+joint table  code    0.50 -> 0.627+-0.048
+joint table  feat    0.50 -> 0.499+-0.001
+joint table  frozen  0.50 -> 0.498+-0.001
+joint table  onehot  0.50 -> 0.646+-0.082
+joint table  plain   0.50 -> 0.498+-0.001
+two   random code    0.50 -> 0.613+-0.034
+two   random onehot  0.50 -> 0.609+-0.038
+task conj fliprule f3 K 32/4 L 16 N 32 steps 36000 flip 1 act tanh plastic low seeds 3 PH1 12000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.51 -> 0.879+-0.065
+joint table  code    0.50 -> 0.803+-0.039
+joint table  onehot  0.50 -> 0.828+-0.052
+two   random onehot  0.50 -> 0.759+-0.074
+task parity3 fliprule xor23 K 32/4 L 16 N 32 steps 36000 flip 1 act tanh plastic low seeds 3 PH1 12000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.50 -> 0.846+-0.111
+joint table  code    0.50 -> 0.754+-0.077
+joint table  onehot  0.50 -> 0.810+-0.097
+two   random onehot  0.50 -> 0.767+-0.101
+-> code/one-hot close to bp at 4L, gap grows with depth (16L 12k steps: 0.74-0.76 vs bp 0.87; hard 0.63-0.65 vs 0.84); 3x steps at 16L closes part (0.80-0.83 vs 0.88; hard 0.75-0.81 vs 0.85) -> slower, not blocked. feat code fails on xor23 (needs nonlinear code), random K32 works. Two-phase random carriers ~ joint up to 8L, behind at 16L (stale).
