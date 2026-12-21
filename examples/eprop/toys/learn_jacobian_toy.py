@@ -559,6 +559,8 @@ def run(args):
                 for q in Bfb:
                     if LOCAL_NORM:   # per feature x carrier: the features are standardised (<F^2> = 1), so only the
                         nf = nl[:, :, None, :]   # carrier's own power remains (nl: (B, 1, Mc))
+                        if os.environ.get("TOY_U_FINST", "") == "1":   # + each feature's own instantaneous F^2 (local:
+                            nf = nf * (1.0 + fin[q] ** 2)[:, :, :, None]   # one compartment's value; damps outliers)
                     else:
                         f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
                         nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)

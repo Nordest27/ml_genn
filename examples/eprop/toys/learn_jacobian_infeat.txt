@@ -50,3 +50,8 @@ fblin U eta 0.003        0.120        0.212        0.101       0.161
 fblin U eta 0.01         0.103        0.204
 => the local normalisation costs nothing for plain links; at 4L input-conditioned links reach the oracle (0.099) at
 U eta 0.01; at 8L no gain yet up to 0.01 (testing 0.03-0.3); no harm on the normal task.
+Local norm, running power only, 8L flipped: U eta 0.03 0.214, 0.1 0.202 (E rate 0.03: silences), 0.3 0.210.
+Local norm + own instantaneous L^2 (TOY_LOCAL_INST, default; bounded step): plain normal 4L 0.103 / 8L 0.169 (unchanged);
+flipped U eta 0.01: 4L 0.106 (oracle 0.099), 8L 0.213; U eta 0.1: 4L 0.166, 8L 0.214.
+=> the 8L gain of the NLMS version (0.157 at U eta 0.1, sum-normalised) is lost under any synapse-local normalisation so
+far. Testing per-feature instantaneous damping (TOY_U_FINST: / (1 + F_f^2)).
