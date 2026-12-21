@@ -54,3 +54,6 @@ More I neurons (fields shape kept 4; E 108 per layer):
   hid_i 6 (I 108):           0.94 1.00 1.00 1.00 1.00 1.00, 106 Hz, L2 V 4.13 (saturated)
   hid_i 6 + fixed I inputs:  0.94 0.99 0.99 1.00 1.00 1.00, 74 Hz, L2 V 1.63
   -> more I cells speed learning (0.94 in the first sixth vs 0.74-0.92) but do not by themselves stop L2 saturation (hid_i 6). hid_i 5 seeds 1, 2 and hid_i 5 + fixed I inputs running.
+  hid_i 5, 3 seeds: s0 0.74->1.00 (49 Hz, L2 V 0.96), s1 0.81->1.00 (50 Hz, L2 V 1.13), s2 0.90->0.99 (54 Hz, L2 V 1.23) -> 3/3, ~50 Hz
+  hid_i 5 + fixed I inputs: 0.93->1.00 but 117 Hz, L2 V 2.60
+-> BASE chosen (user 2026-12-21: stop tuning rates, explore the situation-code problem): 2L ours, hid_i 5, fields shape 4 (configs/sel_min_2026-12-21/lin_ours_ei2_hidi5_s0.json).
