@@ -26,7 +26,7 @@ import numpy as np
 E = os.environ.get
 L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000)); FLIP = E("MT_FLIP", "1") == "1"
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
-B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2
+B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
 CRITIC = E("MT_CRITIC", "table"); CCODE = E("MT_CCODE", "onehot"); CETA = float(E("MT_CETA", 0.05))
 RNOISE = float(E("MT_RNOISE", 0.5))   # critic: table (known) | lin (delta rule on the code) | mlp (backprop on the input)

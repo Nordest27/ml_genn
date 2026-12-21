@@ -256,3 +256,42 @@ joint table  plain   0.49 -> 0.507+-0.011   steps to 0.8: never never never
 two   random code    0.49 -> 0.870+-0.094   steps to 0.8: 4151 never 4077
 two   random onehot  0.49 -> 0.875+-0.099   steps to 0.8: 4155 never 4368
 -> a linear teacher on the code (one-hot or random) ~ the known table (two-phase 0.98-0.99), ~1.5-2x slower to 0.8; the mlp teacher on the raw input is worse (0.87, one seed never) - it must learn the parity itself.
+
+ONLINE (joint, no pathway-first phase; user: 'it should work online'), hard task 8L, random teacher code, 3 seeds; MT_ETA_SCALE multiplies both link rates, MT_LR the hidden rate, MT_CETA the teacher rate:
+## critic table eta_scale 1 lr 0.02
+joint table code 0.49 -> 0.753+-0.078 steps to 0.8: never never 10859
+joint table onehot 0.49 -> 0.826+-0.105 steps to 0.8: never never 6610
+## critic table eta_scale 3 lr 0.02
+joint table code 0.49 -> 0.954+-0.041 steps to 0.8: 4681 15140 5028
+joint table onehot 0.49 -> 0.982+-0.009 steps to 0.8: 5686 9542 4422
+## critic table eta_scale 1 lr 0.005
+joint table code 0.49 -> 0.778+-0.116 steps to 0.8: 17718 never 14163
+joint table onehot 0.49 -> 0.868+-0.111 steps to 0.8: 14207 never 12716
+## critic table eta_scale 3 lr 0.005
+joint table code 0.49 -> 0.744+-0.066 steps to 0.8: never never 13051
+joint table onehot 0.49 -> 0.878+-0.110 steps to 0.8: 9233 never 10305
+## critic lin eta_scale 1 lr 0.02
+joint table code 0.50 -> 0.790+-0.056 steps to 0.8: never never 9947
+joint table onehot 0.50 -> 0.925+-0.064 steps to 0.8: 17091 10453 6836
+## critic lin eta_scale 3 lr 0.02
+joint table code 0.50 -> 0.875+-0.099 steps to 0.8: never 10061 7407
+joint table onehot 0.50 -> 0.921+-0.067 steps to 0.8: 20302 7980 4971
+## critic lin eta_scale 1 lr 0.005
+joint table code 0.50 -> 0.766+-0.126 steps to 0.8: never never 11695
+joint table onehot 0.50 -> 0.848+-0.069 steps to 0.8: 17265 never 13399
+## critic lin eta_scale 3 lr 0.005
+joint table code 0.50 -> 0.835+-0.092 steps to 0.8: 12918 never 9978
+joint table onehot 0.50 -> 0.810+-0.076 steps to 0.8: never never 11662
+## critic lin eta_scale 3 ceta 0.2
+joint table code 0.50 -> 0.849+-0.072 steps to 0.8: never 13763 5101
+joint table onehot 0.50 -> 0.929+-0.059 steps to 0.8: 13714 17609 4666
+## critic lin eta_scale 10 ceta 0.05
+joint table code 0.50 -> 0.928+-0.048 steps to 0.8: 11114 12010 3995
+joint table onehot 0.50 -> 0.934+-0.067 steps to 0.8: 13234 5217 4326
+## critic table eta_scale 10 ceta 0.05
+joint table code 0.49 -> 0.892+-0.074 steps to 0.8: 22147 11442 3658
+joint table onehot 0.49 -> 0.978+-0.007 steps to 0.8: 13465 8297 3303
+## critic lin eta_scale 10 ceta 0.2
+joint table code 0.49 -> 0.929+-0.052 steps to 0.8: 9755 14717 3149
+joint table onehot 0.50 -> 0.927+-0.049 steps to 0.8: 13316 7280 3738
+-> online works with faster links: known table 3x links 0.95-0.98 (all seeds reach 0.8) vs 0.75-0.83 at 1x; slowing the hidden weights instead does not help. Learned linear teacher online: 0.93 at 10x links (all seeds reach 0.8), below pathway-first 0.98; a faster teacher does not help.
