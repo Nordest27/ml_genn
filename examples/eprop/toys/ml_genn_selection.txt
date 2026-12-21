@@ -74,3 +74,4 @@ TD carrier, flip p3 0.25 + pool_homeo, 3M steps, 1 seed (common/flipped per quar
 Known-table teacher (table_teacher scale 0.033: per-step expected gradient -p (Q - pQ) as the policy PG, TdE fixed 1):
   first try froze the fields = the motor pools (headless) -> nothing learned (my bug); relaunched without the freeze
   lin: 0.73 0.93 0.92 0.93 (quarters of ~14k decisions) -> the table carrier trains the network on the device
+  known-table teacher, flip p3 0.25, 3M, final: plain 0.71/0.38 0.99/0.41 0.87/0.40 0.97/0.43 0.96/0.41 0.95/0.44 (flipped never learned); sit 0.66/0.41 0.65/0.43 0.81/0.54 0.78/0.74 0.93/0.71 0.99/0.61 -> with the table carrier only code-conditioned links learn the flipped cases (the mini-toy pattern; 1 seed)
