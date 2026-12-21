@@ -68,3 +68,13 @@ lower U eta under pulses.
 Pulsed carriers, all-local, lower U eta: 0.01 flipped 0.162 / normal 0.135; 0.03 flipped 0.157 / normal 0.138
 (plain 0.201 / 0.139) -> at U eta <= 0.03 no harm on the normal task and still a flipped gain; 0.1 hurts. (Snake localin3 at
 in_eta 0.001 still collapsed, so snake has a further cause.)
+
+2026-12-21 context block length (TOY_BLOCK; user: the goal is rough situation patterns without the autocorrelation
+requirement, not per-state credit). Flipped 4L low, local norm + FINST, U eta 0.1, single tau 100, 1 seed, late loss:
+block    fbl     fblin   fblx(oracle)
+4000     0.172   0.107   0.108
+400      0.206   0.095   0.089
+50       0.208   0.206   0.122
+Plain links gain only with long blocks (re-learning per context). fblin = oracle down to 400, fails at 50 (feature tau
+100 smears the switch?). Next: taus 10,30,100 at 50; shared situation signals (TOY_SHARED=top/hid/all: K=4 broadcast
+random projections of population spikes, the same features for every neuron) at 400 and 50.

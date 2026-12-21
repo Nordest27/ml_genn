@@ -341,6 +341,13 @@ def run(args):
                 grp = {i: np.full(W.shape, 0 if src[0] == "I" else (1 if src == tgt else 2))
                        for i, (src, tgt, W, _) in enumerate(net["conns"])}
             Ufb = {q: np.zeros((net["size"][q], KF, T.M + H + CBIAS)) for q in Bfb}
+            SHARED = os.environ.get("TOY_SHARED", "")   # "all" / "top" / "in" / "hid": which pops the broadcasts pool
+            if SHARED:
+                spops = {"all": net["pops"], "in": ["IN"], "top": [f"E{L}"],
+                         "hid": [p for p in net["pops"] if p != "IN"]}[SHARED]
+                rng_s = np.random.default_rng(7000 + seed)
+                nsh = sum(net["size"][p] for p in spops)
+                Psh = {p: rng_s.standard_normal((net["size"][p], KIN)) / np.sqrt(nsh) for p in spops}
             fbar = {q: np.zeros((B, net["size"][q], KIN, len(taus_f))) for q in Bfb}
             fmu = {q: np.zeros((net["size"][q], KF)) for q in Bfb}
             fvar = {q: np.ones((net["size"][q], KF)) for q in Bfb}
@@ -529,9 +536,13 @@ def run(args):
                 Lall = Lall * ((rng_pulse.random((B, 1)) < L_PULSE) / L_PULSE)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
+                if SHARED:
+                    shared_d = sum(z[p] @ Psh[p] for p in Psh)                 # (B, KIN)
                 for q in Bfb:
                     if os.environ.get("TOY_IN_ORACLE", "") == "1":   # diagnostic: the context itself as the feature
                         d = np.full((B, net["size"][q], KIN), 2.0 * ctx - 1.0)
+                    elif SHARED:   # user 2026-12-21: shared situation signals - K broadcast random projections of
+                        d = np.repeat(shared_d[:, None, :], net["size"][q], 1)   # population spikes, same for all
                     elif arm == "fblrate":
                         d = z[q][:, :, None]
                     else:
