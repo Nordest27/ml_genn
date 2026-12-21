@@ -996,6 +996,41 @@ def feed_code(obs, env):
     compiled_net.set_input({CODE_POP: code_transform(x)})
 
 
+SIT_POP = getattr(built, "situation", None)
+_SIT_PERM = None
+
+
+def situation_label(env):
+    """situation_code kind "apple_heading" (snake): heading (4) x direction of the nearest apple relative to the
+    heading (ahead / right / behind / left, by the larger offset) -> 16 situations."""
+    dirs = ("up", "right", "down", "left")
+    h = dirs.index(env.direction)
+    hy, hx = env.snake[0]
+    apples = list(getattr(env, "apples", []) or [])
+    if not apples:
+        return h * 4
+    ay, ax = min(apples, key=lambda a: abs(a[0] - hy) + abs(a[1] - hx))
+    dy, dx = ay - hy, ax - hx
+    world = (0 if abs(dy) >= abs(dx) and dy < 0 else 1 if abs(dx) > abs(dy) and dx > 0 else
+             2 if abs(dy) >= abs(dx) else 3)          # up / right / down / left
+    return h * 4 + (world - h) % 4
+
+
+def feed_situation(env, new_episode=False):
+    """The situation population: the current situation's group fires at the input rate (credit only)."""
+    global _SIT_PERM
+    if SIT_POP is None:
+        return
+    ss = HP["situation_code"]
+    states, n = int(ss.get("states", 16)), int(ss.get("n", 8))
+    if _SIT_PERM is None or (new_episode and ss.get("shuffle")):
+        _SIT_PERM = np.random.permutation(states) if ss.get("shuffle") else np.arange(states)
+    lab = _SIT_PERM[situation_label(env) % states]
+    rates = np.zeros(states * n, dtype=np.float32)
+    rates[n * lab:n * (lab + 1)] = INPUT_RATE_SCALE
+    compiled_net.set_input({SIT_POP: rates})
+
+
 def feed_cue(env):
     """Cued foraging: the active context's group of the cue population fires at the input rate, the other is silent."""
     if CUE_POP is None:
@@ -2650,6 +2685,7 @@ def train_agent(episodes=10000,
             """
             compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
             feed_cue(env)
+            feed_situation(env, new_episode=True)
             feed_code(obs, env)
             # compiled_net.step_time(train_callback_list)
             # previous_value_estimate = compiled_net.get_readout(value)[0][0]
@@ -2841,6 +2877,7 @@ def train_agent(episodes=10000,
                             current_run.append(frame_img.copy())
                     compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
                     feed_cue(env)
+                    feed_situation(env)
                     feed_code(obs, env)
                 elif ARM_STEP:                          # the arm moves every step: so does the view
                     compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
@@ -3017,6 +3054,7 @@ def train_agent(episodes=10000,
             compiled_net.set_input({input_pop: obs_to_poisson_rate(obs)})
 
             feed_cue(env)
+            feed_situation(env)
 
             feed_code(obs, env)
             for i in range(WAIT_INC):

@@ -332,6 +332,22 @@ class CueSpec:
 
 
 @dataclass
+class SituationSpec:
+    """Situation code for credit only (user 2026-12-21): a Poisson population of `states` groups of n neurons, the
+    current situation's group firing (set every move by the training script). k static connections into every hidden
+    population, connection j into its ISynSit<j> (fixed random weights: each neuron sees its own random projection of
+    the situation), read only by the input-conditioned feedback links (hidden_rule.jacobian_in_feat "sit",
+    jacobian_sit_k = k) - never by the membrane, so the network itself never sees the situation."""
+    states: int = 16                 # situations (snake: apple direction relative to the heading x heading = 4 x 4)
+    n: int = 8                       # neurons per situation
+    k: int = 4                       # channels
+    p: float = 0.5                   # connection probability
+    kind: str = "apple_heading"      # how the training script labels the situation
+    shuffle: bool = False            # control: the labels are permuted at random every episode (same dwell statistics,
+                                     # no consistency across episodes)
+
+
+@dataclass
 class NetworkSpec:
     input_shape: Shape = (20, 20, 3)
     input: ConnSpec = field(default_factory=lambda: ConnSpec(fan_in=300, sigma=0.1))   # input -> first layer
@@ -381,6 +397,7 @@ class NetworkSpec:
                                      # "seed": 0} - every neuron of the listed populations gets exactly k weightless
                                      # connections from random other neurons of all of them (ISynRank)
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
+    situation: Optional[SituationSpec] = None   # None: no situation code (hp "situation_code"; credit only)
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
                                      # policy field is split at random into num_actions motor pools and the policy
@@ -419,6 +436,7 @@ class Built:
     reward_relay: Optional[Population] = None              # the relay population (ON then OFF neurons) or None
     cue: Optional[Population] = None                       # the context-cue population (one group per context) or None
     code: Optional[Population] = None                      # the code population the heads read (ei_layers 0) or None
+    situation: Optional[Population] = None                 # the situation-code population (credit only) or None
     boolean: list = field(default_factory=list)            # Boolean head populations (policy, value), if any
     population_optimisers: dict = field(default_factory=dict)   # Population -> (owner, settings), e.g. ("L2", {...})
     extra_hidden: list = field(default_factory=list)       # further hidden populations (e.g. the reward pool)
@@ -1085,7 +1103,27 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
         add_relevance_connections(built, spec.relevance)
     if spec.rank is not None:
         add_rank_connections(built, spec.rank)
+    if spec.situation is not None:
+        add_situation(built, spec.situation)
     return built
+
+
+def add_situation(built, ss):
+    """SituationSpec: the situation population and its k static channels into every hidden E / I population."""
+    size = ss.states * ss.n
+    fan = max(1.0, ss.p * size)
+    with built.network:
+        sit = Population(PoissonInput(), (size,))
+        for e, i in built.layers:
+            for pop in (e, i):
+                if pop is None:
+                    continue
+                for j in range(ss.k):
+                    c = Connection(sit, pop, FixedProbability(ss.p, Normal(sd=1.0 / np.sqrt(fan))), exc_inh_sign=None,
+                                   name=f"sit{j}_{built.labels.get(pop, id(pop))}")
+                    c.is_sit = True
+                    c.sit_channel = j
+    built.situation = sit
 
 
 def _hidden_positions(built, spec, pops):
@@ -1157,7 +1195,7 @@ def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
     special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1229,7 +1267,7 @@ def add_reward_links(built, cfg, spec=None):
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
         special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1684,6 +1722,8 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
         spec = replace(spec, layers=layers)
     if hp.get("cued_foraging"):
         spec = replace(spec, cue=_merge(CueSpec(), dict(hp["cued_foraging"].get("cue") or {})))
+    if hp.get("situation_code"):
+        spec = replace(spec, situation=_merge(SituationSpec(), dict(hp["situation_code"])))
     if hp.get("boolean_head"):
         spec = replace(spec, boolean_head=_merge(BooleanSpec(), dict(hp["boolean_head"])))
     if hp.get("headless"):
@@ -1801,7 +1841,7 @@ def add_threshold_twins(built, spec, seed=12345):
     from ml_genn.connectivity import Explicit
     rng = np.random.default_rng(seed)
     skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold",
-            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb")
+            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
     with built.network:
         for k, ls in enumerate(spec.layers):
             if ls.dual is None:

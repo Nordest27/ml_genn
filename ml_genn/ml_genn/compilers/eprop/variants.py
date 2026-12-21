@@ -756,6 +756,8 @@ class HiddenRuleConfig:
                                      # "ei": excitatory and inhibitory input (turns on the inhibitory channel), "in": the
                                      # total input, "rate": own spikes; each low-passed at every jacobian_in_taus
     jacobian_in_taus: tuple = (30.0, 100.0, 300.0)
+    jacobian_sit_k: int = 4       # jacobian_in_feat "sit" (user 2026-12-21): number of situation-code channels ISynSit<k>
+                                  # (each a fixed random projection of a situation population; credit only, never the membrane)
     jacobian_in_eta: float = 0.01
     jacobian_relay_clip: float = 0.0   # >0 (user 2026-12-11): the relay carrier saturates, JacL = c tanh(x / c) - bounds the
                                        # carriers (they compound ~16x in power per layer with exp gates); 0: off
@@ -1121,8 +1123,8 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_credit_norm must be >= 0 and needs jacobian")
         if self.jacobian_credit_clip < 0 or (self.jacobian_credit_clip > 0 and not self.jacobian):
             raise ValueError("jacobian_credit_clip must be >= 0 and needs jacobian")
-        if self.jacobian_in_feat not in ("", "ei", "in", "rate"):
-            raise ValueError("jacobian_in_feat: '', 'ei', 'in' or 'rate'")
+        if self.jacobian_in_feat not in ("", "ei", "in", "rate", "sit"):
+            raise ValueError("jacobian_in_feat: '', 'ei', 'in', 'rate' or 'sit'")
         if self.jacobian_local_norm and self.jacobian and self.jacobian_relay_gate:
             raise ValueError("jacobian_local_norm: ungated links only (not with jacobian_relay_gate)")
         if self.jacobian_in_feat and self.jacobian and self.jacobian_relay_gate:   # no jacobian: unused (rules derived

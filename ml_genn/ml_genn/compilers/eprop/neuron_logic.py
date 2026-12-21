@@ -677,7 +677,7 @@ def add_hop_input(model_copy):
     model_copy.append_sim_code(f"JacIn = {inp};\nJacInM = 0.999 * JacInM + 0.001 * JacIn;")
 
 
-def add_link_features(model_copy, kind, taus, tau_stat=4000.0):
+def add_link_features(model_copy, kind, taus, tau_stat=4000.0, sit_k=0):
     """jacobian_in_feat (user 2026-12-20): the local features the input-conditioned feedback links read. Raw drives
     ("ei": Isyn and ISynInh, "in": their sum, "rate": own spikes JacZ), each low-passed at every tau, standardised by
     a slow running mean / variance (tau_stat): JacFs<j>; JacFn = sum_j JacFs<j>^2 (the NLMS normaliser of U).
@@ -689,6 +689,11 @@ def add_link_features(model_copy, kind, taus, tau_stat=4000.0):
         raw = ["Isyn", "ISynInh"]
     elif kind == "in":
         raw = ["Isyn + ISynInh" if "ISynInh" in names else "Isyn"]
+    elif kind == "sit":   # situation code (user 2026-12-21): ISynSit<k> from the situation population, read only here
+        raw = []
+        for k in range(sit_k):
+            model_copy.add_additional_input_var(f"ISynSit{k}", "scalar", 0.0)
+            raw.append(f"ISynSit{k}")
     else:
         raw = ["JacZ"]
     pre, code, j = [], [], 0

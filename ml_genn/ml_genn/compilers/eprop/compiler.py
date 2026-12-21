@@ -558,6 +558,7 @@ class EPropCompiler(Compiler):
         compile_state.jac_pt_connections = []
         compile_state.relay_connections = []
         compile_state.credit_connections = []
+        compile_state.sit_connections = []
         compile_state.relevance_connections = []
         compile_state.relevance_placebo_connections = []
         compile_state.rank_connections = []
@@ -607,7 +608,7 @@ class EPropCompiler(Compiler):
         new = []
         for c in list(network.connections):
             tgt = c.target()
-            if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False)
+            if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False) or getattr(c, "is_sit", False)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
                     or getattr(c, "is_jac_fb", False) or getattr(c, "is_jac_pd", False) or getattr(c, "is_jac_pt", False)
@@ -1096,7 +1097,8 @@ StepRec[srI + 2] = PrevVal;
                 neuron_logic.add_hop_input(model_copy)
             r = self.rule_for(pop) if type(pop.neuron) in _JAC_NEURONS else None
             if r is not None and r.jacobian and r.jacobian_in_feat and model_copy.has_var("JacBack"):
-                neuron_logic.add_link_features(model_copy, r.jacobian_in_feat, r.jacobian_in_taus)
+                neuron_logic.add_link_features(model_copy, r.jacobian_in_feat, r.jacobian_in_taus,
+                                               sit_k=r.jacobian_sit_k)
         else:
             neuron_logic.add_input_noise_code(model_copy)
 
@@ -1194,6 +1196,11 @@ StepRec[srI + 2] = PrevVal;
                                             "pre_neuron_var_refs": [("ZDev_pre", "scalar")],
                                             "synapse_dynamics_code": "addToPost(g * ZDev_pre);"},
                                      var_vals={"g": connect_snippet.weight}, pre_neuron_var_refs={"ZDev_pre": "ZDev"})
+        if getattr(conn, "is_sit", False):   # situation code (user 2026-12-21): static, into ISynSit<k>, read only by
+            compile_state.sit_connections.append(conn)   # the input-conditioned feedback links (jacobian_in_feat "sit")
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "pre_spike_syn_code": "addToPost(g);"},
+                                     var_vals={"g": connect_snippet.weight})
         if getattr(conn, "is_signal", False):  # learning-signal synapse: fixed, into the target's ISynCredit (L)
             rule = self.rule_for(target_pop) if self.gamma_lambda is not None else None
             if rule is None or (rule.credit == 0 and rule.link_eta == 0):
@@ -1383,7 +1390,8 @@ StepRec[srI + 2] = PrevVal;
             # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
             r_in = self.rule_for(target_pop)
             if r_in.jacobian_in_feat:   # input-conditioned link (user 2026-12-20): weight g + sum_f U_f F_f
-                nf = len(r_in.jacobian_in_taus) * (2 if r_in.jacobian_in_feat == "ei" else 1)
+                nf = len(r_in.jacobian_in_taus) * (2 if r_in.jacobian_in_feat == "ei" else
+                                                   r_in.jacobian_sit_k if r_in.jacobian_in_feat == "sit" else 1)
                 eff = "g + " + " + ".join(f"U{f} * JacFs{f}_post" for f in range(nf))
                 ln = bool(r_in.jacobian_local_norm)
                 upd = "\n".join((f"U{f} += EtaU * jerr * JacFs{f}_post / (1.0 + JacFs{f}_post * JacFs{f}_post);" if ln else
@@ -1878,6 +1886,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynCount"
         for c in getattr(compile_state, "credit_connections", []):
             connection_populations[c].post_target_var = "ISynCredit"
+        for c in getattr(compile_state, "sit_connections", []):
+            connection_populations[c].post_target_var = f"ISynSit{c.sit_channel}"
         for c in getattr(compile_state, "relevance_connections", []):
             connection_populations[c].post_target_var = "ISynRel"
         for c in getattr(compile_state, "rank_connections", []):
@@ -1999,7 +2009,7 @@ StepRec[srI + 2] = PrevVal;
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
                       "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
-                      "is_jac_fb", "is_jac_pd", "is_jac_pt")
+                      "is_jac_fb", "is_jac_pd", "is_jac_pt", "is_sit")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection

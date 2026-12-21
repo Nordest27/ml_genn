@@ -102,3 +102,8 @@ with plain / own / shared top / ctxcode current / ctxcode lagged (TOY_CODE_LAG=1
 TOY_RO_LAG=200 result (1 seed): all arms ~0.21 incl. the lagged oracle fblx 0.206 -> BAD DESIGN: the forward network has
 no memory of the context 200 steps ago, so the task is unsolvable whatever the credit. A delay test must delay the
 learning signal, not the task. Running 3-seed confirmations of the shared-code results ($S/seeds).
+3 seeds (seeds 0-2, mean+-sd late loss): shared top b400 0.106+-0.014; b50: shared top 0.138+-0.011, own (taus
+10,30,100) 0.145+-0.011, ctxcode 0.134+-0.010, oracle fblx 0.134+-0.011; drift code b400 0.135+-0.013; shared top with
+L3 blank 0.213+-0.002 (= plain). Arbitrary code = oracle; shared ~ own; the chain blocks at a blank layer.
+2026-12-21 Snake: situation code for credit only (situation_code + jacobian_in_feat "sit": apple direction relative
+to heading x heading = 16 states, Poisson groups -> k=4 static channels ISynSit<k>, read only by the feedback links).
