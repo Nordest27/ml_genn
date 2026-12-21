@@ -34,6 +34,7 @@ REINST = int(E("MT_REINST", 0)); RETA = float(E("MT_RETA", 0.5))   # internal re
 REPLAY_SET = E("MT_REPLAY_SET", "seen")      # buffer: prioritised store of events (MT_BUF entries, MT_BUF_PRIO)
 BAD = E("MT_BAD", ""); BAD_NOISE = float(E("MT_BAD_NOISE", 3.0)); BAD_UNTIL = int(E("MT_BAD_UNTIL", 12000))
 BAD_SET = np.isin(np.arange(16), [1, 6, 9, 14])   # handicapped-teacher types: 2 common (1, 6) + 2 rare (9, 14)
+CODEBUF = REPLAY_SET == "codebuf"   # stores the teacher's codes; replay via MT_REINST (needs it), priority refreshed
 BUF = int(E("MT_BUF", 64)); BUF_PRIO = E("MT_BUF_PRIO", "surprise"); BUF_DECAY = float(E("MT_BUF_DECAY", 0.999))      # seen: uniform over seen types | rare: hard-coded interesting events
 TEACH_RARE = int(E("MT_TEACH_RARE", 0))      # extra rare batches per real step for the teacher only
 REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
@@ -73,6 +74,7 @@ def run(args):
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
+    buf_code = np.zeros((BUF, KX)); buf_s = np.ones(BUF)   # MT_REPLAY_SET codebuf: stored teacher codes
     buf_c = np.zeros(BUF, int); buf_p = np.zeros(BUF); unit_cnt = np.zeros(KX); unit_var = np.zeros(KX)
 
     def reward(cc, aa, qq, tt):   # MT_BAD: a handicapped teacher on BAD_SET types (noisy, or inverted until BAD_UNTIL)
@@ -100,7 +102,10 @@ def run(args):
                 c = rng.choice(16, B, p=PTYPE)
                 seen[np.unique(c)] = True
             else:
-                if REPLAY_SET == "buffer" and buf_p.sum() > 0:   # prioritised replay from the stored events
+                if CODEBUF and buf_p.sum() > 0:   # general: replay a stored teacher CODE (no type, no input)
+                    ridx = rng.choice(BUF, B, p=buf_p / buf_p.sum())
+                    c = buf_c[ridx]       # (only for bookkeeping; the network never sees it)
+                elif REPLAY_SET == "buffer" and buf_p.sum() > 0:   # prioritised replay from the stored events
                     c = buf_c[rng.choice(BUF, B, p=buf_p / buf_p.sum())]
                 else:
                     c = rng.choice(np.nonzero(RARE_SET)[0] if REPLAY_SET == "rare" else np.nonzero(seen)[0], B)
@@ -118,10 +123,14 @@ def run(args):
             if REINST:
                 ur_c = xt @ Wx.T
                 rcode = (ur_c >= np.sort(ur_c, 1)[:, -KXA][:, None]).astype(float)   # the teacher's code of the event
+                if CODEBUF and not real and buf_p.sum() > 0:
+                    rcode = buf_code[ridx]
             if arm == "tcode":
                 if CRITIC == "rfx":
                     ux_ = xt @ Wx.T
                     cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
+                    if CODEBUF and not real and buf_p.sum() > 0:
+                        cv = buf_code[ridx]
                 else:
                     cv = np.tanh(xt @ Wq1.T)
             else:
@@ -132,6 +141,8 @@ def run(args):
                 good = (feat[:, 0] * feat[:, 1]) > 0
             fl = (feat[:, 2] != feat[:, 3]) if FLIPRULE == "xor23" else (feat[:, 3] > 0)   # xor23: not linear in the bits
             s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
+            if CODEBUF and not real and buf_p.sum() > 0:
+                s = buf_s[ridx]   # the stored event's readout sign (part of what the event was)
             xs, us = [x0], []
             for l in range(L):
                 u = xs[-1] @ W[l].T + bias[l] + (xr @ W0r.T if (l == 0 and xr is not None) else 0.0)
@@ -163,6 +174,8 @@ def run(args):
                         ux = xt @ Wx.T                                            # of KX units) + linear Q by the delta rule
                         thr = np.sort(ux, 1)[:, -KXA][:, None]
                         hx = (ux >= thr).astype(float)
+                        if CODEBUF and not real and buf_p.sum() > 0:
+                            hx = buf_code[ridx]
                         Qh = hx @ Wqx.T
                     elif CRITIC == "lin":
                         Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
@@ -170,12 +183,15 @@ def run(args):
                         hq = np.tanh(xt @ Wq1.T)
                         Qh = hq @ Wq2.T
                     Lc = (Qh[np.arange(B), a.astype(int)] - (p * Qh[:, 1] + (1 - p) * Qh[:, 0])) * (a - p)
+                    if CODEBUF and not real and buf_p.sum() > 0:   # refresh the replayed memories' priority with the
+                        dnow = np.abs(Qh[:, 1] - Qh[:, 0]) * np.abs((Qh[:, 1] > Qh[:, 0]) - p)   # current disagreement
+                        buf_p[ridx] = dnow
                     if not real:   # replay: the teacher only teaches (no reward, no teacher update)
                         Qh = Qh * 1.0
                     r = reward(c, a, q1, t)                                       # skip: 0 + noise
                     ai = a.astype(int)
                     ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
-                    if real and REPLAY_SET == "buffer" and CRITIC == "rfx":   # store important events (codes; the
+                    if real and (REPLAY_SET == "buffer" or CODEBUF) and CRITIC == "rfx":   # store important events (codes; the
                         if BUF_PRIO == "surprise":                            # type stands in for the code here)
                             pr = np.abs(ec[np.arange(B), ai])
                         elif BUF_PRIO == "rarity":   # few past activations of the event's code units (per-unit counts)
@@ -198,6 +214,7 @@ def run(args):
                             j_ = int(np.argmin(buf_p))
                             if pr[b_] > buf_p[j_]:
                                 buf_p[j_], buf_c[j_] = pr[b_], c[b_]
+                                buf_code[j_], buf_s[j_] = hx[b_], s[b_]
                     if not real:
                         pass
                     elif CRITIC == "rfx":
@@ -282,7 +299,7 @@ def run(args):
     sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
     hit = np.nonzero(sm >= THR)[0]
     t_thr = int(hit[0] + 500) if len(hit) else -1                  # steps of task learning to reach THR (500-step mean)
-    rare_frac = float((RARE_SET[buf_c] * buf_p).sum() / max(buf_p.sum(), 1e-9)) if REPLAY_SET == "buffer" else float("nan")
+    rare_frac = float((RARE_SET[buf_c] * buf_p).sum() / max(buf_p.sum(), 1e-9)) if (REPLAY_SET == "buffer" or CODEBUF) else float("nan")
     return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr, ev + (rare_frac,)
 
 
