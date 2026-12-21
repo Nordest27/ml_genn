@@ -416,3 +416,35 @@ joint table tcode 0.49 -> 0.986+-0.006 steps to 0.8: 2187 1759 1795 final eval c
 joint table onehot 0.49 -> 0.960+-0.017 steps to 0.8: 2181 2150 2297 final eval common 0.989 rare 0.672 buffer rare fraction 0.07
 joint table tcode 0.49 -> 0.887+-0.119 steps to 0.8: 3730 1681 never final eval common 0.908 rare 0.668 buffer rare fraction 0.07
 -> DISAGREEMENT priority (|Q1-Q0| x |teacher preference - student p|) is best: rare 0.96-0.98, common 0.99, fastest (all seeds 1.8-2.4k) - better than the hard-coded rare set. Its final rare fraction is ~0.01-0.02 because the rare types are learned by then (disagreement gone: the store moves on = consolidation). Surprise 0.73-0.74, random 0.67, rarity via per-unit code counts fails (0.61-0.69; rare and common codes share units).
+
+Handicapped teacher (MT_BAD on types {1,6,9,14} until step 12000; noise = teacher Q noise sd 3, flip = teacher Q swapped; tcode, same buffer setting as above, 3 seeds):
+## bad noise priority disagree
+joint table tcode 0.49 -> 0.985+-0.005 steps to 0.8: 2590 1731 1801 final eval common 0.987 rare 0.965 bad 0.973 notbad 0.977 buffer rare fraction 0.03
+## bad noise priority disconf
+joint table tcode 0.49 -> 0.964+-0.021 steps to 0.8: 2546 1732 1812 final eval common 0.991 rare 0.729 bad 0.739 notbad 0.901 buffer rare fraction 0.03
+## bad noise priority surprise
+joint table tcode 0.49 -> 0.728+-0.006 steps to 0.8: never never never final eval common 0.751 rare 0.590 bad 0.667 notbad 0.672 buffer rare fraction 0.08
+## bad noise priority dissurp
+joint table tcode 0.49 -> 0.743+-0.005 steps to 0.8: never never never final eval common 0.752 rare 0.732 bad 0.991 notbad 0.658 buffer rare fraction 0.09
+## bad noise priority random
+joint table tcode 0.49 -> 0.959+-0.017 steps to 0.8: 4401 1729 3238 final eval common 0.990 rare 0.660 bad 0.663 notbad 0.880 buffer rare fraction 0.07
+## bad flip priority disagree
+joint table tcode 0.49 -> 0.964+-0.029 steps to 0.8: 12975 14457 13311 final eval common 0.989 rare 0.883 bad 0.883 notbad 0.952 buffer rare fraction 0.04
+## bad flip priority disconf
+joint table tcode 0.49 -> 0.943+-0.059 steps to 0.8: 12860 13578 13406 final eval common 0.952 rare 0.923 bad 0.888 notbad 0.954 buffer rare fraction 0.04
+## bad flip priority surprise
+joint table tcode 0.49 -> 0.761+-0.051 steps to 0.8: never never 13587 final eval common 0.794 rare 0.538 bad 0.663 notbad 0.666 buffer rare fraction 0.09
+## bad flip priority dissurp
+joint table tcode 0.49 -> 0.966+-0.020 steps to 0.8: 12856 13269 13250 final eval common 0.987 rare 0.889 bad 0.932 notbad 0.939 buffer rare fraction 0.10
+## bad flip priority random
+joint table tcode 0.50 -> 0.769+-0.049 steps to 0.8: never never 13851 final eval common 0.792 rare 0.619 bad 0.588 notbad 0.741 buffer rare fraction 0.07
+-> noise: disagreement still best (bad types 0.97); disconf (x teacher confidence) drops rare to 0.73; dissurp (+ surprise) learns the bad types (0.99) but loses the rest (0.74). flip: disagree, disconf, dissurp all similar (bad 0.88-0.93, overall 0.94-0.97); surprise and random fail (0.76-0.77). Plain disagreement is the robust choice.
+
+General code buffer (MT_REPLAY_SET codebuf: stores the teacher code + readout sign, replays by internal reinstatement at layer 2, all plastic, 3 seeds):
+## codebuf priority disagree
+joint table onehot 0.50 -> 0.964+-0.007 steps to 0.8: 1827 2046 1725 final eval common 0.966 rare 0.944 bad 0.950 notbad 0.956 buffer rare fraction 0.02
+joint table tcode 0.50 -> 0.964+-0.010 steps to 0.8: 1486 1767 1372 final eval common 0.966 rare 0.934 bad 0.945 notbad 0.952 buffer rare fraction 0.04
+## codebuf priority random
+joint table onehot 0.49 -> 0.983+-0.003 steps to 0.8: 1772 1789 1711 final eval common 0.981 rare 0.964 bad 0.972 notbad 0.973 buffer rare fraction 0.01
+joint table tcode 0.50 -> 0.981+-0.009 steps to 0.8: 1477 1610 1374 final eval common 0.981 rare 0.963 bad 0.967 notbad 0.974 buffer rare fraction 0.02
+-> both work (rare 0.93-0.96); here random is as good or slightly better than disagreement (0.98 vs 0.96): with the code stored, internal reinstatement of any past event already covers the rare types.
