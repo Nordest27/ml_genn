@@ -177,3 +177,10 @@ Artefact check, NO delay + show_previous action_candidate: direct+sit s1 0.97/0.
 0.96/0.91, 0.98/0.96, 0.96/0.95) -> the input still works (common learned, flipped mostly); the extra input costs one flipped seed but
 does not explain the delay collapse. Under the 1-decision delay the credit between consecutive decisions is the problem, not the
 observability of the pending reward.
+
+== 2026-12-22 SNAKE, direct reward-coupled source on the tuned ours_none (t30 c04) net, seed 0, score at equal env steps ==
+base (broadcast TD):          0.5M 2.33  1M 2.80  2M 3.87
+direct (lam 0.9):             0.5M -0.91 1M -0.91 2M -0.90  (dies after ~3 moves, |td| 0.77 vs 0.54; killed)
+direct + fix_value (lam 0.9): same (-0.91)
+Likely the timing: a move's consequence arrives ~30 steps later; trace(PG) at lam 0.9 keeps ~4% of the fatal decision's error
+(the tuned hidden broadcast trace is lam 0.987). Relaunched with lam 0.987.
