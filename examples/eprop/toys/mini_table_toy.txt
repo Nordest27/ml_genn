@@ -1,0 +1,58 @@
+mini_table_toy.py results (2026-12-21; 4 layers x 32, bottom half plastic, 6000 steps, PH1 3000, accuracy last 20%, 3 seeds)
+L 4 N 32 steps 6000 flip 1 act tanh plastic low seeds 3 PH1 3000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.54 -> 0.903+-0.043
+joint table  code    0.46 -> 0.704+-0.140
+joint table  frozen  0.46 -> 0.460+-0.034
+joint table  onehot  0.46 -> 0.858+-0.009
+joint table  plain   0.46 -> 0.509+-0.010
+two   random code    0.46 -> 0.716+-0.084
+two   random onehot  0.46 -> 0.861+-0.007
+two   random plain   0.46 -> 0.471+-0.041
+two   reward code    0.46 -> 0.694+-0.101
+two   reward onehot  0.46 -> 0.851+-0.008
+two   reward plain   0.46 -> 0.498+-0.031
+two   table  code    0.46 -> 0.687+-0.106
+two   table  onehot  0.46 -> 0.837+-0.021
+two   table  plain   0.46 -> 0.502+-0.018
+
+L 4 N 32 steps 6000 flip 0 act tanh plastic low seeds 3 PH1 3000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.61 -> 0.996+-0.000
+joint table  code    0.48 -> 0.993+-0.001
+joint table  frozen  0.46 -> 0.457+-0.073
+joint table  onehot  0.46 -> 0.993+-0.001
+joint table  plain   0.46 -> 0.990+-0.003
+two   random code    0.46 -> 0.976+-0.006
+two   random onehot  0.46 -> 0.978+-0.006
+two   random plain   0.46 -> 0.975+-0.006
+two   reward code    0.46 -> 0.975+-0.007
+two   reward onehot  0.46 -> 0.978+-0.006
+two   reward plain   0.46 -> 0.976+-0.006
+two   table  code    0.46 -> 0.976+-0.007
+two   table  onehot  0.46 -> 0.978+-0.006
+two   table  plain   0.46 -> 0.977+-0.005
+
+L 4 N 32 steps 6000 flip 1 act relu plastic low seeds 3 PH1 3000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.54 -> 0.953+-0.058
+joint table  code    0.46 -> 0.836+-0.116
+joint table  frozen  0.46 -> 0.467+-0.007
+joint table  onehot  0.46 -> 0.948+-0.057
+joint table  plain   0.46 -> 0.495+-0.004
+two   random code    0.47 -> 0.742+-0.125
+two   random onehot  0.47 -> 0.884+-0.037
+two   random plain   0.47 -> 0.477+-0.019
+two   reward code    0.47 -> 0.741+-0.120
+two   reward onehot  0.47 -> 0.882+-0.038
+two   reward plain   0.47 -> 0.482+-0.010
+two   table  code    0.46 -> 0.745+-0.108
+two   table  onehot  0.46 -> 0.878+-0.037
+two   table  plain   0.46 -> 0.488+-0.004
+
+
+Reading: with the situation-dependent sensitivity (flip), plain links ~ frozen; one-hot code ~ backprop (joint tanh 0.86
+vs 0.90; relu 0.95 vs 0.95). Two-phase (links learned first, then frozen): one-hot 0.84-0.86 tanh / 0.88 relu, the SAME for
+phase-1 carriers table, TD-reward and random -> the pathway is carrier-agnostic and can be learned task-free. Random
+8-unit sparse code 0.69-0.84: lossy for 16 types. No flip: all arms 0.98-0.99 incl. plain (no situation dependence).
+
+Delay toy (learn_jacobian_toy TOY_L_DELAY) is FLAWED: only the links' carriers were delayed; the top exact hop
+(back[EL]) uses the current error, so the hidden learning signal is not delayed (fblin ~0.09 at every delay, the
+carrier-indexed oracle fails). Not interpretable.

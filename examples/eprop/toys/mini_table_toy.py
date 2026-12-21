@@ -1,0 +1,129 @@
+"""Minimal feasibility toy (user 2026-12-21): learn the feedback pathway, then learn the task through it with a KNOWN
+(situation code, action) table as the output's learning signal. Small rate network, runs in seconds.
+
+Task (selection): a candidate type c (4 binary features, 16 types, drawn per batch element per step); input = feature
+units (M per feature) + noise. Good iff features 0 and 1 are present (a conjunction). FLIP=1: the fixed readout's sign
+flips when feature 3 is present (the network's sensitivity to its hidden units then changes sign with the situation,
+like the flipped-readout task) - without FLIP the sensitivity barely depends on the situation.
+Network: L layers of n units, x_l = act(W_l x_{l-1}) + sigma xi (noisy activity = exploration); logit = s(c) wo . x_L,
+p = sigmoid(logit), action a ~ Bernoulli(p) (1 = commit). Readout fixed; hidden weights learn.
+Table: Q(c, commit) = +1 good / -1 bad, Q(c, skip) = 0. Carrier L = (Q(c, a) - p Q(c, 1)) (a - p).
+
+Credit: Back_L = s(c) wo L (exact top hop); Back_l = sum_k W_{l+1,kj} act'(u_{l+1,k}) C_{l+1,k} (exact one hop through
+the neighbours' PREDICTIONS C); C_l = (B_l + U_l code(c)) L learned by synapse-local LMS on Back_l - C_l (each link
+normalised by its own carrier power). Hidden update dW_l = lr (Back_l act'(u_l)) x_{l-1}^T.
+Arms: frozen | plain (U = 0) | code (shared random sparse code, K units, 2 active) | onehot (one-hot type = oracle
+per-situation links) | bp (exact backprop credit).
+Modes: joint (links and weights together) | two (PH1 steps links only, then links frozen); PH1_CAR: table | reward
+(TD error of the one-step task: noisy reward - running baseline) | random.
+Usage: python mini_table_toy.py ; env MT_L MT_N MT_STEPS MT_FLIP MT_ACT(tanh/relu) MT_PLASTIC(all/low) MT_SEEDS
+"""
+import os
+from multiprocessing import Pool
+
+import numpy as np
+
+E = os.environ.get
+L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000)); FLIP = E("MT_FLIP", "1") == "1"
+ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
+B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2; K = 8
+
+
+def act(u):
+    return np.tanh(u) if ACT == "tanh" else np.maximum(u, 0.0)
+
+
+def dact(u):
+    return 1.0 - np.tanh(u) ** 2 if ACT == "tanh" else (u > 0).astype(float)
+
+
+def run(args):
+    seed, arm, mode, car = args
+    rng = np.random.default_rng(seed)
+    D0 = 4 * MF
+    W = [rng.standard_normal((N, D0 if l == 0 else N)) * (1.5 / np.sqrt(D0 if l == 0 else N)) for l in range(L)]
+    bias = [rng.standard_normal(N) * 0.3 for _ in range(L)]
+    wo = rng.standard_normal(N) / np.sqrt(N) * 3.0
+    codes = {"code": np.array([np.isin(np.arange(K), rng.choice(K, 2, replace=False)).astype(float) for _ in range(16)]),
+             "onehot": np.eye(16)}
+    code_tab = codes.get(arm)
+    nk = code_tab.shape[1] if code_tab is not None else 0
+    Bl = [np.zeros(N) for _ in range(L)]
+    Ul = [np.zeros((N, nk)) for _ in range(L)]
+    pw = 1.0
+    base = 0.0
+    plastic = [l < max(1, L // 2) if PLASTIC == "low" else True for l in range(L)]
+    accs = []
+    for t in range(STEPS):
+        c = rng.integers(0, 16, B)
+        feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
+        x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+        good = (feat[:, 0] * feat[:, 1]) > 0
+        s = np.where(feat[:, 3] > 0, -1.0, 1.0) if FLIP else np.ones(B)
+        xs, us = [x0], []
+        for l in range(L):
+            u = xs[-1] @ W[l].T + bias[l]
+            us.append(u)
+            xs.append(act(u) + SIG * rng.standard_normal((B, N)))
+        logit = s * (xs[-1] @ wo)
+        p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
+        a = (rng.random(B) < p).astype(float)
+        q1 = np.where(good, 1.0, -1.0)
+        accs.append(float(((p > 0.5) == good).mean()))
+        phase1 = mode == "two" and t < PH1
+        if phase1 and car == "reward":
+            r = a * q1 + 0.5 * rng.standard_normal(B)
+            Lc = (r - base) * (a - p)
+            base += 0.01 * (r.mean() - base)
+        elif phase1 and car == "random":
+            Lc = rng.standard_normal(B)
+        else:
+            Lc = (a * q1 - p * q1) * (a - p)
+        # credit
+        back = [None] * L
+        back[L - 1] = (s * Lc)[:, None] * wo[None]
+        if arm == "bp":
+            for l in range(L - 2, -1, -1):
+                back[l] = (back[l + 1] * dact(us[l + 1])) @ W[l + 1]
+        elif arm != "frozen":
+            C = [None] * L
+            for l in range(L):
+                g = Bl[l][None] + (code_tab[c] @ Ul[l].T if nk else 0.0)
+                C[l] = g * Lc[:, None]
+            for l in range(L - 2, -1, -1):
+                back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
+            link_on = (mode == "joint") or phase1
+            if link_on:
+                pw += 0.001 * ((Lc ** 2).mean() - pw)
+                nrm = pw + Lc ** 2 + 1e-6
+                for l in range(L):
+                    e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
+                    Bl[l] += ETA_B * e.mean(0)
+                    if nk:
+                        Ul[l] += ETA_U * np.einsum("bn,bk->nk", e, code_tab[c]) / B
+        learn_w = arm != "frozen" and not phase1
+        if learn_w:
+            for l in range(L):
+                if plastic[l]:
+                    W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
+    k = max(1, (STEPS - (PH1 if mode == "two" else 0)) // 5)
+    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200]))
+
+
+if __name__ == "__main__":
+    jobs = []
+    for seed in range(SEEDS):
+        for arm in ("frozen", "plain", "code", "onehot", "bp"):
+            jobs.append((seed, arm, "joint", "table"))
+        for car in ("table", "reward", "random"):
+            for arm in ("plain", "code", "onehot"):
+                jobs.append((seed, arm, "two", car))
+    with Pool(min(len(jobs), int(E("MT_POOL", 8)))) as pool:
+        res = pool.map(run, jobs)
+    print(f"L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
+          f"accuracy start -> last 20% of the learning phase (mean+-sd over seeds)")
+    keys = sorted({(r[1], r[2], r[0]) for r in res}, key=lambda k: (k[0] != "joint", k[1], k[2]))
+    for mode, car, arm in keys:
+        v = np.array([r[4] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
+        v0 = np.array([r[5] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
+        print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}")
