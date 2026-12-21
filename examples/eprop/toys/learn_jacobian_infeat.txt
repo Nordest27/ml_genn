@@ -55,3 +55,5 @@ Local norm + own instantaneous L^2 (TOY_LOCAL_INST, default; bounded step): plai
 flipped U eta 0.01: 4L 0.106 (oracle 0.099), 8L 0.213; U eta 0.1: 4L 0.166, 8L 0.214.
 => the 8L gain of the NLMS version (0.157 at U eta 0.1, sum-normalised) is lost under any synapse-local normalisation so
 far. Testing per-feature instantaneous damping (TOY_U_FINST: / (1 + F_f^2)).
+Local norm + per-feature instantaneous damping (TOY_U_FINST: U_f step / ((<L^2> + L^2)(1 + F_f^2)), all synapse/compartment
+local), 8L flipped low: U eta 0.01 0.215, 0.03 0.202, 0.1 0.158+-0.014 = oracle 0.158 (NLMS 0.157). The 8L gain is back.
