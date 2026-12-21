@@ -438,7 +438,6 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         PGEps = ISynPertEps;
         """
     )
-    _tde_fix(model_copy)
     if backprop:
         # backward gradient signal: sum over this neuron's postsynaptic hidden neurons of g * score_post
         model_copy.add_additional_input_var("ISynBack", "scalar", 0.0)

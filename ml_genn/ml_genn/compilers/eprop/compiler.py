@@ -406,6 +406,7 @@ class EPropCompiler(Compiler):
                  policy_pg_input: bool = False,
                  tde_fixed: float = None,
                  tch_lambda: float = 0.9,
+                 tde_fixed_exclude=(),
                  model_extension=None,
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.SPARSE,
@@ -513,6 +514,7 @@ class EPropCompiler(Compiler):
         self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
         self.tch_lambda = tch_lambda                     # teacher target: TdE x trace of PG (decay tch_lambda per step)
+        self.tde_fixed, self.tde_fixed_exclude = tde_fixed, set(tde_fixed_exclude or ())   # hidden pops kept on the TD error
         neuron_logic.TDE_FIXED = tde_fixed               # table teacher: every TdE is this constant (None: the TD error)
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
                                                          # adds raw GeNN groups (e.g. a device-side environment)
@@ -1576,6 +1578,8 @@ StepRec[srI + 2] = PrevVal;
                                or r.relevance_pivot
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
+            if self.tde_fixed is not None and pop.name not in self.tde_fixed_exclude:   # the student: no TD error
+                model_copy.append_sim_code(f"TdE = {float(self.tde_fixed)!r};")
             if pop in getattr(self, "_tch_targets", ()):   # a teacher-taught output neuron: its signal becomes the
                 neuron_logic.add_teacher_target(model_copy, self.tch_lambda)   # teacher's G (before any PG reader)
             pop_rule = self.rule_for(pop)

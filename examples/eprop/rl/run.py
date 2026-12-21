@@ -798,7 +798,8 @@ def build_compiled_network(connectivity_type="fixed"):
         **({"value_reward_input": True} if ARM_DEVICE else {}),
         **({"model_extension": model_extension} if extensions else {}),
         **({"policy_pg_input": True} if pg_input else {}),
-        **({"tde_fixed": 1.0} if (HP["table_teacher"] is not None or HP["teacher"]) else {}),
+        **({"tde_fixed": 1.0, "tde_fixed_exclude": [p.name for p in (built.fields or ())[1:] if p is not None]}
+           if (HP["table_teacher"] is not None or HP["teacher"]) else {}),
         # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
         # longer runs keep time in double precision (the model stays float32)
         **({"time_precision": "double"} if float(HP["max_timesteps"]) > 16e6 else {}),

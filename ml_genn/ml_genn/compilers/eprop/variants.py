@@ -1307,8 +1307,8 @@ class HiddenRuleConfig:
         if (self.local is not None and self.local.learned_reward != 0
                 and self.local.route not in (LocalRoute.GRADIENT_INSTANT, LocalRoute.GRADIENT_TRACE)):
             raise ValueError("learned_reward needs a GRADIENT_* local route (it is part of the shared local reward)")
-        if self.trace_lambda is not None and not 0.0 < self.trace_lambda < 1.0:
-            raise ValueError("trace_lambda must be in (0, 1)")
+        if self.trace_lambda is not None and not 0.0 <= self.trace_lambda < 1.0:
+            raise ValueError("trace_lambda must be in [0, 1)")   # 0: no trace (the teacher's student: per-step update)
         if self.link_eta < 0 or self.link_decay < 0:
             raise ValueError("link_eta and link_decay must be >= 0")
         if self.link_eta != 0 and (self.noise is not NoisePlacement.WEIGHT_SHARED or self.estimator is Estimator.EXACT):
