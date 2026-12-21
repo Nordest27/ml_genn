@@ -75,3 +75,13 @@ Known-table teacher (table_teacher scale 0.033: per-step expected gradient -p (Q
   first try froze the fields = the motor pools (headless) -> nothing learned (my bug); relaunched without the freeze
   lin: 0.73 0.93 0.92 0.93 (quarters of ~14k decisions) -> the table carrier trains the network on the device
   known-table teacher, flip p3 0.25, 3M, final: plain 0.71/0.38 0.99/0.41 0.87/0.40 0.97/0.43 0.96/0.41 0.95/0.44 (flipped never learned); sit 0.66/0.41 0.65/0.43 0.81/0.54 0.78/0.74 0.93/0.71 0.99/0.61 -> with the table carrier only code-conditioned links learn the flipped cases (the mini-toy pattern; 1 seed)
+
+== 2026-12-21 learned neural teacher, final + student variants (flip p3 0.25, selmin5, 1 seed; common/flipped by quarter) ==
+ltch_plain  (student TD(lambda) 0.93, spike cost, TdE=1 everywhere incl. value field), 86k decisions:
+            0.88/0.46 0.94/0.79 0.97/0.92 0.97/0.93   <- flip task solved (TD-carrier plain 0.82/0.72, sit 0.98/0.80)
+ltch_code   (code into links' situation channel):  0.74/0.47 0.98/0.49 0.99/0.48 0.99/0.50  (flipped never)
+ltch2_plain (student lambda 0, no spike cost, value field keeps TD error), AdaBelief, 65k so far:
+            0.92/0.32 0.94/0.47 0.98/0.47 0.99/0.49 ; rate ~117 Hz (runaway without spike cost)
+ltch2 + plain SGD (no momentum), 17k so far: lr 1e-3..1e-1 NaN in episode 1; 1e-5 0.88/0.32 (70 Hz);
+            1e-6 / 1e-7 ~0.56/0.47 (barely moving, 18-20 Hz)
+ltch3 launched: ltch2 + spike cost back (separates lambda 0 from the rate runaway)
