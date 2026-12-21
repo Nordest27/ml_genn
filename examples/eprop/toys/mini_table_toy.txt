@@ -313,3 +313,30 @@ joint table onehot 0.49 -> 0.871+-0.101 steps to 0.8: 4836 never 5258
 joint table plain 0.49 -> 0.508+-0.012 steps to 0.8: never never never
 joint table tcode 0.49 -> 0.790+-0.140 steps to 0.8: 6659 never 13856
 -> a general local teacher (random sparse expansion + delta rule) works online with its own representation as the student's code: 0.89-0.90 vs bp 0.93-0.95 with the same teacher, plain 0.49. Bigger expansion: faster on 2 seeds, seed 1 fails for every student except bp (teacher-limited). Backprop MLP teacher is worse (its hidden code 0.79): a learned dense code shifts while the student uses it.
+
+Daydreaming (MT_DAYDREAM=1, user: the student's only signal = a replayed past (code, action) from the table, acting on the current input, local one-hop + eligibility from the current activity), known table, 4L, links 3x, 3 seeds:
+## task conj flip 0 daydream 0
+joint table bp 0.61 -> 0.999+-0.000 steps to 0.8: 728 831 597 final eval common 0.998 rare 1.000
+joint table onehot 0.48 -> 0.998+-0.000 steps to 0.8: 1042 1124 863 final eval common 0.997 rare 0.999
+joint table plain 0.47 -> 0.997+-0.001 steps to 0.8: 1206 1240 931 final eval common 0.996 rare 0.998
+## task conj flip 0 daydream 1
+joint table bp 0.67 -> 0.749+-0.001 steps to 0.8: never never never final eval common 0.745 rare 0.750
+joint table onehot 0.60 -> 0.749+-0.002 steps to 0.8: never never never final eval common 0.744 rare 0.750
+joint table plain 0.59 -> 0.749+-0.002 steps to 0.8: never never never final eval common 0.744 rare 0.750
+## task conj flip 1 daydream 0
+joint table bp 0.55 -> 0.948+-0.055 steps to 0.8: 1251 1636 1201 final eval common 0.995 rare 0.910
+joint table onehot 0.47 -> 0.946+-0.053 steps to 0.8: 1987 2641 2120 final eval common 0.993 rare 0.907
+joint table plain 0.46 -> 0.511+-0.012 steps to 0.8: never never never final eval common 0.324 rare 0.701
+## task conj flip 1 daydream 1
+joint table bp 0.60 -> 0.749+-0.002 steps to 0.8: never never never final eval common 0.744 rare 0.750
+joint table onehot 0.46 -> 0.455+-0.038 steps to 0.8: never never never final eval common 0.456 rare 0.442
+joint table plain 0.46 -> 0.443+-0.028 steps to 0.8: never never never final eval common 0.452 rare 0.436
+## task parity3 flip 1 daydream 0
+joint table bp 0.51 -> 0.963+-0.038 steps to 0.8: 2375 3127 1547 final eval common 0.986 rare 0.944
+joint table onehot 0.50 -> 0.951+-0.054 steps to 0.8: 3280 3938 2633 final eval common 0.985 rare 0.924
+joint table plain 0.50 -> 0.496+-0.014 steps to 0.8: never never never final eval common 0.484 rare 0.509
+## task parity3 flip 1 daydream 1
+joint table bp 0.50 -> 0.491+-0.005 steps to 0.8: never never never final eval common 0.507 rare 0.478
+joint table onehot 0.50 -> 0.498+-0.010 steps to 0.8: never never never final eval common 0.499 rare 0.506
+joint table plain 0.50 -> 0.498+-0.012 steps to 0.8: never never never final eval common 0.489 rare 0.512
+-> daydreaming learns only the marginal action: 0.749 even without the flip = always 'skip' (25% of types are good), every credit arm incl. bp; at the floor with the flip. As predicted: credit from an independent situation x current activity factorises into mean credit x mean activity, so the situation-specific part averages out.

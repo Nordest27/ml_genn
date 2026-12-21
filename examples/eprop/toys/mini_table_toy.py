@@ -28,6 +28,7 @@ L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000));
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+DAYDREAM = E("MT_DAYDREAM", "") == "1"
 REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
 RARE_SET = (np.arange(16) & 8) > 0
 PTYPE = np.where(RARE_SET, RARE_W, 1.0); PTYPE = PTYPE / PTYPE.sum()
@@ -144,6 +145,23 @@ def run(args):
                         gh = (ec @ Wq2) * (1 - hq * hq)
                         Wq2 += CETA * ec.T @ hq / B
                         Wq1 += CETA * gh.T @ x0 / B
+            if DAYDREAM and real and not phase1:   # user 2026-12-21: the student's ONLY signal is a replayed past
+                cd = rng.choice(np.nonzero(seen)[0], B)   # (code, action) from the teacher; the network keeps acting on
+                fd = ((cd[:, None] >> np.arange(4)) & 1).astype(float)   # the current input (local one-hop terms and
+                if CRITIC == "rfx":                       # eligibility from the current activity)
+                    xd = np.repeat(fd, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+                    ud = xd @ Wx.T
+                    hd = (ud >= np.sort(ud, 1)[:, -KXA][:, None]).astype(float)
+                    Qd = hd @ Wqx.T
+                    if arm == "tcode":
+                        cv = hd
+                else:
+                    gd = (((fd[:, 0] + fd[:, 1] + fd[:, 2]) % 2) > 0) if TASK == "parity3" else ((fd[:, 0] * fd[:, 1]) > 0)
+                    Qd = np.stack([np.zeros(B), np.where(gd, 1.0, -1.0)], 1)
+                if arm in codes:
+                    cv = codes[arm][cd]
+                ad = rng.integers(0, 2, B)
+                Lc = (Qd[np.arange(B), ad] - Qd.mean(1)) * (ad - 0.5) * 2.0
             # credit
             back = [None] * L
             back[L - 1] = (s * Lc)[:, None] * wo[None]
