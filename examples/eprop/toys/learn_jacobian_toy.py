@@ -268,6 +268,9 @@ def run(args):
     R = {f"E{l}": rng_fb.normal(size=(T.S * T.S, T.M)) for l in range(1, L + 1)}
     rng = np.random.default_rng(10_000 + seed)   # same dynamics noise stream start for every arm
     rng_sel = np.random.default_rng(5100 + seed)   # TOY_SELECT: action samples
+    PH1_CAR = os.environ.get("TOY_PH1_CARRIER", "table")   # TOY_PHASE1 carriers: table / reward (TD error) / random
+    SEL_RNOISE = float(os.environ.get("TOY_SEL_RNOISE", 0.5))
+    sel_base = 0.0
     B = T.B
     mean = T.Stats(net, 1)
     learn = [l for l in range(1, L + 1) if plastic == "all" or l <= max(1, L // 2)]
@@ -473,6 +476,12 @@ def run(args):
             act = (rng_sel.random(B) < p0).astype(float)                 # 1 = commit
             qc = 1.0 if sel_good(ctx) else -1.0
             adv = act * qc - p0 * qc                                      # Q(c, a) - V(c)
+            if PH1_CAR == "reward" and PH1 and t < PH1:   # user's design: phase 1 carriers = the TD error of a one-step
+                rew = act * qc + SEL_RNOISE * rng_sel.standard_normal(B)   # task (noisy reward - learned baseline)
+                adv = rew - sel_base                                       # the pathway learns on these; the table
+                sel_base += 0.01 * (rew.mean() - sel_base)                 # takes over in phase 2
+            elif PH1_CAR == "random" and PH1 and t < PH1:   # task-free pathway: random carriers
+                adv = rng_sel.standard_normal(B)
             err = np.zeros_like(po)
             err[:, 0] = adv * (act - p0)
             opt = 1.0 if sel_good(ctx) else 0.0
