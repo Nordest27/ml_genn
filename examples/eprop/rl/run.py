@@ -798,7 +798,9 @@ def build_compiled_network(connectivity_type="fixed"):
         **({"value_reward_input": True} if ARM_DEVICE else {}),
         **({"model_extension": model_extension} if extensions else {}),
         **({"policy_pg_input": True} if pg_input else {}),
-        **({"tde_fixed": 1.0, "tde_fixed_exclude": [p.name for p in (built.fields or ())[1:] if p is not None]}
+        # teacher "fix_value": true - the value field also gets TdE = 1 (the first teacher runs' behaviour, 2026-12-21)
+        **({"tde_fixed": 1.0, "tde_fixed_exclude": ([] if dict(HP["teacher"] or {}).get("fix_value") else
+                                                    [p.name for p in (built.fields or ())[1:] if p is not None])}
            if (HP["table_teacher"] is not None or HP["teacher"]) else {}),
         **({"tch_signal": dict(HP["teacher"]).get("signal", "pg"), "tch_lambda": float(dict(HP["teacher"]).get("lam", 0.9))}
            if HP["teacher"] else {}),
