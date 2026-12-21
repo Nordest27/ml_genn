@@ -1002,7 +1002,10 @@ _SIT_PERM = None
 
 def situation_label(env):
     """situation_code kind "apple_heading" (snake): heading (4) x direction of the nearest apple relative to the
-    heading (ahead / right / behind / left, by the larger offset) -> 16 situations."""
+    heading (ahead / right / behind / left, by the larger offset) -> 16 situations. Kind "ctype" (selection): the
+    shown candidate's type."""
+    if HP["situation_code"].get("kind") == "ctype":
+        return int(env.ctype)
     dirs = ("up", "right", "down", "left")
     h = dirs.index(env.direction)
     hy, hx = env.snake[0]
