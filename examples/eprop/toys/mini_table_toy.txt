@@ -461,3 +461,98 @@ joint table  bp      0.49 -> 0.987+-0.005   steps to 0.8: 2576 4797 3862   final
 joint table  plain   0.49 -> 0.490+-0.007   steps to 0.8: never never never   final eval common 0.488 rare 0.483   bad 0.486 notbad 0.485   buffer rare fraction nan
 joint table  tcode   0.49 -> 0.870+-0.103   steps to 0.8: 6190 10337 never   final eval common 0.955 rare 0.784   bad 0.792 notbad 0.896   buffer rare fraction nan
 -> the output-indexed teacher matches the action-indexed one (tcode 0.87 vs 0.86, rare 0.78 vs 0.74; plain 0.49 both; bp 0.99 both): the teacher needs no action set.
+
+== 2026-12-21 night: direct reward-weighted carrier + per-neuron credit prediction (MT_CRITIC direct, MT_PRED pre|pre_bias, MT_B) ==
+direct: carrier = r (a - p) itself (no regression); pred pre: each hidden neuron predicts its own delta_j from its presynaptic activity (synapse-local LMS, eta 0.05) and learns from the prediction; pre_bias: only its mean credit. Hard task parity3, 8L, links 3x.
+-- batch 64, 24k steps, 3 seeds (flip 1 = readout sign flips with xor23, flip 0 = fixed readout):
+## flip 1 critic table pred -
+joint table  bp      0.50 -> 0.951+-0.057   steps to 0.8: 1640 4812 2004   final eval common 0.992 rare 0.909   bad 0.99
+joint table  plain   0.49 -> 0.491+-0.005   steps to 0.8: never never never   final eval common 0.486 rare 0.488   bad 0
+## flip 1 critic table pred pre
+joint table  bp      0.49 -> 0.992+-0.007   steps to 0.8: 2660 6633 3077   final eval common 0.991 rare 0.995   bad 0.99
+joint table  plain   0.49 -> 0.490+-0.005   steps to 0.8: never never never   final eval common 0.485 rare 0.488   bad 0
+## flip 1 critic table pred pre_bias
+joint table  bp      0.49 -> 0.576+-0.022   steps to 0.8: never never never   final eval common 0.607 rare 0.554   bad 0
+joint table  plain   0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.489 rare 0.486   bad 0
+## flip 1 critic direct pred -
+joint table  bp      0.50 -> 0.982+-0.015   steps to 0.8: 1553 10620 2008   final eval common 0.981 rare 0.987   bad 0.9
+joint table  plain   0.49 -> 0.490+-0.005   steps to 0.8: never never never   final eval common 0.481 rare 0.483   bad 0
+## flip 1 critic direct pred pre
+joint table  bp      0.49 -> 0.991+-0.008   steps to 0.8: 2570 9284 3076   final eval common 0.991 rare 0.990   bad 0.99
+joint table  plain   0.49 -> 0.490+-0.006   steps to 0.8: never never never   final eval common 0.480 rare 0.483   bad 0
+## flip 1 critic direct pred pre_bias
+joint table  bp      0.49 -> 0.575+-0.023   steps to 0.8: never never never   final eval common 0.604 rare 0.546   bad 0
+joint table  plain   0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.488 rare 0.485   bad 0
+## flip 1 critic grad pred -
+joint table  bp      0.49 -> 0.987+-0.005   steps to 0.8: 2576 4797 3862   final eval common 0.987 rare 0.989   bad 0.98
+joint table  plain   0.49 -> 0.490+-0.007   steps to 0.8: never never never   final eval common 0.488 rare 0.483   bad 0
+## flip 1 critic grad pred pre
+joint table  bp      0.49 -> 0.988+-0.005   steps to 0.8: 3736 5184 5728   final eval common 0.986 rare 0.989   bad 0.98
+joint table  plain   0.49 -> 0.490+-0.007   steps to 0.8: never never never   final eval common 0.488 rare 0.483   bad 0
+## flip 1 critic grad pred pre_bias
+joint table  bp      0.49 -> 0.569+-0.008   steps to 0.8: never never never   final eval common 0.595 rare 0.554   bad 0
+joint table  plain   0.49 -> 0.492+-0.004   steps to 0.8: never never never   final eval common 0.492 rare 0.488   bad 0
+## flip 0 critic table pred -
+joint table  bp      0.52 -> 0.935+-0.080   steps to 0.8: 2114 13024 2029   final eval common 0.934 rare 0.941   bad 0.7
+joint table  plain   0.51 -> 0.897+-0.112   steps to 0.8: 3105 never 3663   final eval common 0.892 rare 0.902   bad 0.6
+## flip 0 critic table pred pre
+joint table  bp      0.51 -> 0.926+-0.092   steps to 0.8: 3564 22356 2870   final eval common 0.928 rare 0.934   bad 0.7
+joint table  plain   0.51 -> 0.897+-0.112   steps to 0.8: 4258 never 5026   final eval common 0.890 rare 0.902   bad 0.6
+## flip 0 critic table pred pre_bias
+joint table  bp      0.51 -> 0.603+-0.015   steps to 0.8: never never never   final eval common 0.603 rare 0.628   bad 0
+joint table  plain   0.51 -> 0.551+-0.007   steps to 0.8: never never never   final eval common 0.550 rare 0.561   bad 0
+## flip 0 critic direct pred -
+joint table  bp      0.52 -> 0.936+-0.079   steps to 0.8: 2301 14364 1951   final eval common 0.937 rare 0.944   bad 0.7
+joint table  plain   0.50 -> 0.897+-0.113   steps to 0.8: 2732 never 4098   final eval common 0.894 rare 0.905   bad 0.6
+## flip 0 critic direct pred pre
+joint table  bp      0.51 -> 0.927+-0.090   steps to 0.8: 3543 21669 2866   final eval common 0.924 rare 0.932   bad 0.7
+joint table  plain   0.50 -> 0.896+-0.112   steps to 0.8: 3964 never 5289   final eval common 0.893 rare 0.905   bad 0.6
+## flip 0 critic direct pred pre_bias
+joint table  bp      0.51 -> 0.604+-0.013   steps to 0.8: never never never   final eval common 0.587 rare 0.615   bad 0
+joint table  plain   0.50 -> 0.552+-0.009   steps to 0.8: never never never   final eval common 0.551 rare 0.558   bad 0
+## flip 0 critic grad pred -
+joint table  bp      0.51 -> 0.935+-0.072   steps to 0.8: 2768 14718 2825   final eval common 0.933 rare 0.943   bad 0.7
+joint table  plain   0.50 -> 0.874+-0.102   steps to 0.8: 4667 never 5332   final eval common 0.874 rare 0.882   bad 0.6
+## flip 0 critic grad pred pre
+joint table  bp      0.50 -> 0.926+-0.086   steps to 0.8: 3887 19520 3581   final eval common 0.924 rare 0.933   bad 0.7
+joint table  plain   0.50 -> 0.874+-0.102   steps to 0.8: 6236 never 6524   final eval common 0.874 rare 0.882   bad 0.6
+## flip 0 critic grad pred pre_bias
+joint table  bp      0.50 -> 0.599+-0.014   steps to 0.8: never never never   final eval common 0.593 rare 0.606   bad 0
+joint table  plain   0.50 -> 0.552+-0.001   steps to 0.8: never never never   final eval common 0.552 rare 0.549   bad 0
+finished
+-- batch 1 (online), 20k steps, 4 seeds, fixed readout:
+## B1 flip0 rnoise 0.5 critic table pred -
+joint table  bp      0.53 -> 0.926+-0.068   steps to 0.8: 11519 4001 4360 3697   final eval common 0.933 rare 0.934   bad 0.865 notbad 0.956
+joint table  plain   0.50 -> 0.959+-0.014   steps to 0.8: 7896 12728 4658 5100   final eval common 0.966 rare 0.970   bad 0.970 notbad 0.967
+## B1 flip0 rnoise 0.5 critic table pred pre
+joint table  bp      0.49 -> 0.871+-0.057   steps to 0.8: 16845 7152 3742 4931   final eval common 0.889 rare 0.889   bad 0.769 notbad 0.930
+joint table  plain   0.50 -> 0.848+-0.090   steps to 0.8: 8457 never 11882 18877   final eval common 0.871 rare 0.867   bad 0.612 notbad 0.9
+## B1 flip0 rnoise 0.5 critic direct pred -
+joint table  bp      0.50 -> 0.985+-0.013   steps to 0.8: 3491 6163 3408 10394   final eval common 0.992 rare 0.990   bad 0.993 notbad 0.990
+joint table  plain   0.50 -> 0.871+-0.096   steps to 0.8: 6119 13937 never 6321   final eval common 0.872 rare 0.882   bad 0.845 notbad 0.88
+## B1 flip0 rnoise 0.5 critic direct pred pre
+joint table  bp      0.50 -> 0.830+-0.129   steps to 0.8: 7847 never 3674 10471   final eval common 0.856 rare 0.859   bad 0.843 notbad 0.86
+joint table  plain   0.50 -> 0.856+-0.113   steps to 0.8: 11134 never 7682 11509   final eval common 0.862 rare 0.864   bad 0.493 notbad 0.9
+## B1 flip0 rnoise 0.5 critic grad pred -
+joint table  bp      0.50 -> 0.893+-0.093   steps to 0.8: 3876 9497 3519 5492   final eval common 0.906 rare 0.904   bad 0.644 notbad 0.987 
+joint table  plain   0.50 -> 0.853+-0.088   steps to 0.8: 8163 never 6070 6104   final eval common 0.864 rare 0.868   bad 0.703 notbad 0.915
+## B1 flip0 rnoise 0.5 critic grad pred pre
+joint table  bp      0.49 -> 0.879+-0.072   steps to 0.8: 7830 4329 7482 10663   final eval common 0.889 rare 0.889   bad 0.717 notbad 0.945
+joint table  plain   0.50 -> 0.812+-0.128   steps to 0.8: never never 9817 8330   final eval common 0.837 rare 0.819   bad 0.718 notbad 0.85
+## B1 flip0 rnoise 2.0 critic direct pred -
+joint table  bp      0.53 -> 0.572+-0.057   steps to 0.8: never never never never   final eval common 0.600 rare 0.577   bad 0.613 notbad 0.
+joint table  plain   0.48 -> 0.642+-0.053   steps to 0.8: never never never never   final eval common 0.645 rare 0.647   bad 0.624 notbad 0.
+## B1 flip0 rnoise 2.0 critic direct pred pre
+joint table  bp      0.50 -> 0.544+-0.031   steps to 0.8: never never never never   final eval common 0.574 rare 0.506   bad 0.482 notbad 0.
+joint table  plain   0.49 -> 0.617+-0.079   steps to 0.8: never never never never   final eval common 0.643 rare 0.632   bad 0.727 notbad 0.
+## B1 flip0 rnoise 2.0 critic grad pred -
+joint table  bp      0.49 -> 0.708+-0.178   steps to 0.8: never never 14459 13037   final eval common 0.745 rare 0.698   bad 0.738 notbad 0.
+joint table  plain   0.50 -> 0.706+-0.125   steps to 0.8: never never 13040 never   final eval common 0.713 rare 0.712   bad 0.475 notbad 0.
+## B1 flip0 rnoise 2.0 critic grad pred pre
+joint table  bp      0.50 -> 0.689+-0.089   steps to 0.8: never never 14341 never   final eval common 0.723 rare 0.681   bad 0.812 notbad 0.
+joint table  plain   0.50 -> 0.670+-0.079   steps to 0.8: never never 17855 never   final eval common 0.679 rare 0.651   bad 0.381 notbad 0.
+finished
+-> per-neuron prediction from presynaptic activity never helps (B64: same; B1: slightly worse - the LMS lags/biases the credit);
+   its mean-only version kills learning (the input dependence of the credit is the signal). It cannot add what the links lack
+   (flipped readout: plain 0.49 with or without). direct ~ table ~ grad at reward noise 0.5; at reward noise 2 (B1) the teacher's
+   per-code averaging helps (bp 0.71 vs 0.57, plain 0.71 vs 0.64, wide sd).

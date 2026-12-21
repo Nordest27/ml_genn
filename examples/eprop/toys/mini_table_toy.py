@@ -26,7 +26,7 @@ import numpy as np
 E = os.environ.get
 L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000)); FLIP = E("MT_FLIP", "1") == "1"
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
-B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
+B = int(E("MT_B", 64)); MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
 DAYDREAM = E("MT_DAYDREAM", "") == "1"
 DD2 = E("MT_DD2", "") == "1"
@@ -44,6 +44,9 @@ KX = int(E("MT_KX", 256)); KXA = int(E("MT_KXA", 16))   # rfx teacher: expansion
 CRITIC = E("MT_CRITIC", "table"); CCODE = E("MT_CCODE", "onehot"); CETA = float(E("MT_CETA", 0.05))
 RNOISE = float(E("MT_RNOISE", 0.5))   # critic: table (known) | lin (delta rule on the code) | mlp (backprop on the input)
 PH2_SCALE = float(E("MT_PH2_SCALE", 0.0)); THR = float(E("MT_THR", 0.8))
+PRED = E("MT_PRED", ""); ETA_P = float(E("MT_ETA_P", 0.05))   # user 2026-12-21: per-neuron learned credit: each hidden
+# neuron predicts its own credit delta_j = back_j act'(u_j) from its presynaptic activity (pre: P_j = V_j . x_{l-1} + c_j, synapse-
+# local LMS) and learns from the prediction, dW = P_j x_{l-1}; "pre_bias": only the bias c_j (the neuron's mean credit)
 TASK = E("MT_TASK", "conj"); FLIPRULE = E("MT_FLIPRULE", "f3")   # harder: MT_TASK parity3, MT_FLIPRULE xor23   # random sparse code: K units, KACT active per type
 # MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
 
@@ -90,6 +93,7 @@ def run(args):
     Rk = np.zeros((N, KX))   # MT_REINST: teacher code -> layer activity
     W0r = W[0].copy()   # daydream channel weights (DD2), start equal to the main channel's
     Bl = [np.zeros(N) for _ in range(L)]
+    Vp = [np.zeros((N, D0 if l == 0 else N)) for l in range(L)]; cp = [np.zeros(N) for _ in range(L)]   # MT_PRED
     Ul = [np.zeros((N, nk)) for _ in range(L)]
     pw = 1.0
     base = 0.0
@@ -170,6 +174,9 @@ def run(args):
             else:
                 if CRITIC == "table":
                     Lc = (a * q1 - p * q1) * (a - p)
+                elif CRITIC == "direct":   # user 2026-12-21: the reward-weighted output error itself (TdE x the output's
+                    r = reward(c, a, q1, t)   # own deviation) as the carrier/source - no regression on a code
+                    Lc = r * (a - p)
                 elif CRITIC == "grad":   # user 2026-12-21: teacher indexed by OUTPUT unit, not by action: a slow linear
                     ux = xt @ Wx.T       # map from its sparse code to the output's expected reward gradient, regressed on
                     hx = (ux >= np.sort(ux, 1)[:, -KXA][:, None]).astype(float)   # r (a - p) (output's own deviation x
@@ -289,7 +296,16 @@ def run(args):
             if learn_w:
                 for l in range(L):
                     if plastic[l] and (real or not REINST or l >= REINST):   # replay reaches only the layers above
-                        W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
+                        dl = back[l] * dact(us[l])
+                        if PRED:   # the neuron's own prediction of its credit from its presynaptic activity
+                            P = (xs[l] @ Vp[l].T if PRED == "pre" else 0.0) + cp[l][None]
+                            if real:
+                                err = dl - P
+                                cp[l] += ETA_P * err.mean(0)
+                                if PRED == "pre":
+                                    Vp[l] += ETA_P * err.T @ xs[l] / B / xs[l].shape[1]
+                            dl = P
+                        W[l] += LR * np.einsum("bn,bd->nd", dl, xs[l]) / B
                         if l == 0 and xr is not None:
                             W0r += LR * np.einsum("bn,bd->nd", back[0] * dact(us[0]), xr) / B
     ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
@@ -322,7 +338,7 @@ if __name__ == "__main__":
                 jobs.append((seed, arm, "two", car))
     with Pool(min(len(jobs), int(E("MT_POOL", 8)))) as pool:
         res = pool.map(run, jobs)
-    print(f"critic {CRITIC}/{CCODE} ceta {CETA} rnoise {RNOISE} task {TASK} fliprule {FLIPRULE} K {K}/{KACT} L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
+    print(f"pred {PRED or '-'} eta_p {ETA_P} critic {CRITIC}/{CCODE} ceta {CETA} rnoise {RNOISE} task {TASK} fliprule {FLIPRULE} K {K}/{KACT} L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
           f"accuracy start -> last 20% of the learning phase (mean+-sd over seeds)")
     keys = sorted({(r[1], r[2], r[0]) for r in res}, key=lambda k: (k[0] != "joint", k[1], k[2]))
     for mode, car, arm in keys:
