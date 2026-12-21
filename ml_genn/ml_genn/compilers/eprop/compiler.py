@@ -404,6 +404,7 @@ class EPropCompiler(Compiler):
                  value_reward_feature: dict = None,
                  value_reward_input: bool = False,
                  policy_pg_input: bool = False,
+                 tde_fixed: float = None,
                  model_extension=None,
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.SPARSE,
@@ -510,6 +511,7 @@ class EPropCompiler(Compiler):
         self.value_reward_feature = value_reward_feature
         self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
+        neuron_logic.TDE_FIXED = tde_fixed               # table teacher: every TdE is this constant (None: the TD error)
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
                                                          # adds raw GeNN groups (e.g. a device-side environment)
         self._configure_rl(gamma, td_lambda, self.policy_heads, value_head)

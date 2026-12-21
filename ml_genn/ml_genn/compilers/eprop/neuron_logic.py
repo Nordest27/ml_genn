@@ -9,6 +9,15 @@ import numpy as np
 
 from .variants import PolicyType, as_policy_type
 
+# tde_fixed (2026-12-21, table teacher): when set, every neuron's TdE is this constant instead of the transported TD
+# error, so the learning signals come from the staged PG (e.g. a known table's expected gradient) alone
+TDE_FIXED = None
+
+
+def _tde_fix(model_copy):
+    if TDE_FIXED is not None:
+        model_copy.append_sim_code(f"TdE = {float(TDE_FIXED)!r};")
+
 
 def add_softmax_output_var(model_copy, compile_state, pop):
     """If this output uses cross-entropy loss, add a softmax'd output var
@@ -56,6 +65,7 @@ def add_categorical_policy_code(model_copy, entropy_coeff, entropy_coeff_decay,
         tdError = 0;
         """
     )
+    _tde_fix(model_copy)
 
 
 def add_gaussian_trace_policy_code(model_copy):
@@ -89,6 +99,7 @@ def add_gaussian_trace_policy_code(model_copy):
         PG = (EpsTrace / (sigma * sigma)) * (1.0 - tanh_sq);
         """
     )
+    _tde_fix(model_copy)
 
 
 def add_generic_policy_code(model_copy):
@@ -119,6 +130,7 @@ def add_generic_policy_code(model_copy):
         pre_PRew = 0;
         """
     )
+    _tde_fix(model_copy)
 
 
 # Compressive value transform (Pohlen et al. 2018): h(x) = sign(x) (sqrt(|x| + 1) - 1) + eps x and its exact inverse.
@@ -413,6 +425,7 @@ def add_hidden_rl_input_refs(model_copy, backprop=False):
         PGEps = ISynPertEps;
         """
     )
+    _tde_fix(model_copy)
     if backprop:
         # backward gradient signal: sum over this neuron's postsynaptic hidden neurons of g * score_post
         model_copy.add_additional_input_var("ISynBack", "scalar", 0.0)

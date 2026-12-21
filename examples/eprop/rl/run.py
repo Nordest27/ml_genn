@@ -798,6 +798,7 @@ def build_compiled_network(connectivity_type="fixed"):
         **({"value_reward_input": True} if ARM_DEVICE else {}),
         **({"model_extension": model_extension} if extensions else {}),
         **({"policy_pg_input": True} if pg_input else {}),
+        **({"tde_fixed": 1.0} if HP["table_teacher"] is not None else {}),
         # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
         # longer runs keep time in double precision (the model stays float32)
         **({"time_precision": "double"} if float(HP["max_timesteps"]) > 16e6 else {}),
@@ -994,6 +995,24 @@ def feed_code(obs, env):
         cue[n * env.cue:n * (env.cue + 1)] = 1.0
         x = np.concatenate([x, cue])
     compiled_net.set_input({CODE_POP: code_transform(x)})
+
+
+def stage_table_teacher(env):
+    """table_teacher (user 2026-12-21, exploratory, known table): every step the policy head's PG is the known table's
+    expected gradient for the candidate shown, -scale p_a (Q(type, a) - sum_b p_b Q(type, b)), p the last decision's
+    surrogate policy, with every TdE fixed at 1 (compiler tde_fixed): the learning signal depends on the situation and
+    the policy only, not on when a reward arrives (the mini_table_toy carrier q p (1 - p))."""
+    tt = HP["table_teacher"]
+    commit, skip = env.table
+    t = env.ctype
+    q = np.array([(1.0 if t in commit else 0.0) if a == 0 else (1.0 if t in skip else 0.0)
+                  for a in range(NUM_OUTPUT)]) * env.table_reward
+    p = HEADLESS_LAST.get("probs")
+    p = np.full(NUM_OUTPUT, 1.0 / NUM_OUTPUT) if p is None else np.asarray(p, dtype=np.float64)
+    pg = -float(tt.get("scale", 1.0)) * p * (q - float(p @ q))
+    pop = compiled_net.neuron_populations[policy]
+    pop.vars["pre_PG"].view[:] = pg.astype(np.float32)
+    pop.push_var_to_device("pre_PG")
 
 
 SIT_POP = getattr(built, "situation", None)
@@ -2892,6 +2911,8 @@ def train_agent(episodes=10000,
                 # )
                 # compiled_net.set_input({input_pop: [spikes]})
 
+                if HP["table_teacher"] is not None:
+                    stage_table_teacher(env)
                 relay_reward_context()
                 compiled_net.step_time(train_callback_list)
                 if CNN is not None:
