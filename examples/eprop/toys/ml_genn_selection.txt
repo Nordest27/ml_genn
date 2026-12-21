@@ -115,3 +115,6 @@ value field contrast only (drift 0, hebb 0): fix_value s1 0.87/0.74, s2 0.80/0.6
 Optimiser state at run end (conly s1, AdaBelief beta1 0.99): most synapses M ~ 0 (L2, motor exactly 0); active ones (input->L1,
 L1->L1) median M^2/S ~1e-10, p90 <= 0.013 ~ the pure-noise level (~0.005 at beta1 0.99): the per-step gradient is NOT smooth even
 with the teacher; the optimiser's averaging does real work (fits RMSprop / lambda-0 failing flipped). End snapshot only (weak).
+RMSprop (Adam beta1 0) s2: 0.97/0.48 -> 0/2 seeds without optimiser momentum vs 3/3 with AdaBelief beta1 0.99 (both keep lambda 0.93).
+No surrogate, sign fixed (fix_value s1): bern 0.59/0.40, contrast 0.50/0.50 (nothing). Diagnostic launched: same targets with
+surrogate_tau kept (teacher overwrites PG) -> is it the target signal or the missing surrogate elsewhere?
