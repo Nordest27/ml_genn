@@ -401,3 +401,18 @@ joint table bp 0.50 -> 0.955+-0.030 steps to 0.8: 9819 1635 3115 final eval comm
 joint table onehot 0.49 -> 0.883+-0.099 steps to 0.8: never 6063 3815 final eval common 0.914 rare 0.621 buffer rare fraction nan
 joint table tcode 0.49 -> 0.941+-0.017 steps to 0.8: 9580 4667 4015 final eval common 0.974 rare 0.555 buffer rare fraction nan
 -> reinstating at layer 2 works: rare 0.83-0.90 with common 0.91-0.92 (no replay: rare 0.58-0.66); deeper (layer 4, 6) gives little or nothing for rare types (0.56-0.73): the layers below must learn the rare cases. With all layers plastic, main-channel replay of only rare events destabilised 2 of 3 seeds (common 0.75).
+
+Prioritised event buffer (MT_REPLAY_SET buffer, 64 entries, priority decay 0.999, sampling prop. to priority; main-channel replay 1/step; low plastic, hard task 8L, teacher rfx + 3 teacher-only rare batches, 3 seeds; hard-coded rare replay (setting C) gave rare 0.90). 'buffer rare fraction' = priority mass on rare types at the END:
+## buffer priority surprise
+joint table onehot 0.49 -> 0.966+-0.006 steps to 0.8: 4466 9186 2805 final eval common 0.991 rare 0.744 buffer rare fraction 0.06
+joint table tcode 0.49 -> 0.967+-0.022 steps to 0.8: 1573 8570 1975 final eval common 0.991 rare 0.732 buffer rare fraction 0.08
+## buffer priority rarity
+joint table onehot 0.49 -> 0.896+-0.077 steps to 0.8: 11132 never 2438 final eval common 0.934 rare 0.605 buffer rare fraction 0.00
+joint table tcode 0.49 -> 0.927+-0.050 steps to 0.8: 9153 19783 1896 final eval common 0.977 rare 0.692 buffer rare fraction 0.00
+## buffer priority disagree
+joint table onehot 0.49 -> 0.988+-0.005 steps to 0.8: 2448 2313 2197 final eval common 0.992 rare 0.975 buffer rare fraction 0.01
+joint table tcode 0.49 -> 0.986+-0.006 steps to 0.8: 2187 1759 1795 final eval common 0.990 rare 0.959 buffer rare fraction 0.02
+## buffer priority random
+joint table onehot 0.49 -> 0.960+-0.017 steps to 0.8: 2181 2150 2297 final eval common 0.989 rare 0.672 buffer rare fraction 0.07
+joint table tcode 0.49 -> 0.887+-0.119 steps to 0.8: 3730 1681 never final eval common 0.908 rare 0.668 buffer rare fraction 0.07
+-> DISAGREEMENT priority (|Q1-Q0| x |teacher preference - student p|) is best: rare 0.96-0.98, common 0.99, fastest (all seeds 1.8-2.4k) - better than the hard-coded rare set. Its final rare fraction is ~0.01-0.02 because the rare types are learned by then (disagreement gone: the store moves on = consolidation). Surprise 0.73-0.74, random 0.67, rarity via per-unit code counts fails (0.61-0.69; rare and common codes share units).
