@@ -95,6 +95,39 @@ SIGNED = os.environ.get("TOY_SIGNED", "0") == "1"   # user 2026-12-11: does feed
 WIN = 400         # loss window (one context block)
 TAU_S = 2000      # online S: slow mean horizon (sc_err_fast: 50)
 ONLINE = ("vec", "sc_err", "sc_err_fast", "sc_one")
+FB_OPT = os.environ.get("TOY_FB_OPT", "sgd")   # feedback-weight optimiser (user 2026-12-21): sgd / mom / adabelief / idbd
+FB_MOM, FB_AB_ETA, FB_THETA = (float(os.environ.get("TOY_FB_MOM", 0.9)), float(os.environ.get("TOY_FB_AB_ETA", 1e-3)),
+                                float(os.environ.get("TOY_IDBD_THETA", 0.01)))
+_FB_STATE = {}
+
+
+def fb_opt(key, W, g, eta, x2):
+    """In-place per-weight update of a feedback weight array W from its (normalised) LMS direction g = err x / n.
+    x2 = the matching x^2 / n (IDBD's decay). Every state variable is per weight (synapse-local)."""
+    if FB_OPT == "sgd":
+        W += eta * g
+        return
+    st = _FB_STATE.setdefault(key, {})
+    if FB_OPT == "mom":
+        m = st.setdefault("m", np.zeros_like(W))
+        m *= FB_MOM; m += (1.0 - FB_MOM) * g
+        W += eta * m
+    elif FB_OPT == "adabelief":
+        m = st.setdefault("m", np.zeros_like(W)); v = st.setdefault("v", np.zeros_like(W))
+        m *= 0.9; m += 0.1 * g
+        v *= 0.999; v += 0.001 * (g - m) ** 2
+        W += FB_AB_ETA * m / (np.sqrt(v) + 1e-8)
+    elif FB_OPT == "idbd":   # Sutton 1992: log step size beta per weight, learned from the agreement of successive updates
+        beta = st.setdefault("beta", np.full_like(W, np.log(eta))); h = st.setdefault("h", np.zeros_like(W))
+        beta += FB_THETA * g * h
+        np.clip(beta, np.log(eta) - 6.0, 0.0, out=beta)
+        a = np.exp(beta)
+        W += a * g
+        h *= np.clip(1.0 - a * x2, 0.0, None); h += a * g
+    else:
+        raise ValueError(FB_OPT)
+
+
 LOCAL_NORM = os.environ.get("TOY_LOCAL_NORM", "") == "1"
 LOCAL_NORM_INST = os.environ.get("TOY_LOCAL_NORM", "") == "1" and os.environ.get("TOY_LOCAL_INST", "1") == "1"
 FBL = ("fbl", "fbl_c", "fblr", "fblx", "fblin", "fblrate")
@@ -200,6 +233,7 @@ def jac_credit(net, z, a, Sbar, pops):
 
 def run(args):
     seed, L, steps, eta, plastic, n_eval, arm = args
+    _FB_STATE.clear()   # per-job optimiser state (pool workers run several jobs)
     rng = np.random.default_rng(seed)
     net = T.make_net(rng, L)        # same network for every arm of a seed
     Wo0 = net["Wo"].copy()
@@ -553,7 +587,8 @@ def run(args):
             else:
                 nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
-                Bfb[q] += ETA_B * np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0)
+                fb_opt(("B", q), Bfb[q], np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0), ETA_B,
+                       np.mean(np.broadcast_to(Lall[:, None, :] ** 2 / nl, (B,) + Bfb[q].shape), 0))
             if arm in ("fblin", "fblrate"):   # same residual, NLMS on the feature x carrier regressor
                 if TRUST:
                     for q in Bfb:
@@ -568,8 +603,9 @@ def run(args):
                     else:
                         f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
                         nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
-                    Ufb[q] += eta_u * np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
-                                              * Lall[:, None, None, :] / nf, 0)
+                    fb_opt(("U", q), Ufb[q], np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
+                                                     * Lall[:, None, None, :] / nf, 0), eta_u,
+                           np.mean(fin[q][:, :, :, None] ** 2 * Lall[:, None, None, :] ** 2 / nf, 0))
                 if REC and t >= steps - rec_n and t % rec_every == 0:
                     recd["ctx"].append(ctx); recd["L"].append(Lall.astype(np.float32))
                     for q in Bfb:
