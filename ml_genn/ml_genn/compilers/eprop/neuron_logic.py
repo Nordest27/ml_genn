@@ -702,7 +702,8 @@ def add_link_features(model_copy, kind, taus, tau_stat=4000.0):
             b = 1.0 / float(tau_stat)
             code += [f"JacFm{j} += {b!r} * (JacFr{j} - JacFm{j});",
                      f"JacFv{j} += {b!r} * ((JacFr{j} - JacFm{j}) * (JacFr{j} - JacFm{j}) - JacFv{j});",
-                     f"JacFs{j} = (JacFr{j} - JacFm{j}) / sqrt(JacFv{j} + 1e-6);"]
+                     f"JacFs{j} = fmax(-4.0, fmin(4.0, (JacFr{j} - JacFm{j}) / sqrt(JacFv{j} + 1e-6)));"]   # clipped: a near-constant drive
+            # (variance ~ 0) would give huge standardised values (all-local localin_s0 NaN'd at ep ~360)
             j += 1
     model_copy.add_var("JacFn", "scalar", 0.0)
     code.append("JacFn = " + " + ".join(f"JacFs{i} * JacFs{i}" for i in range(j)) + ";")
