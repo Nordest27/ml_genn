@@ -28,7 +28,7 @@ NOISE = 0.5
 P = dict(ee=1.9, ee_sigma=0.6, ee_r=1.5, ei=1.2, ei_sigma=1.2, ei_r=2.5, ie=2.2, ie_sigma=1.2, ie_r=2.5,
          inp=2.0, lat=0.6, lat_sigma=0.8, lat_r=1.5, inp_sigma=0.6, inp_r=1.5, bE=-1.3, bI=-1.0, out=1.5)
 GATE = 0.0
-B, BLOCK, REPS, WARM = 16, 400, 32, 600
+B, BLOCK, REPS, WARM = 16, int(__import__("os").environ.get("TOY_BLOCK", 400)), 32, 600   # TOY_BLOCK: context block length
 LW = 4   # coarse link lag window beyond the forward distance
 TDW = None   # window of the bootstrapped counterfactual backward pass (None: 2 L)
 DSET = np.array([2, 3, 4, 5, 6])   # coarse feedback link lengths in layers (mean 4)
