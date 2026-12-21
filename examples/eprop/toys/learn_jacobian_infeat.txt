@@ -99,3 +99,6 @@ re-learning). Shared top K=1 0.145. Bottleneck: own features blank at L2 0.187, 
 0.211 -> the chain holds for shared codes too: a layer whose C can't vary blocks the situation for every layer below.
 Next: delayed situation (TOY_RO_LAG=200: readout sign follows the context 200 steps ago; input shows the current one)
 with plain / own / shared top / ctxcode current / ctxcode lagged (TOY_CODE_LAG=1) / fblx on the lagged context.
+TOY_RO_LAG=200 result (1 seed): all arms ~0.21 incl. the lagged oracle fblx 0.206 -> BAD DESIGN: the forward network has
+no memory of the context 200 steps ago, so the task is unsolvable whatever the credit. A delay test must delay the
+learning signal, not the task. Running 3-seed confirmations of the shared-code results ($S/seeds).
