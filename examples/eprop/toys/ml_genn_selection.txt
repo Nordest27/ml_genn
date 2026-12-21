@@ -159,3 +159,9 @@ TD broadcast+sit   [0.8  0.98 0.97] 0.92 +- 0.06
 direct plain       [0.48 0.95 0.98] 0.80 +- 0.16
 TD plain           [0.72 0.95 0.99] 0.89 +- 0.08
 -> context links + direct source learn flipped on 3/3 seeds incl. the hard seed 0 (plain designs 0.48-0.74 there); same mean as TD+sit, smaller spread.
+delay-1 seeds 0,3: TD 0.50/0.50, 0.96/0.51 ; teacher 0.80/0.37, 0.94/0.46 ; direct 0.69/0.37, 0.78/0.39
+delay-1, 4 seeds (s0-s3), last quarter:
+TD broadcast  common [0.5  0.44 0.96 0.96] 0.71 +- 0.14 | flipped 0.49 +- 0.02
+teacher       common [0.8  0.87 0.48 0.94] 0.77 +- 0.10 | flipped 0.43 +- 0.03
+direct        common [0.69 0.81 0.83 0.78] 0.78 +- 0.03 | flipped 0.38 +- 0.01
+-> nobody learns flipped with a 1-decision delay; direct learns common on 4/4 seeds (smallest spread), TD 2/4, teacher 3/4.
