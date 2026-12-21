@@ -20,15 +20,18 @@ class SelectionEnv:
 
     `commit_types` / `skip_types` (lists of candidate types) switch to the contingency table used to test whether a
     rewarded candidate action is reinforced: a commit on a type in `commit_types` or a skip on a type in `skip_types`
-    gets `table_reward` (negative: a punishment), everything else 0; no decision ends the episode (it ends after
+    gets `table_reward` (negative: a punishment), everything else 0 (`reward_delay` d > 0: paid d decisions later, the
+    rest at the episode end); no decision ends the episode (it ends after
     `n_candidates`), so the two actions differ only in their reward. `good` is then "the type is in commit_types"."""
 
     def __init__(self, wait_inc, inp_shape, n_candidates=8, features=4, required=(0, 1), p=0.5, good_reward=1.0,
                  bad_reward=-1.0, none_reward=0.0, noise=0.05, seed=None, switch_moves=None, required_after=((2, 3),),
-                 commit_types=None, skip_types=None, table_reward=1.0):
+                 commit_types=None, skip_types=None, table_reward=1.0, reward_delay=0):
         self.table = None if commit_types is None and skip_types is None else (
             {int(t) for t in (commit_types or ())}, {int(t) for t in (skip_types or ())})
         self.table_reward = float(table_reward)
+        self.reward_delay = int(reward_delay)              # table mode: a decision's reward is paid reward_delay decisions
+        self.reward_queue = []                             # later (other decisions in between); the rest at the episode end
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
         self.n_candidates, self.features, self.noise = int(n_candidates), int(features), float(noise)
@@ -74,6 +77,7 @@ class SelectionEnv:
 
     def reset(self):
         self.snake, self.done, self.index = [None], False, 0
+        self.reward_queue = []
         self.wait_count = self.wait_inc
         self._draw()
         return self.obs
@@ -96,7 +100,14 @@ class SelectionEnv:
             self.done = self.index >= self.n_candidates
             if not self.done:
                 self._draw()
-            return self.obs, self.table_reward if hit else 0.0, self.done
+            r = self.table_reward if hit else 0.0
+            if self.reward_delay > 0:
+                self.reward_queue.append(r)
+                r = self.reward_queue.pop(0) if len(self.reward_queue) > self.reward_delay else 0.0
+                if self.done:                              # pay what is still owed at the episode end
+                    r += sum(self.reward_queue)
+                    self.reward_queue = []
+            return self.obs, r, self.done
         if self.switch_moves and self.moves % self.switch_moves == 0:
             self.switches += 1
             self.required = self.required_sets[self.switches % len(self.required_sets)]
