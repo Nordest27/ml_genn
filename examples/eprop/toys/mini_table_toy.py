@@ -28,6 +28,7 @@ L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000));
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+PH2_SCALE = float(E("MT_PH2_SCALE", 0.0)); THR = float(E("MT_THR", 0.8))
 TASK = E("MT_TASK", "conj"); FLIPRULE = E("MT_FLIPRULE", "f3")   # harder: MT_TASK parity3, MT_FLIPRULE xor23   # random sparse code: K units, KACT active per type
 # MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
 
@@ -99,28 +100,32 @@ def run(args):
                 C[l] = g * Lc[:, None]
             for l in range(L - 2, -1, -1):
                 back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
-            link_on = (mode == "joint") or phase1
+            link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
             if link_on:
                 pw += 0.001 * ((Lc ** 2).mean() - pw)
                 nrm = pw + Lc ** 2 + 1e-6
                 for l in range(L):
                     e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
-                    Bl[l] += ETA_B * e.mean(0)
+                    Bl[l] += link_on * ETA_B * e.mean(0)
                     if nk:
-                        Ul[l] += ETA_U * np.einsum("bn,bk->nk", e, code_tab[c]) / B
+                        Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, code_tab[c]) / B
         learn_w = arm != "frozen" and not phase1
         if learn_w:
             for l in range(L):
                 if plastic[l]:
                     W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
     k = max(1, (STEPS - (PH1 if mode == "two" else 0)) // 5)
-    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200]))
+    a2 = np.array(accs[PH1:] if mode == "two" else accs)          # the task-learning phase
+    sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
+    hit = np.nonzero(sm >= THR)[0]
+    t_thr = int(hit[0] + 500) if len(hit) else -1                  # steps of task learning to reach THR (500-step mean)
+    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr
 
 
 if __name__ == "__main__":
     jobs = []
     for seed in range(SEEDS):
-        for arm in E("MT_ARMS", "frozen,plain,code,onehot,feat,bp").split(","):
+        for arm in [a for a in E("MT_ARMS", "frozen,plain,code,onehot,feat,bp").split(",") if a]:
             jobs.append((seed, arm, "joint", "table"))
         for car in (() if E("MT_JOINT_ONLY") else E("MT_CARS", "table,reward,random").split(",")):
             for arm in E("MT_TWO_ARMS", "plain,code,onehot").split(","):
@@ -133,4 +138,6 @@ if __name__ == "__main__":
     for mode, car, arm in keys:
         v = np.array([r[4] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
         v0 = np.array([r[5] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
-        print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}")
+        th = [r[6] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)]
+        ths = " ".join(str(x) if x >= 0 else "never" for x in th)
+        print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}   steps to {THR}: {ths}")
