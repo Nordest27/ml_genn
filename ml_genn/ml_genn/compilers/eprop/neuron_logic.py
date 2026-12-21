@@ -417,11 +417,11 @@ def add_teacher_target(model_copy, lam, signal="pg"):
         model_copy.append_reset_code("TchZ = 1.0;")
         if signal == "bern":
             sig = "tchS"
-            pre = "const scalar tchS = (TchZ - BernP) * BernG;"
+            pre = "const scalar tchS = -(TchZ - BernP) * BernG;"   # minus: PG is a loss gradient (softmax - onehot)
         elif signal == "contrast":
             model_copy.add_var("TchZBar", "scalar", 0.0)
             sig = "tchS"
-            pre = "const scalar tchS = TchZ - TchZBar; TchZBar = 0.999 * TchZBar + 0.001 * TchZ;"
+            pre = "const scalar tchS = -(TchZ - TchZBar); TchZBar = 0.999 * TchZBar + 0.001 * TchZ;"
         else:
             raise ValueError(f"teacher signal must be 'pg', 'bern' or 'contrast', not {signal!r}")
     code = (f"TchPGTr = {float(lam)!r} * TchPGTr + {sig}; TchT = ISynTdE * TchPGTr; TchG = ISynTch; PG = TchG;")
