@@ -107,3 +107,6 @@ learning signal, not the task. Running 3-seed confirmations of the shared-code r
 L3 blank 0.213+-0.002 (= plain). Arbitrary code = oracle; shared ~ own; the chain blocks at a blank layer.
 2026-12-21 Snake: situation code for credit only (situation_code + jacobian_in_feat "sit": apple direction relative
 to heading x heading = 16 states, Poisson groups -> k=4 static channels ISynSit<k>, read only by the feedback links).
+Snake situation code (1 seed, base lnormq_s0): in_eta 0.01 NaN at ep ~1200 for BOTH sit_l01_s0 and the shuffle control
+(-> the NaN comes from fast U learning with local norm, not the code). in_eta 0.001 (sit_l001_s0) runs but slower than
+the reference at the same episodes (ep 4-5k: 0.78-1.05 vs 1.34-1.51). Shuffle control at 0.001 launched.
