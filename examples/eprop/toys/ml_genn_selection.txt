@@ -33,3 +33,11 @@ Rare flip (f0 XOR f3, p3 0.1, 3M steps, saturating 2L net), common/rare accuracy
   plain:          0.96/0.31 0.99/0.46 0.99/0.44 0.99/0.47 (113 Hz)
   situation code: 0.95/0.35 0.96/0.44 0.99/0.46 0.89/0.49 (53 Hz)
 -> rare cases not learned by either (stay near chance); situation code no help on this net.
+
+Follow-ups (2L ours, lin, 1 seed):
+  ffi between hidden layers + band 0.1: 0.50, 8 Hz; same + band 0.03 for 3M (rerun of the 0.80 run): 0.50, 26 Hz -> the 0.80 run was luck (GPU nondeterminism)
+  scale 1.5 + ffi + band 0.03: 0.50, 8 Hz
+  IP psi 0.045: 0.91 1.00 1.00 1.00 0.95 0.52 (collapses), 60 Hz, L1 V -0.40, L2 V 1.51; IP 0.022: 0.99, 124 Hz, L2 V 2.56; ffi + IP 0.045: 0.50, 0.03 Hz
+  layer 2 frozen (only L1 learns): 0.50, 73 Hz, L2 V 0.84 -> credit through a frozen L2 to L1 does not work here; 2L learning happens in L2
+  weight dump (start -> end mean): L2 E->E recurrent 0.023 -> 0.073 (x3), L2 E->I 0.023 -> 0.007 (/3), L2 I->E -0.104 -> -0.082, L1->L2 E 0.115 -> 0.150; L1 E->E 0.023 -> 0.005, input->L1 E 0.009 -> 0.012
+  -> L2 saturation = the rule grows L2's recurrent excitation and shrinks its E->I drive: the layer's E/I loop breaks. Next: inhibitory plasticity (plastic_inhibition) on I->E.
