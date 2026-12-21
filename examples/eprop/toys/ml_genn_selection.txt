@@ -165,3 +165,7 @@ TD broadcast  common [0.5  0.44 0.96 0.96] 0.71 +- 0.14 | flipped 0.49 +- 0.02
 teacher       common [0.8  0.87 0.48 0.94] 0.77 +- 0.10 | flipped 0.43 +- 0.03
 direct        common [0.69 0.81 0.83 0.78] 0.78 +- 0.03 | flipped 0.38 +- 0.01
 -> nobody learns flipped with a 1-decision delay; direct learns common on 4/4 seeds (smallest spread), TD 2/4, teacher 3/4.
+delay-1 + situation links (ctype), last quarter common/flipped: direct+sit s0 0.95/0.48 s1 0.69/0.33 s2 0.67/0.42 ;
+TD+sit s0 0.79/0.21 s1 0.54/0.50 (collapsed late) s2 0.91/0.43 -> context links do not rescue the delay; flipped never learned.
+Likely: the reward for decision k arrives during decision k+1, whose PG trace is also active (lam 0.98 spans both), and the critic
+cannot predict the pending reward from the current input (it depends on the previous action) -> credit confounded between decisions.
