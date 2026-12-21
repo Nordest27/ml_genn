@@ -118,3 +118,5 @@ with the teacher; the optimiser's averaging does real work (fits RMSprop / lambd
 RMSprop (Adam beta1 0) s2: 0.97/0.48 -> 0/2 seeds without optimiser momentum vs 3/3 with AdaBelief beta1 0.99 (both keep lambda 0.93).
 No surrogate, sign fixed (fix_value s1): bern 0.59/0.40, contrast 0.50/0.50 (nothing). Diagnostic launched: same targets with
 surrogate_tau kept (teacher overwrites PG) -> is it the target signal or the missing surrogate elsewhere?
+Diagnostic, surrogate_tau kept but teacher traces bern / contrast: 0.61/0.46, 0.50/0.51 -> the target signals are the problem
+(per-neuron spike scores; motor noise sigma ~0.006 makes spikes near-deterministic). Launched bern with motor log sigma -3, -2.
