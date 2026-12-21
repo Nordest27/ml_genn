@@ -125,3 +125,10 @@ Summary no-surrogate (6 variants): per-neuron spike scores never learn. Likely: 
 neuron of the chosen pool gets the same signed error) while bern/contrast are each neuron's own spike deviation; (2) the
 surrogate is non-zero only at decision steps, the spike scores are traced at every step, so the teacher's target is dominated
 by spikes unrelated to the decision. Stopped here; next would be a pool-level surrogate-free score (needs a design choice).
+
+== CORRECTION 2026-12-21 late: plain TD carrier (no teacher) matches the teacher on flip25 ==
+TD carrier (flip25ph_plain config, no teacher):   s0 0.82/0.72 (the old 'baseline')  s1 0.99/0.95  s2 0.99/0.99
+teacher + fix_value:                               s0 0.89/0.74  s1 0.96/0.94  s2 0.96/0.92
+TD carrier + value_tde_fixed 1 (no teacher):       s1 0.93/0.85  s2 0.99/0.98  (no help; critic fine either way, |td| 1.7-2.9)
+-> the 'teacher beats TD links' claim was 1 seed vs 1 seed; no advantage on flip25. The value-field fix only matters in teacher
+   mode (there the value field with real TdE gets noisy). Launched flip10 (p3 0.1) teacher vs TD, seeds 1-2.
