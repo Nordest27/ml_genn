@@ -110,3 +110,8 @@ fix_value term ablations (s1, value field): no drift 0.89/0.87 ; no hebb 0.94/0.
 -> the value field's contrast term (TdE = 1: unmodulated activity contrast) is the needed part.
 fix_value s1, no surrogate (first try, SIGN BUG: score not negated, PG is a loss gradient): bern 0.51/0.50, contrast 0.46/0.52 (nothing)
 fix_value s1, Adam beta1 0 (RMSprop, lr unchanged): 0.98/0.48 (common learned, flipped not)
+value field contrast only (drift 0, hebb 0): fix_value s1 0.87/0.74, s2 0.80/0.68 (partial); real TdE s1 0.95/0.48 (fails, |td| 5.8)
+-> TD modulation of the value field's contrast term is what makes the critic noisy.
+Optimiser state at run end (conly s1, AdaBelief beta1 0.99): most synapses M ~ 0 (L2, motor exactly 0); active ones (input->L1,
+L1->L1) median M^2/S ~1e-10, p90 <= 0.013 ~ the pure-noise level (~0.005 at beta1 0.99): the per-step gradient is NOT smooth even
+with the teacher; the optimiser's averaging does real work (fits RMSprop / lambda-0 failing flipped). End snapshot only (weak).
