@@ -78,3 +78,18 @@ block    fbl     fblin   fblx(oracle)
 Plain links gain only with long blocks (re-learning per context). fblin = oracle down to 400, fails at 50 (feature tau
 100 smears the switch?). Next: taus 10,30,100 at 50; shared situation signals (TOY_SHARED=top/hid/all: K=4 broadcast
 random projections of population spikes, the same features for every neuron) at 400 and 50.
+
+2026-12-21 shared situation signals (TOY_SHARED: K=4 fixed random projections of population spikes, broadcast, the
+same features for every neuron), flipped 4L low, local norm + FINST, U eta 0.1, 1 seed, late loss:
+features                          block 400   block 50
+plain fbl                         0.206       0.208
+own inputs, taus 30,100,300(*)    0.095       0.206   (* the block sweep used tau 100 only)
+own inputs, taus 10,30,100        -           0.133
+shared from top hidden layer      0.091       0.127
+shared from all hidden layers     0.091       0.134
+shared from all incl. input       0.090       0.125
+per-context oracle fblx           0.089       0.122
+-> shared random signals = oracle, even from the top layer alone; the block-50 failure was the slow feature taus.
+This task does not separate shared from own features. Running: ctxcode (arbitrary sparse code per context, K=8, 2
+active), drift (slow OU code unrelated to context, tau 400/4000), shared top K=1, TOY_BLANK_LAYER=2/3 (a layer whose
+features are zero; own vs shared).

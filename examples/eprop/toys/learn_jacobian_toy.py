@@ -342,7 +342,15 @@ def run(args):
                        for i, (src, tgt, W, _) in enumerate(net["conns"])}
             Ufb = {q: np.zeros((net["size"][q], KF, T.M + H + CBIAS)) for q in Bfb}
             SHARED = os.environ.get("TOY_SHARED", "")   # "all" / "top" / "in" / "hid": which pops the broadcasts pool
-            if SHARED:
+            if SHARED == "ctxcode":   # user 2026-12-21: arbitrary slow state code; TOY_CODE_ACT active units of KIN
+                rng_c = np.random.default_rng(7100 + seed)
+                nact = int(os.environ.get("TOY_CODE_ACT", 2))
+                Csh = {c: np.isin(np.arange(KIN), rng_c.choice(KIN, nact, replace=False)).astype(float) for c in (0, 1)}
+            elif SHARED == "drift":
+                code_tau = float(os.environ.get("TOY_CODE_TAU", 400))
+                rng_sd = np.random.default_rng(7200 + seed)
+                xsh = rng_sd.standard_normal((B, KIN))
+            elif SHARED:
                 spops = {"all": net["pops"], "in": ["IN"], "top": [f"E{L}"],
                          "hid": [p for p in net["pops"] if p != "IN"]}[SHARED]
                 rng_s = np.random.default_rng(7000 + seed)
@@ -536,7 +544,12 @@ def run(args):
                 Lall = Lall * ((rng_pulse.random((B, 1)) < L_PULSE) / L_PULSE)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
-                if SHARED:
+                if SHARED == "ctxcode":   # arbitrary fixed sparse code per context (same for the whole batch)
+                    shared_d = np.repeat(Csh[ctx][None], B, 0)
+                elif SHARED == "drift":   # slow random code unrelated to the context (OU, tau TOY_CODE_TAU)
+                    xsh += -xsh / code_tau + np.sqrt(2.0 / code_tau) * rng_sd.standard_normal(xsh.shape)
+                    shared_d = xsh
+                elif SHARED:
                     shared_d = sum(z[p] @ Psh[p] for p in Psh)                 # (B, KIN)
                 for q in Bfb:
                     if os.environ.get("TOY_IN_ORACLE", "") == "1":   # diagnostic: the context itself as the feature
@@ -551,6 +564,8 @@ def run(args):
                             if tgt == q:
                                 for k in range(KIN):
                                     d[:, :, k] += z[src] @ (W * (grp[i] == k)).T
+                    if int(os.environ.get("TOY_BLANK_LAYER", 0)) == T.layer_of(q):   # bottleneck test: this
+                        d = np.zeros_like(d)                                          # layer's features say nothing
                     draw[q] = d
                     fbar[q] += (d[..., None] - fbar[q]) / taus_f
                     ff = fbar[q].reshape(B, net["size"][q], KF)
