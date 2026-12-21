@@ -434,6 +434,9 @@ def run(args):
             L_DELAY = int(os.environ.get("TOY_L_DELAY", 0))   # carriers L reach the network L_DELAY steps late
             Lbuf = __import__("collections").deque(maxlen=L_DELAY + 1)
         ctx = int(ctx_seq[t // T.BLOCK])
+        PH1 = int(os.environ.get("TOY_PHASE1", 0))   # user 2026-12-21: two phases - the feedback links (B, U) learn alone
+        link_on = 1.0 if (PH1 == 0 or t < PH1) else 0.0   # for PH1 steps (hidden weights fixed), then freeze and the
+        # hidden weights learn the task through the frozen (stationary) pathway; arms without links are unaffected
         RO_LAG = int(os.environ.get("TOY_RO_LAG", 0))   # delayed situation: the readout sign follows the context of
         ctx_ro = int(ctx_seq[max(t - RO_LAG, 0) // T.BLOCK])   # RO_LAG steps ago (the input shows the current one)
         if FLIPRO:
@@ -665,7 +668,7 @@ def run(args):
             else:
                 nl = (Lall ** 2).sum(1)[:, None, None] + 1e-6
             for q in Bfb:
-                fb_opt(("B", q), Bfb[q], np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0), ETA_B,
+                fb_opt(("B", q), Bfb[q], np.mean((back[q] - Cf[q])[:, :, None] * Lall[:, None, :] / nl, 0), ETA_B * link_on,
                        np.mean(np.broadcast_to(Lall[:, None, :] ** 2 / nl, (B,) + Bfb[q].shape), 0))
             if arm in ("fblin", "fblrate"):   # same residual, NLMS on the feature x carrier regressor
                 if TRUST:
@@ -682,7 +685,7 @@ def run(args):
                         f2 = (fin[q] ** 2).sum(2) if U_NORM == "sum" else (fin[q] ** 2).mean(2)   # mean: eta per feature
                         nf = nl[:, :, :, None] * (f2[:, :, None, None] + 1e-6)
                     fb_opt(("U", q), Ufb[q], np.mean((back[q] - Cf[q])[:, :, None, None] * fin[q][:, :, :, None]
-                                                     * Lall[:, None, None, :] / nf, 0), eta_u,
+                                                     * Lall[:, None, None, :] / nf, 0), eta_u * link_on,
                            np.mean(fin[q][:, :, :, None] ** 2 * Lall[:, None, None, :] ** 2 / nf, 0))
                 if REC and t >= steps - rec_n and t % rec_every == 0:
                     recd["ctx"].append(ctx); recd["L"].append(Lall.astype(np.float32))
@@ -712,7 +715,7 @@ def run(args):
                 for b in range(min(ORACLE_B, B)):
                     J = T.truth(net, {qq: z[qq][b] for qq in net["pops"]}, ctx, q, L - lq + 5, rng_o)
                     Cor[q][b] = J @ err[b]
-        if arm != "frozen" and t >= T.WARM and sched:
+        if arm != "frozen" and t >= T.WARM and sched and (PH1 == 0 or t >= PH1 or not fbl):
             if arm in ("jac", "jac+fa"):
                 Cj = jac_credit(net, z, a, Sbar, lpops)
             elif arm in ("fahop", "fa+hop"):   # user 2026-12-18: e-prop with a first hop - the exact flip hop into the targets'
