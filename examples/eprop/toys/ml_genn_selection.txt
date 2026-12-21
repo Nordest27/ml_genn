@@ -57,3 +57,11 @@ More I neurons (fields shape kept 4; E 108 per layer):
   hid_i 5, 3 seeds: s0 0.74->1.00 (49 Hz, L2 V 0.96), s1 0.81->1.00 (50 Hz, L2 V 1.13), s2 0.90->0.99 (54 Hz, L2 V 1.23) -> 3/3, ~50 Hz
   hid_i 5 + fixed I inputs: 0.93->1.00 but 117 Hz, L2 V 2.60
 -> BASE chosen (user 2026-12-21: stop tuning rates, explore the situation-code problem): 2L ours, hid_i 5, fields shape 4 (configs/sel_min_2026-12-21/lin_ours_ei2_hidi5_s0.json).
+
+Flip task (commit iff f0 XOR f3) on the hid_i 5 base, common / flipped accuracy per quarter, 1 seed each, 1M steps unless noted:
+  without a motor-pool homeostat the policy collapses onto one action in every run (P(commit) 0.00, 1.00, 0.88; also plain / sit / shuf p3 0.25 at 3M: all commit, 0.50/0.50) - the old 48-I net too
+  + headless pool_homeo 1e-4 (as lnormq):
+    p3 0.25 s0: 0.65/0.33 0.83/0.24 0.95/0.37 0.92/0.39
+    p3 0.25 s1: 0.88/0.50 0.96/0.45 0.98/0.42 0.98/0.49
+    p3 0.10 s0: 0.70/0.39 0.92/0.43 0.95/0.43 0.97/0.36
+  -> the homeostat removes the collapse; the common rule is learned (0.92-0.98), the flipped cases are not (follow the f0 rule, < 0.5). This is the gap the situation code should close: plain / sit / shuf at p3 0.25, 3M, launched.
