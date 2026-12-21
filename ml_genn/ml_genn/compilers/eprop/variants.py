@@ -747,7 +747,7 @@ class HiddenRuleConfig:
                                        # direction 0.87 -> 0.92 rand / 0.89 mean at 4 below)
     jacobian_local_norm: bool = False   # (user 2026-12-20: updates local to the synapse) the links' NLMS divides by the
                                      # synapse's OWN presynaptic carrier power: running <L_m^2> (synapse var JacPw, tau
-                                     # 1000 steps) plus its instantaneous L_m^2 (bounds the step for sparse / pulsed
+                                     # 10000 steps; 1000 NaN at ep 27.7k in lnormq_s1) plus its instantaneous L_m^2 (bounds the step for sparse / pulsed
                                      # carriers; without it snake NaN'd), not the sum over the neuron's links (ISynNL
                                      # twins). Input-conditioned U: the same, and / (1 + F_f^2) (own feature value; toy TOY_U_FINST). Ungated only
     jacobian_in_feat: str = ""    # (user 2026-12-20; toys/learn_jacobian_infeat.txt) input-conditioned feedback links:
