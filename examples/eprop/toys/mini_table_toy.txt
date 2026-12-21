@@ -340,3 +340,18 @@ joint table bp 0.50 -> 0.491+-0.005 steps to 0.8: never never never final eval c
 joint table onehot 0.50 -> 0.498+-0.010 steps to 0.8: never never never final eval common 0.499 rare 0.506
 joint table plain 0.50 -> 0.498+-0.012 steps to 0.8: never never never final eval common 0.489 rare 0.512
 -> daydreaming learns only the marginal action: 0.749 even without the flip = always 'skip' (25% of types are good), every credit arm incl. bp; at the floor with the flip. As predicted: credit from an independent situation x current activity factorises into mean credit x mean activity, so the situation-specific part averages out.
+
+Replay with reinstated input (MT_REPLAY extra steps per real step, past types uniform, teacher rfx 256/16 learns from real rewards only; rare types = feature 3 present at 0.1 weight; hard task 8L online links 3x, 3 seeds, final eval per group):
+## replay 0
+joint table bp 0.49 -> 0.889+-0.119 steps to 0.8: 1692 4238 never final eval common 0.914 rare 0.653
+joint table onehot 0.49 -> 0.956+-0.016 steps to 0.8: 3251 6214 3729 final eval common 0.985 rare 0.648
+joint table tcode 0.49 -> 0.956+-0.016 steps to 0.8: 3012 2834 2868 final eval common 0.988 rare 0.633
+## replay 1
+joint table bp 0.50 -> 0.890+-0.118 steps to 0.8: 1307 2444 never final eval common 0.912 rare 0.653
+joint table onehot 0.49 -> 0.959+-0.017 steps to 0.8: 2203 2424 2538 final eval common 0.989 rare 0.652
+joint table tcode 0.49 -> 0.959+-0.015 steps to 0.8: 2266 2040 2095 final eval common 0.991 rare 0.653
+## replay 3
+joint table bp 0.50 -> 0.889+-0.119 steps to 0.8: 1084 1734 never final eval common 0.918 rare 0.643
+joint table onehot 0.50 -> 0.960+-0.015 steps to 0.8: 1656 1653 1825 final eval common 0.991 rare 0.681
+joint table tcode 0.50 -> 0.971+-0.002 steps to 0.8: 2503 1512 1603 final eval common 0.991 rare 0.777
+-> replay speeds learning (steps to 0.8 roughly halved at 3 replays: tcode 2.8-3.0k -> 1.5-2.5k) but rare types stay ~0.65 except tcode at 3 replays (0.78 vs 0.63): the teacher sees rare types rarely (replay does not teach the teacher) -> rare accuracy is teacher-limited.
