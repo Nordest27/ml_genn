@@ -1,0 +1,20 @@
+ml_genn selection testbed (2026-12-21), 1 seed each, 1M steps, GPU. Configs: configs/sel_min_2026-12-21 (not committed).
+Base: the small network of selection_cpu_2026-11-29 eprop_sur (hid_e 6 / hid_i 4, fan_in 50, local, headless surrogate_tau 0.05).
+Table task "lin": commit iff feature 0 (4 features, p 0.5, 8 candidates/episode). Accuracy per sixth of the decisions.
+
+First, on the 6-layer Snake field network (lnormq base, motor pools frozen): XOR(f0,f1) stuck ~0.60 for plain links and situation-code links alike; rare-flip (f0 XOR f3, p3 0.1, motor plastic) ~0.6 common / <0.5 rare at 8k decisions. -> moved to the small network.
+
+orig commit/skip task, e-prop:      0.82 0.94 0.96 0.97 0.98 0.99   (99 Hz)
+lin, e-prop:                         0.91 0.99 0.99 1.00 1.00 1.00   (178 Hz; rate rises from 3 Hz during learning, L1 V ~2.6)
+lin, e-prop c_reg 1e-3:              0.85 0.95 0.98 0.99 0.99 0.99   (179 Hz: c_reg does nothing here)
+lin, e-prop wide (12/9):             0.93 0.95 0.95 0.97 0.97 0.98   (142 Hz)
+lin, e-prop no fields:               0.38 0.42 0.52 0.51 0.50 0.50   (109 Hz)
+lin, e-prop 2 layers:                0.51 0.51 0.53 0.50 0.50 0.49   (142 Hz)
+lin, e-prop spike_cost_det 0.006:    0.90 0.99 1.00 1.00 1.00 1.00   (174 Hz)
+lin, e-prop spike_cost_det 0.03:     0.80 0.99 0.99 0.99 0.99 0.99   (163 Hz)
+lin, e-prop 2L spike_cost_det 0.006: 0.73 0.81 0.87 0.93 0.95 0.97   (151 Hz)
+lin, e-prop input_bound first 1.5:   0.94 1.00 1.00 1.00 1.00 1.00   (177 Hz)
+lin, ours (lnormq hidden rule + motor source links, no relay, 1L): 0.90 0.95 0.96 0.96 0.97 0.96 (31 Hz)
+lin, ours 2L (relay 4, fields value_rule as link source as in lnormq): 0.92 1.00 1.00 1.00 1.00 1.00 (117 Hz; L2 V 2.6 saturated, L1 V 0.07)
+-> minimal ml_genn example learning: ours 1L / 2L. e-prop rates run away (spike cost / input bound don't stop it: likely the cost is gated by e-prop's pseudo-derivative, ~0 far above threshold - not verified). Ours 2L: the top layer saturates.
+Setup errors met: jacobian needs a jacobian_source (headless motor_rule jacobian_source); relay needs a forward target closer to a source for every hidden pop (1L: relay off + relay_channels 1; 2L: fields value_rule jacobian_source).
