@@ -173,3 +173,7 @@ delay-1 + show_previous (last quarter common/flipped): direct+action s1 0.56/0.4
 s2 0.53/0.47 ; TD+action_candidate s1 0.57/0.44 s2 0.54/0.46 -> WORSE, even common fails. Likely an input artefact: the previous
 candidate is drawn in the same quadrants (other channels), so the input stage may not separate current from previous features.
 Not a valid test of credit across decisions; would need a separate input region / population for the previous info.
+Artefact check, NO delay + show_previous action_candidate: direct+sit s1 0.97/0.93 s2 0.95/0.46 ; direct s1 0.97/0.90 (without it:
+0.96/0.91, 0.98/0.96, 0.96/0.95) -> the input still works (common learned, flipped mostly); the extra input costs one flipped seed but
+does not explain the delay collapse. Under the 1-decision delay the credit between consecutive decisions is the problem, not the
+observability of the pending reward.
