@@ -65,3 +65,6 @@ Pulsed carriers (TOY_L_PULSE=0.1: L present on 10% of steps, x10; snake-like), a
 flipped plain 0.201 vs fblin 0.164 (dense: 0.218 / 0.100); normal plain 0.139 vs fblin 0.155 (dense 0.103 / 0.101) ->
 with pulsed carriers the input-conditioned links HURT the normal task (and lower E rate 0.20 vs 0.26), like snake. Testing
 lower U eta under pulses.
+Pulsed carriers, all-local, lower U eta: 0.01 flipped 0.162 / normal 0.135; 0.03 flipped 0.157 / normal 0.138
+(plain 0.201 / 0.139) -> at U eta <= 0.03 no harm on the normal task and still a flipped gain; 0.1 hurts. (Snake localin3 at
+in_eta 0.001 still collapsed, so snake has a further cause.)
