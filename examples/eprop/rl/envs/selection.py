@@ -6,7 +6,7 @@ class SelectionEnv:
     want?"), the simplest test of learning a choice without a defined policy.
 
     An episode presents up to `n_candidates` candidates, one per move. A candidate has `features` binary features
-    (each present with probability p), drawn as a fixed random pixel pattern in its own region of the frame (region j:
+    (each present with probability p; a list gives one probability per feature), drawn as a fixed random pixel pattern in its own region of the frame (region j:
     quadrant j for 4 features; channel j mod 3), with `noise` pixel flips. A candidate is good iff all `required`
     features are present (default: features 0 and 1, a conjunction). At the end of each candidate's move the agent
     decides: action 0 commits (good: `good_reward`, bad: `bad_reward`, and the episode ends), any other action skips
@@ -31,7 +31,10 @@ class SelectionEnv:
         self.table_reward = float(table_reward)
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
-        self.n_candidates, self.features, self.p, self.noise = int(n_candidates), int(features), float(p), float(noise)
+        self.n_candidates, self.features, self.noise = int(n_candidates), int(features), float(noise)
+        self.p = (np.full(self.features, float(p)) if np.ndim(p) == 0 else np.asarray(p, dtype=float))   # per-feature list: rare features
+        if self.p.shape != (self.features,):
+            raise ValueError("selection: p must be a float or one probability per feature")
         self.required = [int(j) for j in required]
         if not self.required or max(self.required) >= self.features:
             raise ValueError("selection: required must name features 0 .. features - 1")
