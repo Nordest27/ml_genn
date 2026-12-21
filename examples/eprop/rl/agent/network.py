@@ -150,6 +150,8 @@ class LayerSpec:
     rule: Optional[Union[str, dict]] = None                    # learning rule of this layer (None: the default)
     optimiser: Optional[dict] = None                           # {"type", "lr", "betas"}: own optimiser for the
                                                                # synapses onto this layer (None: the main optimiser)
+    optimiser_i: Optional[dict] = None                         # own optimiser for the synapses onto this layer's I
+                                                               # population only (e.g. lr 0: E -> I and I -> I fixed)
     ip: Optional[Union[dict, bool]] = None                     # this layer's intrinsic plasticity: None inherits the
                                                                # run's intrinsic_plasticity, False switches it off
                                                                # here, a dict overrides keys of it (or is the whole
@@ -745,6 +747,8 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                 rules[e] = rules[i] = ls.rule
             if ls.optimiser is not None:
                 optimisers[e] = optimisers[i] = (f"L{k + 1}", ls.optimiser)
+            if ls.optimiser_i is not None:                # own optimiser for the synapses onto the I population
+                optimisers[i] = (f"L{k + 1}_I", ls.optimiser_i)
             s = None
             if ls.slow is not None:                  # slow sub-population: recurrent with E, I and itself
                 s_shape = ls.slow.shape or ls.e_shape
