@@ -355,3 +355,26 @@ joint table bp 0.50 -> 0.889+-0.119 steps to 0.8: 1084 1734 never final eval com
 joint table onehot 0.50 -> 0.960+-0.015 steps to 0.8: 1656 1653 1825 final eval common 0.991 rare 0.681
 joint table tcode 0.50 -> 0.971+-0.002 steps to 0.8: 2503 1512 1603 final eval common 0.991 rare 0.777
 -> replay speeds learning (steps to 0.8 roughly halved at 3 replays: tcode 2.8-3.0k -> 1.5-2.5k) but rare types stay ~0.65 except tcode at 3 replays (0.78 vs 0.63): the teacher sees rare types rarely (replay does not teach the teacher) -> rare accuracy is teacher-limited.
+
+Rare events: teacher-only extra rare samples (MT_TEACH_RARE), replay of hard-coded rare events (MT_REPLAY_SET rare) on the main channel (reinstated) or a SECOND input channel (MT_DD2, own first-layer weights; eval on the main channel only). Hard task 8L online, rfx teacher, 3 seeds:
+## A replay 0 dd2 0 teach_rare 0
+joint table bp 0.49 -> 0.889+-0.119 steps to 0.8: 1692 4238 never final eval common 0.914 rare 0.653
+joint table onehot 0.49 -> 0.956+-0.016 steps to 0.8: 3251 6214 3729 final eval common 0.985 rare 0.648
+joint table tcode 0.49 -> 0.956+-0.016 steps to 0.8: 3012 2834 2868 final eval common 0.988 rare 0.633
+## B replay 0 dd2 0 teach_rare 3
+joint table bp 0.49 -> 0.900+-0.104 steps to 0.8: 2298 5185 never final eval common 0.910 rare 0.805
+joint table onehot 0.49 -> 0.957+-0.017 steps to 0.8: 3357 7433 3833 final eval common 0.986 rare 0.667
+joint table tcode 0.49 -> 0.957+-0.016 steps to 0.8: 5142 3089 2862 final eval common 0.988 rare 0.659
+## C replay 1 dd2 0 teach_rare 3
+joint table bp 0.49 -> 0.909+-0.115 steps to 0.8: never 2628 2721 final eval common 0.909 rare 0.907
+joint table onehot 0.49 -> 0.930+-0.077 steps to 0.8: 3095 21096 3269 final eval common 0.950 rare 0.905
+joint table tcode 0.49 -> 0.903+-0.111 steps to 0.8: never 8934 3039 final eval common 0.904 rare 0.903
+## D replay 1 dd2 1 teach_rare 3
+joint table bp 0.49 -> 0.974+-0.002 steps to 0.8: 3021 2012 14973 final eval common 0.994 rare 0.810
+joint table onehot 0.49 -> 0.932+-0.013 steps to 0.8: 4166 5721 3982 final eval common 0.975 rare 0.529
+joint table tcode 0.49 -> 0.800+-0.100 steps to 0.8: 5520 23774 never final eval common 0.859 rare 0.452
+## E replay 1 dd2 1 teach_rare 0
+joint table bp 0.50 -> 0.887+-0.118 steps to 0.8: 1552 1893 never final eval common 0.910 rare 0.645
+joint table onehot 0.49 -> 0.941+-0.009 steps to 0.8: 2575 2924 3321 final eval common 0.985 rare 0.499
+joint table tcode 0.49 -> 0.938+-0.011 steps to 0.8: 2872 2589 3534 final eval common 0.979 rare 0.530
+-> a better teacher alone does not fix rare types for pathway students (0.66 vs 0.63; bp 0.81); teacher + reinstated replay does (0.90-0.91); second-channel replay does NOT transfer for pathway students and hurts (0.45-0.53; bp 0.81): the channel's activity differs from what real rare inputs evoke.
