@@ -398,10 +398,12 @@ def run(args):
     loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
         ctx = (t // T.BLOCK) % 2
+        RO_LAG = int(os.environ.get("TOY_RO_LAG", 0))   # delayed situation: the readout sign follows the context of
+        ctx_ro = (max(t - RO_LAG, 0) // T.BLOCK) % 2     # RO_LAG steps ago (the input shows the current one)
         if FLIPRO:
-            net["Wo"] = Wo0 if ctx == 0 else -Wo0
+            net["Wo"] = Wo0 if ctx_ro == 0 else -Wo0
         if arm == "fblx":
-            Bfb = Bctx[ctx]
+            Bfb = Bctx[ctx_ro]
         a, pnew, znew = T.step(net, z, ctx, rng)
         if fbl and DHAT.lstrip("x") in ("learn", "learnsign", "mlearn", "mlearnsign"):
             if t == 0:
@@ -545,7 +547,7 @@ def run(args):
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
                 if SHARED == "ctxcode":   # arbitrary fixed sparse code per context (same for the whole batch)
-                    shared_d = np.repeat(Csh[ctx][None], B, 0)
+                    shared_d = np.repeat(Csh[ctx_ro if os.environ.get("TOY_CODE_LAG", "") == "1" else ctx][None], B, 0)
                 elif SHARED == "drift":   # slow random code unrelated to the context (OU, tau TOY_CODE_TAU)
                     xsh += -xsh / code_tau + np.sqrt(2.0 / code_tau) * rng_sd.standard_normal(xsh.shape)
                     shared_d = xsh

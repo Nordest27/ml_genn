@@ -93,3 +93,9 @@ per-context oracle fblx           0.089       0.122
 This task does not separate shared from own features. Running: ctxcode (arbitrary sparse code per context, K=8, 2
 active), drift (slow OU code unrelated to context, tau 400/4000), shared top K=1, TOY_BLANK_LAYER=2/3 (a layer whose
 features are zero; own vs shared).
+Results (1 seed, block 400 unless noted): ctxcode (arbitrary sparse code per context, K=8, 2 active) 0.091, block 50
+0.123 (= oracle 0.089 / 0.122). Drifting code unrelated to context: tau 400 0.121, tau 4000 0.139 (helps: time-indexed
+re-learning). Shared top K=1 0.145. Bottleneck: own features blank at L2 0.187, at L3 0.193; shared top with L3 blank
+0.211 -> the chain holds for shared codes too: a layer whose C can't vary blocks the situation for every layer below.
+Next: delayed situation (TOY_RO_LAG=200: readout sign follows the context 200 steps ago; input shows the current one)
+with plain / own / shared top / ctxcode current / ctxcode lagged (TOY_CODE_LAG=1) / fblx on the lagged context.
