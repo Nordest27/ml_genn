@@ -407,6 +407,7 @@ class EPropCompiler(Compiler):
                  tde_fixed: float = None,
                  tch_lambda: float = 0.9,
                  tch_signal: str = "pg",
+                 tch_direct: bool = False,
                  tde_fixed_exclude=(),
                  tde_fixed_only=None,
                  model_extension=None,
@@ -517,6 +518,7 @@ class EPropCompiler(Compiler):
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
         if tch_signal not in ("pg", "bern", "contrast"):
             raise ValueError(f"tch_signal must be 'pg', 'bern' or 'contrast', not {tch_signal!r}")
+        self.tch_direct = bool(tch_direct)               # PG = the teacher's target itself (no regression)
         self.tch_signal = tch_signal                     # what the teacher's target traces (see add_teacher_target)
         self.tch_lambda = tch_lambda                     # teacher target: TdE x trace of PG (decay tch_lambda per step)
         self.tde_fixed, self.tde_fixed_exclude = tde_fixed, set(tde_fixed_exclude or ())   # hidden pops kept on the TD error
@@ -1588,7 +1590,7 @@ StepRec[srI + 2] = PrevVal;
                     and (self.tde_fixed_only is None or pop.name in self.tde_fixed_only)):
                 model_copy.append_sim_code(f"TdE = {float(self.tde_fixed)!r};")
             if pop in getattr(self, "_tch_targets", ()):   # a teacher-taught output neuron: its signal becomes the
-                neuron_logic.add_teacher_target(model_copy, self.tch_lambda, self.tch_signal)   # teacher's G (before any PG reader)
+                neuron_logic.add_teacher_target(model_copy, self.tch_lambda, self.tch_signal, self.tch_direct)   # teacher's G (before any PG reader)
             pop_rule = self.rule_for(pop)
             if any_backprop and pop_rule.back_centre is not None:
                 neuron_logic.add_back_centre(model_copy, pop_rule.back_centre)

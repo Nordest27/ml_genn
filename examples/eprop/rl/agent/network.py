@@ -355,6 +355,7 @@ class TeacherSpec:
                                      # PG; "bern" the exact spike score (z - p) phi / (sigma p (1 - p)) of its own soma
                                      # noise (no surrogate); "contrast" z - zbar (activity deviation, no noise model)
     lam: float = 0.9                 # decay of that trace per step
+    direct: bool = False             # control: the motor neurons learn from TdE x trace(PG) itself (no regression on the code)
     fix_value: bool = False          # the value field also gets TdE = 1 (the first teacher runs' behaviour; read by run.py)
 
 
