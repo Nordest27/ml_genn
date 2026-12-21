@@ -225,3 +225,34 @@ two   random code    0.50 -> 0.800+-0.095   steps to 0.8: 9212 never 6768
 two   random onehot  0.50 -> 0.811+-0.098   steps to 0.8: 5627 never 6599
 -> pathway learned first (task-free) = 2-5x faster task learning than joint at 8L, near bp speed; at 16L the frozen pathway goes stale, slow phase-2 link learning (0.1) restores joint-level accuracy. 16L slow for all (one seed never reaches 0.8, bp included).
 Snake sit_l001_s0 collapsed (0.33-0.35, 36 Hz by ep 18k) - stopped; its shuffle control at 2.62 by ep 8k -> the real situation code hurts on snake.
+
+Learned teacher / critic (MT_CRITIC: table known | lin = delta rule on the code, onehot or random K32/4 | mlp = backprop on the raw input), trained only on the noisy reward (sd 0.5) of the action taken; hard task, 8L, PH1 8000 random carriers, phase-2 links 0.1x, 3 seeds. NB the 'joint table' label means joint mode with the given critic:
+critic table/onehot ceta 0.05 rnoise 0.5 task parity3 fliprule xor23 K 32/4 L 8 N 32 steps 24000 flip 1 act tanh plastic low seeds 3 PH1 8000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.50 -> 0.991+-0.006   steps to 0.8: 1886 5078 1995
+joint table  code    0.49 -> 0.750+-0.078   steps to 0.8: never never 14156
+joint table  onehot  0.49 -> 0.825+-0.103   steps to 0.8: never never 6611
+joint table  plain   0.49 -> 0.490+-0.005   steps to 0.8: never never never
+two   random code    0.49 -> 0.983+-0.016   steps to 0.8: 2486 6170 3065
+two   random onehot  0.49 -> 0.988+-0.009   steps to 0.8: 2569 5934 3224
+critic lin/onehot ceta 0.05 rnoise 0.5 task parity3 fliprule xor23 K 32/4 L 8 N 32 steps 24000 flip 1 act tanh plastic low seeds 3 PH1 8000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.49 -> 0.976+-0.020   steps to 0.8: 12223 12260 2605
+joint table  code    0.49 -> 0.868+-0.112   steps to 0.8: 10723 never 7445
+joint table  onehot  0.49 -> 0.824+-0.106   steps to 0.8: never never 7202
+joint table  plain   0.49 -> 0.490+-0.005   steps to 0.8: never never never
+two   random code    0.49 -> 0.895+-0.102   steps to 0.8: never 9149 3683
+two   random onehot  0.49 -> 0.986+-0.008   steps to 0.8: 6920 7560 3869
+critic lin/rand ceta 0.05 rnoise 0.5 task parity3 fliprule xor23 K 32/4 L 8 N 32 steps 24000 flip 1 act tanh plastic low seeds 3 PH1 8000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.50 -> 0.987+-0.013   steps to 0.8: 5446 3262 3075
+joint table  code    0.50 -> 0.790+-0.056   steps to 0.8: never never 9947
+joint table  onehot  0.50 -> 0.925+-0.064   steps to 0.8: 17091 10453 6836
+joint table  plain   0.50 -> 0.490+-0.005   steps to 0.8: never never never
+two   random code    0.50 -> 0.984+-0.014   steps to 0.8: 7286 4290 3570
+two   random onehot  0.50 -> 0.989+-0.009   steps to 0.8: 3638 4523 3783
+critic mlp/onehot ceta 0.05 rnoise 0.5 task parity3 fliprule xor23 K 32/4 L 8 N 32 steps 24000 flip 1 act tanh plastic low seeds 3 PH1 8000; accuracy start -> last 20% of the learning phase (mean+-sd over seeds)
+joint table  bp      0.49 -> 0.889+-0.096   steps to 0.8: 3278 never 2849
+joint table  code    0.49 -> 0.763+-0.078   steps to 0.8: never never 8243
+joint table  onehot  0.49 -> 0.877+-0.103   steps to 0.8: 6325 never 7992
+joint table  plain   0.49 -> 0.507+-0.011   steps to 0.8: never never never
+two   random code    0.49 -> 0.870+-0.094   steps to 0.8: 4151 never 4077
+two   random onehot  0.49 -> 0.875+-0.099   steps to 0.8: 4155 never 4368
+-> a linear teacher on the code (one-hot or random) ~ the known table (two-phase 0.98-0.99), ~1.5-2x slower to 0.8; the mlp teacher on the raw input is worse (0.87, one seed never) - it must learn the parity itself.

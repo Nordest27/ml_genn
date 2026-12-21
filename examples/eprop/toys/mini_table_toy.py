@@ -28,6 +28,8 @@ L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000));
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+CRITIC = E("MT_CRITIC", "table"); CCODE = E("MT_CCODE", "onehot"); CETA = float(E("MT_CETA", 0.05))
+RNOISE = float(E("MT_RNOISE", 0.5))   # critic: table (known) | lin (delta rule on the code) | mlp (backprop on the input)
 PH2_SCALE = float(E("MT_PH2_SCALE", 0.0)); THR = float(E("MT_THR", 0.8))
 TASK = E("MT_TASK", "conj"); FLIPRULE = E("MT_FLIPRULE", "f3")   # harder: MT_TASK parity3, MT_FLIPRULE xor23   # random sparse code: K units, KACT active per type
 # MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
@@ -52,6 +54,10 @@ def run(args):
              "onehot": np.eye(16), "feat": ((np.arange(16)[:, None] >> np.arange(4)) & 1).astype(float)}
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
+    ccode = (np.eye(16) if CCODE == "onehot" else
+             np.array([np.isin(np.arange(K), rng.choice(K, KACT, replace=False)).astype(float) for _ in range(16)]))
+    Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
+    Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Bl = [np.zeros(N) for _ in range(L)]
     Ul = [np.zeros((N, nk)) for _ in range(L)]
     pw = 1.0
@@ -86,7 +92,24 @@ def run(args):
         elif phase1 and car == "random":
             Lc = rng.standard_normal(B)
         else:
-            Lc = (a * q1 - p * q1) * (a - p)
+            if CRITIC == "table":
+                Lc = (a * q1 - p * q1) * (a - p)
+            else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
+                if CRITIC == "lin":
+                    Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
+                else:
+                    hq = np.tanh(x0 @ Wq1.T)
+                    Qh = hq @ Wq2.T
+                Lc = (Qh[np.arange(B), a.astype(int)] - (p * Qh[:, 1] + (1 - p) * Qh[:, 0])) * (a - p)
+                r = a * q1 + RNOISE * rng.standard_normal(B)                  # skip: 0 + noise
+                ai = a.astype(int)
+                ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
+                if CRITIC == "lin":
+                    Wq += CETA * ec.T @ ccode[c] / B
+                else:
+                    gh = (ec @ Wq2) * (1 - hq * hq)
+                    Wq2 += CETA * ec.T @ hq / B
+                    Wq1 += CETA * gh.T @ x0 / B
         # credit
         back = [None] * L
         back[L - 1] = (s * Lc)[:, None] * wo[None]
@@ -132,7 +155,7 @@ if __name__ == "__main__":
                 jobs.append((seed, arm, "two", car))
     with Pool(min(len(jobs), int(E("MT_POOL", 8)))) as pool:
         res = pool.map(run, jobs)
-    print(f"task {TASK} fliprule {FLIPRULE} K {K}/{KACT} L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
+    print(f"critic {CRITIC}/{CCODE} ceta {CETA} rnoise {RNOISE} task {TASK} fliprule {FLIPRULE} K {K}/{KACT} L {L} N {N} steps {STEPS} flip {int(FLIP)} act {ACT} plastic {PLASTIC} seeds {SEEDS} PH1 {PH1}; "
           f"accuracy start -> last 20% of the learning phase (mean+-sd over seeds)")
     keys = sorted({(r[1], r[2], r[0]) for r in res}, key=lambda k: (k[0] != "joint", k[1], k[2]))
     for mode, car, arm in keys:
