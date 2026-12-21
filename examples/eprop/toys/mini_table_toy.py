@@ -29,7 +29,8 @@ ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_S
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
 DAYDREAM = E("MT_DAYDREAM", "") == "1"
-DD2 = E("MT_DD2", "") == "1"                 # replay steps use the second input channel (current input stays on main)
+DD2 = E("MT_DD2", "") == "1"
+REINST = int(E("MT_REINST", 0)); RETA = float(E("MT_RETA", 0.5))   # internal reinstatement at hidden layer REINST                 # replay steps use the second input channel (current input stays on main)
 REPLAY_SET = E("MT_REPLAY_SET", "seen")      # seen: uniform over seen types | rare: hard-coded interesting events
 TEACH_RARE = int(E("MT_TEACH_RARE", 0))      # extra rare batches per real step for the teacher only
 REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
@@ -69,12 +70,13 @@ def run(args):
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
+    Rk = np.zeros((N, KX))   # MT_REINST: teacher code -> layer activity
     W0r = W[0].copy()   # daydream channel weights (DD2), start equal to the main channel's
     Bl = [np.zeros(N) for _ in range(L)]
     Ul = [np.zeros((N, nk)) for _ in range(L)]
     pw = 1.0
     base = 0.0
-    plastic = [l < max(1, L // 2) if PLASTIC == "low" else True for l in range(L)]
+    plastic = [l < max(1, L // 2) if PLASTIC == "low" else (l >= L // 2 if PLASTIC == "high" else True) for l in range(L)]
     accs = []
     seen = np.zeros(16, bool)
     for t in range(STEPS):
@@ -88,11 +90,17 @@ def run(args):
             feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
             x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
             xr = None
+            xev = None
+            if REINST and not real:   # internal reinstatement: the network keeps the current input; the recalled
+                xev, x0 = x0, x_now   # event reaches layer REINST through the learned code -> activity pathway
             if DD2 and not real:   # daydream channel: the replayed event enters a SECOND input channel (own weights);
                 xr, x0 = x0, x_now  # the main channel keeps the current input
             if real:
                 x_now = x0
-            xt = xr if xr is not None else x0   # what the teacher sees (the event whose value it gives)
+            xt = xr if xr is not None else (xev if xev is not None else x0)   # the event whose value the teacher gives
+            if REINST:
+                ur_c = xt @ Wx.T
+                rcode = (ur_c >= np.sort(ur_c, 1)[:, -KXA][:, None]).astype(float)   # the teacher's code of the event
             if arm == "tcode":
                 if CRITIC == "rfx":
                     ux_ = xt @ Wx.T
@@ -112,6 +120,11 @@ def run(args):
                 u = xs[-1] @ W[l].T + bias[l] + (xr @ W0r.T if (l == 0 and xr is not None) else 0.0)
                 us.append(u)
                 xs.append(act(u) + SIG * rng.standard_normal((B, N)))
+                if REINST and l + 1 == REINST:
+                    if real:   # learn the reinstatement pathway: code -> this layer's real activity (delta rule)
+                        Rk += RETA * (xs[-1] - rcode @ Rk.T).T @ rcode / KXA / B
+                    else:      # replay: the layer's activity is the recalled one
+                        xs[-1] = rcode @ Rk.T + SIG * rng.standard_normal((B, N))
             logit = s * (xs[-1] @ wo)
             p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
             a = (rng.random(B) < p).astype(float)
@@ -209,7 +222,7 @@ def run(args):
             learn_w = arm != "frozen" and not phase1
             if learn_w:
                 for l in range(L):
-                    if plastic[l]:
+                    if plastic[l] and (real or not REINST or l >= REINST):   # replay reaches only the layers above
                         W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
                         if l == 0 and xr is not None:
                             W0r += LR * np.einsum("bn,bd->nd", back[0] * dact(us[0]), xr) / B
