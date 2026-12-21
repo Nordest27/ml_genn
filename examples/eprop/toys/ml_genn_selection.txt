@@ -18,3 +18,18 @@ lin, ours (lnormq hidden rule + motor source links, no relay, 1L): 0.90 0.95 0.9
 lin, ours 2L (relay 4, fields value_rule as link source as in lnormq): 0.92 1.00 1.00 1.00 1.00 1.00 (117 Hz; L2 V 2.6 saturated, L1 V 0.07)
 -> minimal ml_genn example learning: ours 1L / 2L. e-prop rates run away (spike cost / input bound don't stop it: likely the cost is gated by e-prop's pseudo-derivative, ~0 far above threshold - not verified). Ours 2L: the top layer saturates.
 Setup errors met: jacobian needs a jacobian_source (headless motor_rule jacobian_source); relay needs a forward target closer to a source for every hidden pop (1L: relay off + relay_channels 1; 2L: fields value_rule jacobian_source).
+
+Rate control on the 2L ours net (lin task, 1 seed, 1M steps unless noted; rate = hidden running avg at the end):
+  untrained (lr 0) default net: 30 Hz  -> learning drives the rate UP (not a wake-up from silence; early log values are EMA warm-up)
+  lnormq local (inhibition 4.96 + feedforward inhibition): untrained 2.7 Hz, trained 0.9 Hz, 0.50 (dead)
+  band 5-20 Hz cost 0.03: 0.87 -> 1.00, 103 Hz (L2 V 2.3); cost 0.1: 0.88 then 0.50, 59 Hz (L2 V 1.5)
+  lnormq local + band 0.03 / 0.1: 0.50, 3-4 Hz (band reward below lo can't lift neurons far below threshold)
+  feedforward inhibition (I -> next layer, incl. I -> fields), scale 3: 0.50, 0.5 Hz; + band 0.03: 0.50, 7.5 Hz
+  feedforward inhibition between hidden layers only (fields conn_i none): 0.50, 0.4 Hz; + band 0.03: 0.50 0.49 0.69 0.77 0.80 0.80, 20 Hz, L2 V 0.27 (first non-saturated learner)
+  inhibition scale 1.5: 0.86 -> 1.00, 133 Hz (L2 V 3.4); + feedforward inhibition: 0.50, 7.6 Hz
+  move_steps 100 (vs 30): 0.84 -> 1.00, 117 Hz (L2 V 3.4): more time per decision does not prevent saturation
+-> every learner without feedforward inhibition saturates L2 (the layer feeding fields/motor); the band cost alone cannot pull saturated or silent neurons (its update is gated by the eligibility, ~0 far from threshold - likely, not verified).
+Rare flip (f0 XOR f3, p3 0.1, 3M steps, saturating 2L net), common/rare accuracy per quarter:
+  plain:          0.96/0.31 0.99/0.46 0.99/0.44 0.99/0.47 (113 Hz)
+  situation code: 0.95/0.35 0.96/0.44 0.99/0.46 0.89/0.49 (53 Hz)
+-> rare cases not learned by either (stay near chance); situation code no help on this net.
