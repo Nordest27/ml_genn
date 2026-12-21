@@ -3430,6 +3430,13 @@ def dump_weights(compiled_net, path, extra=None):
         except Exception:
             continue
         out[c.name] = g
+        for v in ("OptM", "OptS", "OptV"):               # fused optimiser state (same synapse order as g)
+            try:
+                if v in gp.vars:
+                    gp.vars[v].pull_from_device()
+                    out[f"{c.name}__{v}"] = np.asarray(gp.vars[v].values, dtype=np.float32).ravel().copy()
+            except Exception:
+                pass
         try:                                             # sparse: each synapse's pre / post index
             out[f"{c.name}__pre"] = np.asarray(gp.get_sparse_pre_inds(), np.int32)
             out[f"{c.name}__post"] = np.asarray(gp.get_sparse_post_inds(), np.int32)

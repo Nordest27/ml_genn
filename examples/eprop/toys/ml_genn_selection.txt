@@ -96,3 +96,13 @@ NO surrogate, teacher target TdE x trace(z - zbar)    0.48/0.49  (nothing learne
 Momentum note: with TdE fixed at 1 the student's TD(lambda) trace IS heavy-ball momentum (beta = lambda, gain 1/(1-lambda));
 the run that solved flip had lambda 0.93 + AdaBelief beta1 0.99 + the teacher's per-code average. lambda 0 runs all fail flipped.
 Launched: orig config seeds 0-2 with fix_value (old behaviour, value field TdE = 1) vs seeds 0,2 current (luck vs old behaviour).
+
+== 2026-12-21 night: the value field decides it (orig teacher config, last quarter common/flipped) ==
+fix_value (value field TdE = 1, first runs' behaviour): s0 0.89/0.74  s1 0.96/0.94  s2 0.96/0.92   (3/3 learn flipped)
+current (value field keeps its TD error):              s0 0.98/0.44  s1 0.88/0.52  s2 0.96/0.45   (0/3)
+value field frozen (all value_rule terms 0), real TdE:  s0 0.98/0.50  s1 0.99/0.49
+fix_value + value-field link source gain 0:            s0 0.72/0.43  s1 0.63/0.45
+Critic (last quarter, moves csv): fix_value V 16.1 +- 0.6-1.3, |td| 2.4 ; current V 8.9-10.0 +- 2.6-3.3, |td| 5.8-6.9.
+-> with its own TD error the value field's drift/hebb/contrast rule makes the critic noisy (|td| ~3x), the teacher regresses
+   on that noise; with TdE = 1 the field self-organises (unmodulated) and the readout fits a stable value. The value field's
+   link signal (VE = fixed B^V, its value sensitivity) is needed too.
