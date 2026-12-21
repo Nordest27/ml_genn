@@ -133,3 +133,6 @@ TD carrier + value_tde_fixed 1 (no teacher):       s1 0.93/0.85  s2 0.99/0.98  (
 -> the 'teacher beats TD links' claim was 1 seed vs 1 seed; no advantage on flip25. The value-field fix only matters in teacher
    mode (there the value field with real TdE gets noisy). Launched flip10 (p3 0.1) teacher vs TD, seeds 1-2.
 flip10 (p3 0.1), last quarter common/flipped: TD s1 0.95/0.65, s2 1.00/0.71 ; teacher+fix_value s1 0.98/0.90, s2 1.00/0.51 (mixed). Seeds 0, 3 launched.
+flip10 seeds 0,3: TD 0.99/0.45, 0.98/0.59 ; teacher 0.99/0.48, 0.99/0.49.
+flip10 flipped, last quarter, 4 seeds: TD 0.45/0.65/0.71/0.59 = 0.60 +- 0.06 (SE) ; teacher 0.48/0.90/0.51/0.49 = 0.60 +- 0.10.
+-> no difference between teacher and TD carrier on the rarer flip either (one teacher seed solves it, the rest stall ~0.5).
