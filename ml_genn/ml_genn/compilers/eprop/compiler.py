@@ -408,6 +408,7 @@ class EPropCompiler(Compiler):
                  tch_lambda: float = 0.9,
                  tch_signal: str = "pg",
                  tde_fixed_exclude=(),
+                 tde_fixed_only=None,
                  model_extension=None,
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.SPARSE,
@@ -519,6 +520,7 @@ class EPropCompiler(Compiler):
         self.tch_signal = tch_signal                     # what the teacher's target traces (see add_teacher_target)
         self.tch_lambda = tch_lambda                     # teacher target: TdE x trace of PG (decay tch_lambda per step)
         self.tde_fixed, self.tde_fixed_exclude = tde_fixed, set(tde_fixed_exclude or ())   # hidden pops kept on the TD error
+        self.tde_fixed_only = None if tde_fixed_only is None else set(tde_fixed_only)   # None: every pop not excluded
         neuron_logic.TDE_FIXED = tde_fixed               # table teacher: every TdE is this constant (None: the TD error)
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
                                                          # adds raw GeNN groups (e.g. a device-side environment)
@@ -1582,7 +1584,8 @@ StepRec[srI + 2] = PrevVal;
                                or r.relevance_pivot
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
-            if self.tde_fixed is not None and pop.name not in self.tde_fixed_exclude:   # the student: no TD error
+            if (self.tde_fixed is not None and pop.name not in self.tde_fixed_exclude          # the student: no TD error
+                    and (self.tde_fixed_only is None or pop.name in self.tde_fixed_only)):
                 model_copy.append_sim_code(f"TdE = {float(self.tde_fixed)!r};")
             if pop in getattr(self, "_tch_targets", ()):   # a teacher-taught output neuron: its signal becomes the
                 neuron_logic.add_teacher_target(model_copy, self.tch_lambda, self.tch_signal)   # teacher's G (before any PG reader)

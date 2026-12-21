@@ -802,6 +802,11 @@ def build_compiled_network(connectivity_type="fixed"):
         **({"tde_fixed": 1.0, "tde_fixed_exclude": ([] if dict(HP["teacher"] or {}).get("fix_value") else
                                                     [p.name for p in (built.fields or ())[1:] if p is not None])}
            if (HP["table_teacher"] is not None or HP["teacher"]) else {}),
+        # value_tde_fixed x (no teacher): only the value field's hidden rule sees TdE = x (2026-12-21: with its own TD
+        # error the value field's contrast/drift rule made the critic noisy in the teacher runs)
+        **({"tde_fixed": float(HP["value_tde_fixed"]),
+            "tde_fixed_only": [p.name for p in (built.fields or ())[1:] if p is not None]}
+           if (HP["value_tde_fixed"] is not None and not HP["teacher"] and HP["table_teacher"] is None) else {}),
         **({"tch_signal": dict(HP["teacher"]).get("signal", "pg"), "tch_lambda": float(dict(HP["teacher"]).get("lam", 0.9))}
            if HP["teacher"] else {}),
         # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
