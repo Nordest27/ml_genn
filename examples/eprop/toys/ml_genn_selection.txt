@@ -169,3 +169,7 @@ delay-1 + situation links (ctype), last quarter common/flipped: direct+sit s0 0.
 TD+sit s0 0.79/0.21 s1 0.54/0.50 (collapsed late) s2 0.91/0.43 -> context links do not rescue the delay; flipped never learned.
 Likely: the reward for decision k arrives during decision k+1, whose PG trace is also active (lam 0.98 spans both), and the critic
 cannot predict the pending reward from the current input (it depends on the previous action) -> credit confounded between decisions.
+delay-1 + show_previous (last quarter common/flipped): direct+action s1 0.56/0.48 s2 0.71/0.30 ; direct+action_candidate s1 0.58/0.43
+s2 0.53/0.47 ; TD+action_candidate s1 0.57/0.44 s2 0.54/0.46 -> WORSE, even common fails. Likely an input artefact: the previous
+candidate is drawn in the same quadrants (other channels), so the input stage may not separate current from previous features.
+Not a valid test of credit across decisions; would need a separate input region / population for the previous info.
