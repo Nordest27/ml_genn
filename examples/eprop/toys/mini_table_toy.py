@@ -29,6 +29,9 @@ ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_S
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
 DAYDREAM = E("MT_DAYDREAM", "") == "1"
+DD2 = E("MT_DD2", "") == "1"                 # replay steps use the second input channel (current input stays on main)
+REPLAY_SET = E("MT_REPLAY_SET", "seen")      # seen: uniform over seen types | rare: hard-coded interesting events
+TEACH_RARE = int(E("MT_TEACH_RARE", 0))      # extra rare batches per real step for the teacher only
 REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
 RARE_SET = (np.arange(16) & 8) > 0
 PTYPE = np.where(RARE_SET, RARE_W, 1.0); PTYPE = PTYPE / PTYPE.sum()
@@ -66,6 +69,7 @@ def run(args):
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
+    W0r = W[0].copy()   # daydream channel weights (DD2), start equal to the main channel's
     Bl = [np.zeros(N) for _ in range(L)]
     Ul = [np.zeros((N, nk)) for _ in range(L)]
     pw = 1.0
@@ -80,15 +84,21 @@ def run(args):
                 c = rng.choice(16, B, p=PTYPE)
                 seen[np.unique(c)] = True
             else:
-                c = rng.choice(np.nonzero(seen)[0], B)
+                c = rng.choice(np.nonzero(RARE_SET)[0] if REPLAY_SET == "rare" else np.nonzero(seen)[0], B)
             feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
             x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+            xr = None
+            if DD2 and not real:   # daydream channel: the replayed event enters a SECOND input channel (own weights);
+                xr, x0 = x0, x_now  # the main channel keeps the current input
+            if real:
+                x_now = x0
+            xt = xr if xr is not None else x0   # what the teacher sees (the event whose value it gives)
             if arm == "tcode":
                 if CRITIC == "rfx":
-                    ux_ = x0 @ Wx.T
+                    ux_ = xt @ Wx.T
                     cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
                 else:
-                    cv = np.tanh(x0 @ Wq1.T)
+                    cv = np.tanh(xt @ Wq1.T)
             else:
                 cv = code_tab[c] if nk else None
             if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
@@ -99,7 +109,7 @@ def run(args):
             s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
             xs, us = [x0], []
             for l in range(L):
-                u = xs[-1] @ W[l].T + bias[l]
+                u = xs[-1] @ W[l].T + bias[l] + (xr @ W0r.T if (l == 0 and xr is not None) else 0.0)
                 us.append(u)
                 xs.append(act(u) + SIG * rng.standard_normal((B, N)))
             logit = s * (xs[-1] @ wo)
@@ -120,14 +130,14 @@ def run(args):
                     Lc = (a * q1 - p * q1) * (a - p)
                 else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
                     if CRITIC == "rfx":   # general, local teacher: sparse random expansion of the raw input (top-KXA
-                        ux = x0 @ Wx.T                                            # of KX units) + linear Q by the delta rule
+                        ux = xt @ Wx.T                                            # of KX units) + linear Q by the delta rule
                         thr = np.sort(ux, 1)[:, -KXA][:, None]
                         hx = (ux >= thr).astype(float)
                         Qh = hx @ Wqx.T
                     elif CRITIC == "lin":
                         Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
                     else:
-                        hq = np.tanh(x0 @ Wq1.T)
+                        hq = np.tanh(xt @ Wq1.T)
                         Qh = hq @ Wq2.T
                     Lc = (Qh[np.arange(B), a.astype(int)] - (p * Qh[:, 1] + (1 - p) * Qh[:, 0])) * (a - p)
                     if not real:   # replay: the teacher only teaches (no reward, no teacher update)
@@ -139,6 +149,18 @@ def run(args):
                         pass
                     elif CRITIC == "rfx":
                         Wqx += CETA * ec.T @ hx / KXA / B * 4
+                        for _ in range(TEACH_RARE):   # extra rare instances for the TEACHER only (random actions)
+                            cr_ = rng.choice(np.nonzero(RARE_SET)[0], B)
+                            fr_ = ((cr_[:, None] >> np.arange(4)) & 1).astype(float)
+                            xr_ = np.repeat(fr_, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+                            ur_ = xr_ @ Wx.T
+                            hr_ = (ur_ >= np.sort(ur_, 1)[:, -KXA][:, None]).astype(float)
+                            gr_ = (((fr_[:, 0] + fr_[:, 1] + fr_[:, 2]) % 2) > 0) if TASK == "parity3" else ((fr_[:, 0] * fr_[:, 1]) > 0)
+                            ar_ = rng.integers(0, 2, B)
+                            rr_ = ar_ * np.where(gr_, 1.0, -1.0) + RNOISE * rng.standard_normal(B)
+                            Qr_ = hr_ @ Wqx.T
+                            er_ = np.zeros((B, 2)); er_[np.arange(B), ar_] = rr_ - Qr_[np.arange(B), ar_]
+                            Wqx += CETA * er_.T @ hr_ / KXA / B * 4
                     elif CRITIC == "lin":
                         Wq += CETA * ec.T @ ccode[c] / B
                     else:
@@ -189,6 +211,8 @@ def run(args):
                 for l in range(L):
                     if plastic[l]:
                         W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
+                        if l == 0 and xr is not None:
+                            W0r += LR * np.einsum("bn,bd->nd", back[0] * dact(us[0]), xr) / B
     ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
     fe = ((ce[:, None] >> np.arange(4)) & 1).astype(float)
     xe = np.repeat(fe, MF, 1) + 0.1 * rng.standard_normal((4096, D0))
