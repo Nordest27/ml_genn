@@ -31,7 +31,8 @@ K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
 DAYDREAM = E("MT_DAYDREAM", "") == "1"
 DD2 = E("MT_DD2", "") == "1"
 REINST = int(E("MT_REINST", 0)); RETA = float(E("MT_RETA", 0.5))   # internal reinstatement at hidden layer REINST                 # replay steps use the second input channel (current input stays on main)
-REPLAY_SET = E("MT_REPLAY_SET", "seen")      # seen: uniform over seen types | rare: hard-coded interesting events
+REPLAY_SET = E("MT_REPLAY_SET", "seen")      # buffer: prioritised store of events (MT_BUF entries, MT_BUF_PRIO)
+BUF = int(E("MT_BUF", 64)); BUF_PRIO = E("MT_BUF_PRIO", "surprise"); BUF_DECAY = float(E("MT_BUF_DECAY", 0.999))      # seen: uniform over seen types | rare: hard-coded interesting events
 TEACH_RARE = int(E("MT_TEACH_RARE", 0))      # extra rare batches per real step for the teacher only
 REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
 RARE_SET = (np.arange(16) & 8) > 0
@@ -70,6 +71,7 @@ def run(args):
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
+    buf_c = np.zeros(BUF, int); buf_p = np.zeros(BUF); unit_cnt = np.zeros(KX)   # MT_REPLAY_SET buffer
     Rk = np.zeros((N, KX))   # MT_REINST: teacher code -> layer activity
     W0r = W[0].copy()   # daydream channel weights (DD2), start equal to the main channel's
     Bl = [np.zeros(N) for _ in range(L)]
@@ -86,7 +88,10 @@ def run(args):
                 c = rng.choice(16, B, p=PTYPE)
                 seen[np.unique(c)] = True
             else:
-                c = rng.choice(np.nonzero(RARE_SET)[0] if REPLAY_SET == "rare" else np.nonzero(seen)[0], B)
+                if REPLAY_SET == "buffer" and buf_p.sum() > 0:   # prioritised replay from the stored events
+                    c = buf_c[rng.choice(BUF, B, p=buf_p / buf_p.sum())]
+                else:
+                    c = rng.choice(np.nonzero(RARE_SET)[0] if REPLAY_SET == "rare" else np.nonzero(seen)[0], B)
             feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
             x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
             xr = None
@@ -158,6 +163,21 @@ def run(args):
                     r = a * q1 + RNOISE * rng.standard_normal(B)                  # skip: 0 + noise
                     ai = a.astype(int)
                     ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
+                    if real and REPLAY_SET == "buffer" and CRITIC == "rfx":   # store important events (codes; the
+                        if BUF_PRIO == "surprise":                            # type stands in for the code here)
+                            pr = np.abs(ec[np.arange(B), ai])
+                        elif BUF_PRIO == "rarity":   # few past activations of the event's code units (per-unit counts)
+                            pr = 1.0 / np.sqrt(1.0 + (hx @ unit_cnt) / KXA)
+                        elif BUF_PRIO == "disagree":   # the student's action probability vs the teacher's preference
+                            pr = np.abs(Qh[:, 1] - Qh[:, 0]) * np.abs((Qh[:, 1] > Qh[:, 0]) - p)
+                        else:
+                            pr = rng.random(B)
+                        unit_cnt += hx.sum(0)
+                        buf_p *= BUF_DECAY
+                        for b_ in np.argsort(-pr)[:8]:
+                            j_ = int(np.argmin(buf_p))
+                            if pr[b_] > buf_p[j_]:
+                                buf_p[j_], buf_c[j_] = pr[b_], c[b_]
                     if not real:
                         pass
                     elif CRITIC == "rfx":
@@ -241,7 +261,8 @@ def run(args):
     sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
     hit = np.nonzero(sm >= THR)[0]
     t_thr = int(hit[0] + 500) if len(hit) else -1                  # steps of task learning to reach THR (500-step mean)
-    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr, ev
+    rare_frac = float((RARE_SET[buf_c] * buf_p).sum() / max(buf_p.sum(), 1e-9)) if REPLAY_SET == "buffer" else float("nan")
+    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr, ev + (rare_frac,)
 
 
 if __name__ == "__main__":
@@ -264,4 +285,5 @@ if __name__ == "__main__":
         ths = " ".join(str(x) if x >= 0 else "never" for x in th)
         evs = np.array([r[7] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
         print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}   steps to {THR}: {ths}"
-              f"   final eval common {evs[:, 0].mean():.3f} rare {np.nanmean(evs[:, 1]):.3f}")
+              f"   final eval common {evs[:, 0].mean():.3f} rare {np.nanmean(evs[:, 1]):.3f}"
+              f"   buffer rare fraction {np.nanmean(evs[:, 2]) if evs.shape[1] > 2 else float('nan'):.2f}")
