@@ -41,3 +41,5 @@ Follow-ups (2L ours, lin, 1 seed):
   layer 2 frozen (only L1 learns): 0.50, 73 Hz, L2 V 0.84 -> credit through a frozen L2 to L1 does not work here; 2L learning happens in L2
   weight dump (start -> end mean): L2 E->E recurrent 0.023 -> 0.073 (x3), L2 E->I 0.023 -> 0.007 (/3), L2 I->E -0.104 -> -0.082, L1->L2 E 0.115 -> 0.150; L1 E->E 0.023 -> 0.005, input->L1 E 0.009 -> 0.012
   -> L2 saturation = the rule grows L2's recurrent excitation and shrinks its E->I drive: the layer's E/I loop breaks. Next: inhibitory plasticity (plastic_inhibition) on I->E.
+  plastic_inhibition defaults (I->E anti-Hebbian, rate target 10 Hz): 0.81 0.98 0.99 0.98 0.98 0.99, 46 Hz, L1 V -1.16, L2 V 0.84 (NOT saturated) -> first non-saturated 2L learner; seeds 1, 2 running
+  plastic_inhibition eta 1e-4 rate 15: 0.50, 116 Hz, V -3.6 / -1.9 (unstable)
