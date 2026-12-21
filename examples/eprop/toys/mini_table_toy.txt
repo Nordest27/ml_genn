@@ -556,3 +556,30 @@ finished
    its mean-only version kills learning (the input dependence of the credit is the signal). It cannot add what the links lack
    (flipped readout: plain 0.49 with or without). direct ~ table ~ grad at reward noise 0.5; at reward noise 2 (B1) the teacher's
    per-code averaging helps (bp 0.71 vs 0.57, plain 0.71 vs 0.64, wide sd).
+
+== 2026-12-21 night: situation-conditioned links (code K8/2, onehot) x carrier table / direct r(a-p) / grad teacher; hard task flip readout xor23, 8L, links 3x, 3 seeds (B1: 40k steps) ==
+## B64 critic table
+joint table  code    0.49 -> 0.586+-0.023   steps to 0.8: never never never   final eval common 0.601 rare 0.576   bad 0.570 notbad 0.595   buffer rar
+joint table  onehot  0.49 -> 0.951+-0.047   steps to 0.8: 4663 14571 4441   final eval common 0.954 rare 0.958   bad 0.954 notbad 0.957   buffer rare 
+joint table  plain   0.49 -> 0.491+-0.005   steps to 0.8: never never never   final eval common 0.486 rare 0.488   bad 0.498 notbad 0.484   buffer rar
+## B64 critic direct
+joint table  code    0.49 -> 0.593+-0.024   steps to 0.8: never never never   final eval common 0.613 rare 0.577   bad 0.580 notbad 0.599   buffer rar
+joint table  onehot  0.49 -> 0.951+-0.045   steps to 0.8: 3386 14317 4175   final eval common 0.949 rare 0.957   bad 0.952 notbad 0.953   buffer rare 
+joint table  plain   0.49 -> 0.490+-0.005   steps to 0.8: never never never   final eval common 0.481 rare 0.483   bad 0.485 notbad 0.481   buffer rar
+## B64 critic grad
+joint table  code    0.49 -> 0.600+-0.006   steps to 0.8: never never never   final eval common 0.644 rare 0.557   bad 0.568 notbad 0.612   buffer rar
+joint table  onehot  0.49 -> 0.915+-0.056   steps to 0.8: 5266 11081 9014   final eval common 0.954 rare 0.881   bad 0.962 notbad 0.901   buffer rare 
+joint table  plain   0.49 -> 0.490+-0.007   steps to 0.8: never never never   final eval common 0.488 rare 0.483   bad 0.486 notbad 0.485   buffer rar
+## B1 critic table
+joint table  code    0.52 -> 0.544+-0.029   steps to 0.8: never never never   final eval common 0.578 rare 0.505   bad 0.495 notbad 0.557   buffer rar
+joint table  onehot  0.52 -> 0.825+-0.152   steps to 0.8: 5785 11768 never   final eval common 0.829 rare 0.827   bad 0.756 notbad 0.853   buffer rare
+joint table  plain   0.52 -> 0.501+-0.006   steps to 0.8: never never never   final eval common 0.482 rare 0.498   bad 0.491 notbad 0.490   buffer rar
+## B1 critic direct
+joint table  code    0.49 -> 0.591+-0.027   steps to 0.8: never never never   final eval common 0.664 rare 0.541   bad 0.583 notbad 0.610   buffer rar
+joint table  onehot  0.49 -> 0.905+-0.114   steps to 0.8: 9145 25462 7435   final eval common 0.907 rare 0.908   bad 0.911 notbad 0.906   buffer rare 
+joint table  plain   0.49 -> 0.501+-0.017   steps to 0.8: never never never   final eval common 0.504 rare 0.519   bad 0.479 notbad 0.522   buffer rar
+## B1 critic grad
+joint table  code    0.49 -> 0.600+-0.008   steps to 0.8: never never never   final eval common 0.650 rare 0.567   bad 0.569 notbad 0.623   buffer rar
+joint table  onehot  0.49 -> 0.905+-0.085   steps to 0.8: 24543 25319 9020   final eval common 0.913 rare 0.913   bad 0.917 notbad 0.912   buffer rare
+joint table  plain   0.49 -> 0.494+-0.006   steps to 0.8: never never never   final eval common 0.496 rare 0.490   bad 0.524 notbad 0.482   buffer rar
+-> context links + the direct reward-coupled carrier learn as well as with the known table (B64 0.95 = 0.95; online B1 0.91 vs 0.83); the coarse random code fails with every carrier (~0.59).
