@@ -49,3 +49,8 @@ Follow-ups (2L ours, lin, 1 seed):
   synapses onto I fixed (LayerSpec.optimiser_i lr 0, both layers), no other control: 0.82 0.97 0.99 0.99 0.96 0.90, 17 Hz, L1 V -0.49, L2 V 0.09 -> learns, quiet, not saturated (s1, s2 and a 3M run launched)
   fixed I inputs + plastic_inhibition defaults, 3 seeds: 0.86 / 0.49 / 0.50, V -1.4 to -6.5 (over-inhibited: with I inputs fixed the I->E growth is unchecked)
   fixed I inputs, 3 seeds: s0 0.82->0.99->0.90 (17 Hz, L2 V 0.09); s1 0.50 (58 Hz, L2 V 0.74); s2 0.84->1.00 (51 Hz, L2 V 0.91) -> 2/3 learn, no saturation in any seed
+More I neurons (fields shape kept 4; E 108 per layer):
+  hid_i 5 (I 75):            0.74 0.94 0.84 0.99 1.00 1.00, 49 Hz, L1 V 0.81, L2 V 0.96
+  hid_i 6 (I 108):           0.94 1.00 1.00 1.00 1.00 1.00, 106 Hz, L2 V 4.13 (saturated)
+  hid_i 6 + fixed I inputs:  0.94 0.99 0.99 1.00 1.00 1.00, 74 Hz, L2 V 1.63
+  -> more I cells speed learning (0.94 in the first sixth vs 0.74-0.92) but do not by themselves stop L2 saturation (hid_i 6). hid_i 5 seeds 1, 2 and hid_i 5 + fixed I inputs running.
