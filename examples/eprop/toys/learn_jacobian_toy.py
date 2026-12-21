@@ -397,13 +397,19 @@ def run(args):
         dstate = rng_d.random(T.S * T.S) < 0.5
     loss, acc, curve, align = [], [], [], {}
     for t in range(steps):
-        ctx = (t // T.BLOCK) % 2
+        if t == 0:   # TOY_CTX_RANDOM: each block's context drawn at random (else alternating, fully predictable)
+            _nblk = steps // T.BLOCK + 2
+            ctx_seq = (np.random.default_rng(7300 + seed).integers(0, 2, _nblk) if os.environ.get("TOY_CTX_RANDOM", "") == "1"
+                       else np.arange(_nblk) % 2)
+            L_DELAY = int(os.environ.get("TOY_L_DELAY", 0))   # carriers L reach the network L_DELAY steps late
+            Lbuf = __import__("collections").deque(maxlen=L_DELAY + 1)
+        ctx = int(ctx_seq[t // T.BLOCK])
         RO_LAG = int(os.environ.get("TOY_RO_LAG", 0))   # delayed situation: the readout sign follows the context of
-        ctx_ro = (max(t - RO_LAG, 0) // T.BLOCK) % 2     # RO_LAG steps ago (the input shows the current one)
+        ctx_ro = int(ctx_seq[max(t - RO_LAG, 0) // T.BLOCK])   # RO_LAG steps ago (the input shows the current one)
         if FLIPRO:
             net["Wo"] = Wo0 if ctx_ro == 0 else -Wo0
         if arm == "fblx":
-            Bfb = Bctx[ctx_ro]
+            Bfb = Bctx[int(ctx_seq[max(t - L_DELAY, 0) // T.BLOCK]) if L_DELAY else ctx_ro]   # oracle: the carriers' context
         a, pnew, znew = T.step(net, z, ctx, rng)
         if fbl and DHAT.lstrip("x") in ("learn", "learnsign", "mlearn", "mlearnsign"):
             if t == 0:
@@ -542,6 +548,9 @@ def run(args):
                 Lall = np.concatenate([errT, sp_w * eh], 1)
             if CBIAS:
                 Lall = np.concatenate([Lall, np.ones((B, 1))], 1)
+            if L_DELAY:   # delayed carriers: everything else (flip effects, eligibility, features) is current
+                Lbuf.append(Lall.copy())
+                Lall = Lbuf[0] if len(Lbuf) == L_DELAY + 1 else np.zeros_like(Lall)
             if L_PULSE < 1.0:   # snake-like pulsed carriers: present on a random fraction of steps (rescaled by 1/p)
                 Lall = Lall * ((rng_pulse.random((B, 1)) < L_PULSE) / L_PULSE)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
