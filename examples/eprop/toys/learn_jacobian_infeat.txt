@@ -57,3 +57,6 @@ flipped U eta 0.01: 4L 0.106 (oracle 0.099), 8L 0.213; U eta 0.1: 4L 0.166, 8L 0
 far. Testing per-feature instantaneous damping (TOY_U_FINST: / (1 + F_f^2)).
 Local norm + per-feature instantaneous damping (TOY_U_FINST: U_f step / ((<L^2> + L^2)(1 + F_f^2)), all synapse/compartment
 local), 8L flipped low: U eta 0.01 0.215, 0.03 0.202, 0.1 0.158+-0.014 = oracle 0.158 (NLMS 0.157). The 8L gain is back.
+Same fully local version, U eta 0.1: flipped 4L 0.100 (oracle 0.099), 8L 0.158; normal 4L 0.101 (plain 0.103), 8L 0.157+-0.015
+(plain 0.169+-0.013). U eta 0.03 4L flipped 0.101. => all-local input-conditioned links: oracle on the flipped task at 4L and
+8L, no harm (maybe a small gain at 8L) on the normal task.

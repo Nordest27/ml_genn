@@ -1386,7 +1386,7 @@ StepRec[srI + 2] = PrevVal;
                 nf = len(r_in.jacobian_in_taus) * (2 if r_in.jacobian_in_feat == "ei" else 1)
                 eff = "g + " + " + ".join(f"U{f} * JacFs{f}_post" for f in range(nf))
                 ln = bool(r_in.jacobian_local_norm)
-                upd = "\n".join((f"U{f} += EtaU * jerr * JacFs{f}_post;" if ln else
+                upd = "\n".join((f"U{f} += EtaU * jerr * JacFs{f}_post / (1.0 + JacFs{f}_post * JacFs{f}_post);" if ln else
                                   f"U{f} += EtaU * jerr * JacFs{f}_post / (JacFn_post + 1e-6);") for f in range(nf))
                 return WeightUpdateModel(
                     model={"params": [("Eta", "scalar"), ("EtaU", "scalar")],
