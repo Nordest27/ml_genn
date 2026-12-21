@@ -396,7 +396,7 @@ def add_hidden_feedback_code(model_copy):
     )
 
 
-def add_teacher_target(model_copy, lam, signal="pg", direct=False):
+def add_teacher_target(model_copy, lam, signal="pg", direct=False, direct_sign=1.0):
     """Teacher-taught output neuron (user 2026-12-21): the teacher's synapses (code units -> this neuron) deliver
     G = sum g Xtr into ISynTch and learn by the delta rule toward TchT = (transported TD error) x (trace of this
     neuron's own signal, decay lam). The neuron then learns from G alone: PG = G (with TdE fixed at 1 by the
@@ -427,7 +427,7 @@ def add_teacher_target(model_copy, lam, signal="pg", direct=False):
     # direct (user 2026-12-21, the teacher's control): the neuron learns from its target itself, PG = TdE x trace(PG) -
     # the reward-weighted output error as the link source (relevance to the reward by the chain rule), no regression
     code = (f"TchPGTr = {float(lam)!r} * TchPGTr + {sig}; TchT = ISynTdE * TchPGTr; TchG = ISynTch; "
-            + ("PG = TchT;" if direct else "PG = TchG;"))
+            + ((f"PG = {float(direct_sign)!r} * TchT;" if direct_sign != 1.0 else "PG = TchT;") if direct else "PG = TchG;"))
     if signal != "pg":
         code = "{ " + pre + " TchZ = 0.0; " + code + " }"
     model_copy.append_sim_code(code)

@@ -356,6 +356,7 @@ class TeacherSpec:
                                      # noise (no surrogate); "contrast" z - zbar (activity deviation, no noise model)
     lam: float = 0.9                 # decay of that trace per step
     direct: bool = False             # control: the motor neurons learn from TdE x trace(PG) itself (no regression on the code)
+    direct_sign: float = 1.0         # diagnostic: sign of the direct source
     fix_value: bool = False          # the value field also gets TdE = 1 (the first teacher runs' behaviour; read by run.py)
 
 

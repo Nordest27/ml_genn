@@ -808,7 +808,8 @@ def build_compiled_network(connectivity_type="fixed"):
             "tde_fixed_only": [p.name for p in (built.fields or ())[1:] if p is not None]}
            if (HP["value_tde_fixed"] is not None and not HP["teacher"] and HP["table_teacher"] is None) else {}),
         **({"tch_signal": dict(HP["teacher"]).get("signal", "pg"), "tch_lambda": float(dict(HP["teacher"]).get("lam", 0.9)),
-            "tch_direct": bool(dict(HP["teacher"]).get("direct", False))}
+            "tch_direct": bool(dict(HP["teacher"]).get("direct", False)),
+            "tch_direct_sign": float(dict(HP["teacher"]).get("direct_sign", 1.0))}
            if HP["teacher"] else {}),
         # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
         # longer runs keep time in double precision (the model stays float32)
