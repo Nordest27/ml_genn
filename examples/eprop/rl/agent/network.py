@@ -351,6 +351,10 @@ class TeacherSpec:
     eta: float = 1e-3                # teacher synapse rate
     links_k: int = 0                 # situation channels from the code into the hidden populations (0: none)
     links_p: float = 0.1
+    signal: str = "pg"               # the teacher's target per motor neuron, TdE x trace(signal): "pg" the surrogate
+                                     # PG; "bern" the exact spike score (z - p) phi / (sigma p (1 - p)) of its own soma
+                                     # noise (no surrogate); "contrast" z - zbar (activity deviation, no noise model)
+    lam: float = 0.9                 # decay of that trace per step
 
 
 @dataclass

@@ -396,17 +396,38 @@ def add_hidden_feedback_code(model_copy):
     )
 
 
-def add_teacher_target(model_copy, lam):
+def add_teacher_target(model_copy, lam, signal="pg"):
     """Teacher-taught output neuron (user 2026-12-21): the teacher's synapses (code units -> this neuron) deliver
     G = sum g Xtr into ISynTch and learn by the delta rule toward TchT = (transported TD error) x (trace of this
-    neuron's own PG, decay lam) - the signal it would have learned from. The neuron then learns from G alone: PG = G
-    (with TdE fixed at 1 by the compiler's tde_fixed), so its update and the feedback links it sources depend on the
-    current code, not on when a reward arrived."""
+    neuron's own signal, decay lam). The neuron then learns from G alone: PG = G (with TdE fixed at 1 by the
+    compiler's tde_fixed), so its update and the feedback links it sources depend on the current code, not on when
+    a reward arrived.
+    signal "pg": the surrogate's PG. Without a surrogate (user 2026-12-21: "drop the surrogate"):
+    "bern": the exact score of the neuron's last spike under its own soma noise, (z - p) BernG, BernG = phi(m) /
+    (NoiseAmp p (1 - p)), p from the pre-noise margin (needs add_bernoulli_score after this code: BernP / BernG read
+    here are still the previous step's, the step z was decided in); "contrast": z - zbar (activity deviation, zbar a
+    running mean, decay 0.999) - no noise model."""
     model_copy.add_additional_input_var("ISynTch", "scalar", 0.0)
     for v in ("TchG", "TchT", "TchPGTr"):
         model_copy.add_var(v, "scalar", 0.0)
-    model_copy.append_sim_code(f"TchPGTr = {float(lam)!r} * TchPGTr + PG; TchT = ISynTdE * TchPGTr; "
-                               "TchG = ISynTch; PG = TchG;")
+    if signal == "pg":
+        sig = "PG"
+    else:
+        model_copy.add_var("TchZ", "scalar", 0.0)
+        model_copy.append_reset_code("TchZ = 1.0;")
+        if signal == "bern":
+            sig = "tchS"
+            pre = "const scalar tchS = (TchZ - BernP) * BernG;"
+        elif signal == "contrast":
+            model_copy.add_var("TchZBar", "scalar", 0.0)
+            sig = "tchS"
+            pre = "const scalar tchS = TchZ - TchZBar; TchZBar = 0.999 * TchZBar + 0.001 * TchZ;"
+        else:
+            raise ValueError(f"teacher signal must be 'pg', 'bern' or 'contrast', not {signal!r}")
+    code = (f"TchPGTr = {float(lam)!r} * TchPGTr + {sig}; TchT = ISynTdE * TchPGTr; TchG = ISynTch; PG = TchG;")
+    if signal != "pg":
+        code = "{ " + pre + " TchZ = 0.0; " + code + " }"
+    model_copy.append_sim_code(code)
 
 
 def add_hidden_rl_input_refs(model_copy, backprop=False):

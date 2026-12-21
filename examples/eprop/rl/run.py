@@ -800,6 +800,8 @@ def build_compiled_network(connectivity_type="fixed"):
         **({"policy_pg_input": True} if pg_input else {}),
         **({"tde_fixed": 1.0, "tde_fixed_exclude": [p.name for p in (built.fields or ())[1:] if p is not None]}
            if (HP["table_teacher"] is not None or HP["teacher"]) else {}),
+        **({"tch_signal": dict(HP["teacher"]).get("signal", "pg"), "tch_lambda": float(dict(HP["teacher"]).get("lam", 0.9))}
+           if HP["teacher"] else {}),
         # a float32 clock stops advancing at 2^24 steps (16.8M; max_timesteps counts GeNN steps, drains included):
         # longer runs keep time in double precision (the model stays float32)
         **({"time_precision": "double"} if float(HP["max_timesteps"]) > 16e6 else {}),
@@ -3437,6 +3439,16 @@ def dump_weights(compiled_net, path, extra=None):
         if "Kappa" in npop.vars:
             npop.vars["Kappa"].pull_from_device()
             out[f"Kappa_{labels.get(pop, pop.name)}"] = np.asarray(npop.vars["Kappa"].values, dtype=np.float32).ravel().copy()
+    # optimiser state per synapse (2026-12-21, "do we already have momentum?"): M (momentum) and S (AdaBelief's
+    # belief variance EMA[(g - M)^2]) or V (Adam's EMA[g^2]), keyed by the custom update's name
+    for name, cu in getattr(compiled_net.genn_model, "custom_updates", {}).items():
+        for v in ("M", "S", "V"):
+            try:
+                if v in cu.vars:
+                    cu.vars[v].pull_from_device()
+                    out[f"opt__{name}__{v}"] = np.asarray(cu.vars[v].values, dtype=np.float32).ravel().copy()
+            except Exception:
+                pass
     out.update(extra or {})
     np.savez_compressed(path, **out, meta=np.array(meta, dtype=object), allow_pickle=True)
 
