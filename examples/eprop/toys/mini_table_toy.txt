@@ -295,3 +295,21 @@ joint table onehot 0.49 -> 0.978+-0.007 steps to 0.8: 13465 8297 3303
 joint table code 0.49 -> 0.929+-0.052 steps to 0.8: 9755 14717 3149
 joint table onehot 0.50 -> 0.927+-0.049 steps to 0.8: 13316 7280 3738
 -> online works with faster links: known table 3x links 0.95-0.98 (all seeds reach 0.8) vs 0.75-0.83 at 1x; slowing the hidden weights instead does not help. Learned linear teacher online: 0.93 at 10x links (all seeds reach 0.8), below pathway-first 0.98; a faster teacher does not help.
+
+General teacher (online, links 3x, hard task 8L, 3 seeds): rfx = sparse random expansion of the raw input (KX units, KXA active) + delta-rule Q; mlp = backprop Q net; tcode = the student's links conditioned on the teacher's own representation (no domain code):
+## teacher rfx KX 256 KXA 16
+joint table bp 0.49 -> 0.930+-0.076 steps to 0.8: 3332 19474 5617
+joint table onehot 0.49 -> 0.893+-0.117 steps to 0.8: 6046 never 6655
+joint table plain 0.49 -> 0.490+-0.008 steps to 0.8: never never never
+joint table tcode 0.49 -> 0.890+-0.056 steps to 0.8: 12747 19548 6695
+## teacher rfx KX 1024 KXA 32
+joint table bp 0.49 -> 0.945+-0.063 steps to 0.8: 2851 12640 4330
+joint table onehot 0.49 -> 0.901+-0.111 steps to 0.8: 5148 never 6887
+joint table plain 0.49 -> 0.492+-0.004 steps to 0.8: never never never
+joint table tcode 0.49 -> 0.902+-0.111 steps to 0.8: 3371 never 5511
+## teacher mlp KX 0 KXA 0
+joint table bp 0.49 -> 0.889+-0.096 steps to 0.8: 3278 never 2849
+joint table onehot 0.49 -> 0.871+-0.101 steps to 0.8: 4836 never 5258
+joint table plain 0.49 -> 0.508+-0.012 steps to 0.8: never never never
+joint table tcode 0.49 -> 0.790+-0.140 steps to 0.8: 6659 never 13856
+-> a general local teacher (random sparse expansion + delta rule) works online with its own representation as the student's code: 0.89-0.90 vs bp 0.93-0.95 with the same teacher, plain 0.49. Bigger expansion: faster on 2 seeds, seed 1 fails for every student except bp (teacher-limited). Backprop MLP teacher is worse (its hidden code 0.79): a learned dense code shifts while the student uses it.
