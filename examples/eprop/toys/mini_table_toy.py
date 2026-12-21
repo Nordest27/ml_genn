@@ -28,6 +28,7 @@ L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000));
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+KX = int(E("MT_KX", 256)); KXA = int(E("MT_KXA", 16))   # rfx teacher: expansion size / active units
 CRITIC = E("MT_CRITIC", "table"); CCODE = E("MT_CCODE", "onehot"); CETA = float(E("MT_CETA", 0.05))
 RNOISE = float(E("MT_RNOISE", 0.5))   # critic: table (known) | lin (delta rule on the code) | mlp (backprop on the input)
 PH2_SCALE = float(E("MT_PH2_SCALE", 0.0)); THR = float(E("MT_THR", 0.8))
@@ -54,10 +55,13 @@ def run(args):
              "onehot": np.eye(16), "feat": ((np.arange(16)[:, None] >> np.arange(4)) & 1).astype(float)}
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
+    if arm == "tcode":   # the teacher's own representation is the shared code (rfx: sparse expansion; mlp: hidden)
+        nk = KX if CRITIC == "rfx" else 32
     ccode = (np.eye(16) if CCODE == "onehot" else
              np.array([np.isin(np.arange(K), rng.choice(K, KACT, replace=False)).astype(float) for _ in range(16)]))
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
+    Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
     Bl = [np.zeros(N) for _ in range(L)]
     Ul = [np.zeros((N, nk)) for _ in range(L)]
     pw = 1.0
@@ -68,6 +72,14 @@ def run(args):
         c = rng.integers(0, 16, B)
         feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
         x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+        if arm == "tcode":
+            if CRITIC == "rfx":
+                ux_ = x0 @ Wx.T
+                cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
+            else:
+                cv = np.tanh(x0 @ Wq1.T)
+        else:
+            cv = code_tab[c] if nk else None
         if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
             good = ((feat[:, 0] + feat[:, 1] + feat[:, 2]) % 2) > 0
         else:
@@ -95,7 +107,12 @@ def run(args):
             if CRITIC == "table":
                 Lc = (a * q1 - p * q1) * (a - p)
             else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
-                if CRITIC == "lin":
+                if CRITIC == "rfx":   # general, local teacher: sparse random expansion of the raw input (top-KXA
+                    ux = x0 @ Wx.T                                            # of KX units) + linear Q by the delta rule
+                    thr = np.sort(ux, 1)[:, -KXA][:, None]
+                    hx = (ux >= thr).astype(float)
+                    Qh = hx @ Wqx.T
+                elif CRITIC == "lin":
                     Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
                 else:
                     hq = np.tanh(x0 @ Wq1.T)
@@ -104,7 +121,9 @@ def run(args):
                 r = a * q1 + RNOISE * rng.standard_normal(B)                  # skip: 0 + noise
                 ai = a.astype(int)
                 ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
-                if CRITIC == "lin":
+                if CRITIC == "rfx":
+                    Wqx += CETA * ec.T @ hx / KXA / B * 4
+                elif CRITIC == "lin":
                     Wq += CETA * ec.T @ ccode[c] / B
                 else:
                     gh = (ec @ Wq2) * (1 - hq * hq)
@@ -119,7 +138,7 @@ def run(args):
         elif arm != "frozen":
             C = [None] * L
             for l in range(L):
-                g = Bl[l][None] + (code_tab[c] @ Ul[l].T if nk else 0.0)
+                g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
                 C[l] = g * Lc[:, None]
             for l in range(L - 2, -1, -1):
                 back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
@@ -131,7 +150,7 @@ def run(args):
                     e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
                     Bl[l] += link_on * ETA_B * e.mean(0)
                     if nk:
-                        Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, code_tab[c]) / B
+                        Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
         learn_w = arm != "frozen" and not phase1
         if learn_w:
             for l in range(L):
