@@ -378,3 +378,26 @@ joint table bp 0.50 -> 0.887+-0.118 steps to 0.8: 1552 1893 never final eval com
 joint table onehot 0.49 -> 0.941+-0.009 steps to 0.8: 2575 2924 3321 final eval common 0.985 rare 0.499
 joint table tcode 0.49 -> 0.938+-0.011 steps to 0.8: 2872 2589 3534 final eval common 0.979 rare 0.530
 -> a better teacher alone does not fix rare types for pathway students (0.66 vs 0.63; bp 0.81); teacher + reinstated replay does (0.90-0.91); second-channel replay does NOT transfer for pathway students and hurts (0.45-0.53; bp 0.81): the channel's activity differs from what real rare inputs evoke.
+
+Internal reinstatement (MT_REINST k: learned teacher-code -> layer-k activity pathway, delta rule on real steps; replay of rare events sets layer k, only layers >= k learn on replay), ALL layers plastic, hard task 8L, teacher rfx + 3 teacher-only rare batches, 3 seeds:
+## none replay 0 reinst 0
+joint table bp 0.50 -> 0.740+-0.011 steps to 0.8: never never never final eval common 0.754 rare 0.659
+joint table onehot 0.49 -> 0.875+-0.094 steps to 0.8: 5998 16861 never final eval common 0.909 rare 0.584
+joint table tcode 0.49 -> 0.963+-0.011 steps to 0.8: 8291 1972 2071 final eval common 0.994 rare 0.661
+## main replay 1 reinst 0
+joint table bp 0.49 -> 0.912+-0.118 steps to 0.8: never 4148 1865 final eval common 0.911 rare 0.912
+joint table onehot 0.49 -> 0.753+-0.191 steps to 0.8: never never 3409 final eval common 0.748 rare 0.824
+joint table tcode 0.49 -> 0.753+-0.192 steps to 0.8: never never 3308 final eval common 0.749 rare 0.825
+## L2 replay 1 reinst 2
+joint table bp 0.49 -> 0.985+-0.010 steps to 0.8: 3178 2536 2062 final eval common 0.993 rare 0.908
+joint table onehot 0.49 -> 0.903+-0.112 steps to 0.8: never 9507 2963 final eval common 0.908 rare 0.896
+joint table tcode 0.49 -> 0.903+-0.125 steps to 0.8: 4198 never 2353 final eval common 0.919 rare 0.825
+## L4 replay 1 reinst 4
+joint table bp 0.50 -> 0.926+-0.048 steps to 0.8: 14007 2616 2711 final eval common 0.959 rare 0.660
+joint table onehot 0.49 -> 0.818+-0.118 steps to 0.8: never never 3224 final eval common 0.831 rare 0.730
+joint table tcode 0.49 -> 0.879+-0.108 steps to 0.8: 8870 never 5644 final eval common 0.900 rare 0.627
+## L6 replay 1 reinst 6
+joint table bp 0.50 -> 0.955+-0.030 steps to 0.8: 9819 1635 3115 final eval common 0.997 rare 0.817 buffer rare fraction nan
+joint table onehot 0.49 -> 0.883+-0.099 steps to 0.8: never 6063 3815 final eval common 0.914 rare 0.621 buffer rare fraction nan
+joint table tcode 0.49 -> 0.941+-0.017 steps to 0.8: 9580 4667 4015 final eval common 0.974 rare 0.555 buffer rare fraction nan
+-> reinstating at layer 2 works: rare 0.83-0.90 with common 0.91-0.92 (no replay: rare 0.58-0.66); deeper (layer 4, 6) gives little or nothing for rare types (0.56-0.73): the layers below must learn the rare cases. With all layers plastic, main-channel replay of only rare events destabilised 2 of 3 seeds (common 0.75).
