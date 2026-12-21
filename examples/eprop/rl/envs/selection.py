@@ -26,12 +26,18 @@ class SelectionEnv:
 
     def __init__(self, wait_inc, inp_shape, n_candidates=8, features=4, required=(0, 1), p=0.5, good_reward=1.0,
                  bad_reward=-1.0, none_reward=0.0, noise=0.05, seed=None, switch_moves=None, required_after=((2, 3),),
-                 commit_types=None, skip_types=None, table_reward=1.0, reward_delay=0):
+                 commit_types=None, skip_types=None, table_reward=1.0, reward_delay=0, show_previous=None):
         self.table = None if commit_types is None and skip_types is None else (
             {int(t) for t in (commit_types or ())}, {int(t) for t in (skip_types or ())})
         self.table_reward = float(table_reward)
         self.reward_delay = int(reward_delay)              # table mode: a decision's reward is paid reward_delay decisions
         self.reward_queue = []                             # later (other decisions in between); the rest at the episode end
+        # show_previous (2026-12-21, for reward_delay): "action" - an efference copy of the last action (commit) drawn in
+        # channels the features do not use; "action_candidate" - also the last candidate's features (full information)
+        if show_previous not in (None, "action", "action_candidate"):
+            raise ValueError("selection: show_previous must be None, 'action' or 'action_candidate'")
+        self.show_previous = show_previous
+        self.prev_action, self.prev_present = None, None
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         self.inp_shape = tuple(inp_shape)
         self.n_candidates, self.features, self.noise = int(n_candidates), int(features), float(noise)
@@ -56,12 +62,26 @@ class SelectionEnv:
         for j in range(self.features):
             y0, x0 = (j // side) * rh, (j % side) * rw
             self.patterns[j, y0:y0 + rh, x0:x0 + rw, j % c] = pattern_rng.random((rh, rw)) < 0.5
+        # previous-candidate patterns (feature j in quadrant j, channel (j + 1) mod c) and the last-commit pattern
+        # (quadrant 0, channel 2 mod c): channels the current features do not use when c >= 3
+        self.prev_patterns = np.zeros((self.features, h, w, c))
+        for j in range(self.features):
+            y0, x0 = (j // side) * rh, (j % side) * rw
+            self.prev_patterns[j, y0:y0 + rh, x0:x0 + rw, (j + 1) % c] = pattern_rng.random((rh, rw)) < 0.5
+        self.commit_pattern = np.zeros((h, w, c))
+        self.commit_pattern[0:rh, 0:rw, 2 % c] = pattern_rng.random((rh, rw)) < 0.5
         self.snake, self.done, self.index, self.present, self.obs = [None], False, 0, None, None
         self.won = False
 
     def _draw(self):
         self.present = self.rng.random(self.features) < self.p
-        frame = np.clip(self.patterns[self.present].sum(axis=0), 0.0, 1.0)
+        frame = self.patterns[self.present].sum(axis=0)
+        if self.show_previous is not None and self.prev_action is not None:
+            if self.prev_action == 0:
+                frame = frame + self.commit_pattern
+            if self.show_previous == "action_candidate":
+                frame = frame + self.prev_patterns[self.prev_present].sum(axis=0)
+        frame = np.clip(frame, 0.0, 1.0)
         flips = self.rng.random(frame.shape) < self.noise
         self.obs = np.where(flips, 1.0 - frame, frame)
 
@@ -78,6 +98,7 @@ class SelectionEnv:
     def reset(self):
         self.snake, self.done, self.index = [None], False, 0
         self.reward_queue = []
+        self.prev_action, self.prev_present = None, None
         self.wait_count = self.wait_inc
         self._draw()
         return self.obs
@@ -96,6 +117,7 @@ class SelectionEnv:
         self.moves += 1
         if self.table is not None:                         # contingency table: reward by (type, action), no early end
             hit = self.ctype in self.table[0 if int(action) == 0 else 1]
+            self.prev_action, self.prev_present = int(action), self.present.copy()
             self.index += 1
             self.done = self.index >= self.n_candidates
             if not self.done:
