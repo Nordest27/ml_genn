@@ -28,6 +28,9 @@ L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000));
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
 B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05 * float(E("MT_ETA_SCALE", 1)); ETA_U = 0.2 * float(E("MT_ETA_SCALE", 1))
 K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))
+REPLAY = int(E("MT_REPLAY", 0)); RARE_W = float(E("MT_RARE_W", 1.0))   # rare types: feature 3 present, weight RARE_W
+RARE_SET = (np.arange(16) & 8) > 0
+PTYPE = np.where(RARE_SET, RARE_W, 1.0); PTYPE = PTYPE / PTYPE.sum()
 KX = int(E("MT_KX", 256)); KXA = int(E("MT_KXA", 16))   # rfx teacher: expansion size / active units
 CRITIC = E("MT_CRITIC", "table"); CCODE = E("MT_CCODE", "onehot"); CETA = float(E("MT_CETA", 0.05))
 RNOISE = float(E("MT_RNOISE", 0.5))   # critic: table (known) | lin (delta rule on the code) | mlp (backprop on the input)
@@ -68,100 +71,122 @@ def run(args):
     base = 0.0
     plastic = [l < max(1, L // 2) if PLASTIC == "low" else True for l in range(L)]
     accs = []
+    seen = np.zeros(16, bool)
     for t in range(STEPS):
-        c = rng.integers(0, 16, B)
-        feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
-        x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
-        if arm == "tcode":
-            if CRITIC == "rfx":
-                ux_ = x0 @ Wx.T
-                cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
+        for rep in range(1 + REPLAY):   # MT_REPLAY extra steps per real step: a past type re-evoked uniformly over the
+            real = rep == 0               # types seen so far, its input regenerated, the teacher's values as the signal
+            if real:
+                c = rng.choice(16, B, p=PTYPE)
+                seen[np.unique(c)] = True
             else:
-                cv = np.tanh(x0 @ Wq1.T)
-        else:
-            cv = code_tab[c] if nk else None
-        if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
-            good = ((feat[:, 0] + feat[:, 1] + feat[:, 2]) % 2) > 0
-        else:
-            good = (feat[:, 0] * feat[:, 1]) > 0
-        fl = (feat[:, 2] != feat[:, 3]) if FLIPRULE == "xor23" else (feat[:, 3] > 0)   # xor23: not linear in the bits
-        s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
-        xs, us = [x0], []
-        for l in range(L):
-            u = xs[-1] @ W[l].T + bias[l]
-            us.append(u)
-            xs.append(act(u) + SIG * rng.standard_normal((B, N)))
-        logit = s * (xs[-1] @ wo)
-        p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
-        a = (rng.random(B) < p).astype(float)
-        q1 = np.where(good, 1.0, -1.0)
-        accs.append(float(((p > 0.5) == good).mean()))
-        phase1 = mode == "two" and t < PH1
-        if phase1 and car == "reward":
-            r = a * q1 + 0.5 * rng.standard_normal(B)
-            Lc = (r - base) * (a - p)
-            base += 0.01 * (r.mean() - base)
-        elif phase1 and car == "random":
-            Lc = rng.standard_normal(B)
-        else:
-            if CRITIC == "table":
-                Lc = (a * q1 - p * q1) * (a - p)
-            else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
-                if CRITIC == "rfx":   # general, local teacher: sparse random expansion of the raw input (top-KXA
-                    ux = x0 @ Wx.T                                            # of KX units) + linear Q by the delta rule
-                    thr = np.sort(ux, 1)[:, -KXA][:, None]
-                    hx = (ux >= thr).astype(float)
-                    Qh = hx @ Wqx.T
-                elif CRITIC == "lin":
-                    Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
-                else:
-                    hq = np.tanh(x0 @ Wq1.T)
-                    Qh = hq @ Wq2.T
-                Lc = (Qh[np.arange(B), a.astype(int)] - (p * Qh[:, 1] + (1 - p) * Qh[:, 0])) * (a - p)
-                r = a * q1 + RNOISE * rng.standard_normal(B)                  # skip: 0 + noise
-                ai = a.astype(int)
-                ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
+                c = rng.choice(np.nonzero(seen)[0], B)
+            feat = ((c[:, None] >> np.arange(4)) & 1).astype(float)
+            x0 = np.repeat(feat, MF, 1) + 0.1 * rng.standard_normal((B, D0))
+            if arm == "tcode":
                 if CRITIC == "rfx":
-                    Wqx += CETA * ec.T @ hx / KXA / B * 4
-                elif CRITIC == "lin":
-                    Wq += CETA * ec.T @ ccode[c] / B
+                    ux_ = x0 @ Wx.T
+                    cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
                 else:
-                    gh = (ec @ Wq2) * (1 - hq * hq)
-                    Wq2 += CETA * ec.T @ hq / B
-                    Wq1 += CETA * gh.T @ x0 / B
-        # credit
-        back = [None] * L
-        back[L - 1] = (s * Lc)[:, None] * wo[None]
-        if arm == "bp":
-            for l in range(L - 2, -1, -1):
-                back[l] = (back[l + 1] * dact(us[l + 1])) @ W[l + 1]
-        elif arm != "frozen":
-            C = [None] * L
+                    cv = np.tanh(x0 @ Wq1.T)
+            else:
+                cv = code_tab[c] if nk else None
+            if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
+                good = ((feat[:, 0] + feat[:, 1] + feat[:, 2]) % 2) > 0
+            else:
+                good = (feat[:, 0] * feat[:, 1]) > 0
+            fl = (feat[:, 2] != feat[:, 3]) if FLIPRULE == "xor23" else (feat[:, 3] > 0)   # xor23: not linear in the bits
+            s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
+            xs, us = [x0], []
             for l in range(L):
-                g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
-                C[l] = g * Lc[:, None]
-            for l in range(L - 2, -1, -1):
-                back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
-            link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
-            if link_on:
-                pw += 0.001 * ((Lc ** 2).mean() - pw)
-                nrm = pw + Lc ** 2 + 1e-6
+                u = xs[-1] @ W[l].T + bias[l]
+                us.append(u)
+                xs.append(act(u) + SIG * rng.standard_normal((B, N)))
+            logit = s * (xs[-1] @ wo)
+            p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
+            a = (rng.random(B) < p).astype(float)
+            q1 = np.where(good, 1.0, -1.0)
+            if real:
+                accs.append(float(((p > 0.5) == good).mean()))
+            phase1 = mode == "two" and t < PH1
+            if phase1 and car == "reward":
+                r = a * q1 + 0.5 * rng.standard_normal(B)
+                Lc = (r - base) * (a - p)
+                base += 0.01 * (r.mean() - base)
+            elif phase1 and car == "random":
+                Lc = rng.standard_normal(B)
+            else:
+                if CRITIC == "table":
+                    Lc = (a * q1 - p * q1) * (a - p)
+                else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
+                    if CRITIC == "rfx":   # general, local teacher: sparse random expansion of the raw input (top-KXA
+                        ux = x0 @ Wx.T                                            # of KX units) + linear Q by the delta rule
+                        thr = np.sort(ux, 1)[:, -KXA][:, None]
+                        hx = (ux >= thr).astype(float)
+                        Qh = hx @ Wqx.T
+                    elif CRITIC == "lin":
+                        Qh = ccode[c] @ Wq.T                                      # (B, 2): [skip, commit]
+                    else:
+                        hq = np.tanh(x0 @ Wq1.T)
+                        Qh = hq @ Wq2.T
+                    Lc = (Qh[np.arange(B), a.astype(int)] - (p * Qh[:, 1] + (1 - p) * Qh[:, 0])) * (a - p)
+                    if not real:   # replay: the teacher only teaches (no reward, no teacher update)
+                        Qh = Qh * 1.0
+                    r = a * q1 + RNOISE * rng.standard_normal(B)                  # skip: 0 + noise
+                    ai = a.astype(int)
+                    ec = np.zeros((B, 2)); ec[np.arange(B), ai] = r - Qh[np.arange(B), ai]   # taken action only
+                    if not real:
+                        pass
+                    elif CRITIC == "rfx":
+                        Wqx += CETA * ec.T @ hx / KXA / B * 4
+                    elif CRITIC == "lin":
+                        Wq += CETA * ec.T @ ccode[c] / B
+                    else:
+                        gh = (ec @ Wq2) * (1 - hq * hq)
+                        Wq2 += CETA * ec.T @ hq / B
+                        Wq1 += CETA * gh.T @ x0 / B
+            # credit
+            back = [None] * L
+            back[L - 1] = (s * Lc)[:, None] * wo[None]
+            if arm == "bp":
+                for l in range(L - 2, -1, -1):
+                    back[l] = (back[l + 1] * dact(us[l + 1])) @ W[l + 1]
+            elif arm != "frozen":
+                C = [None] * L
                 for l in range(L):
-                    e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
-                    Bl[l] += link_on * ETA_B * e.mean(0)
-                    if nk:
-                        Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
-        learn_w = arm != "frozen" and not phase1
-        if learn_w:
-            for l in range(L):
-                if plastic[l]:
-                    W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
+                    g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
+                    C[l] = g * Lc[:, None]
+                for l in range(L - 2, -1, -1):
+                    back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
+                link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
+                if link_on:
+                    pw += 0.001 * ((Lc ** 2).mean() - pw)
+                    nrm = pw + Lc ** 2 + 1e-6
+                    for l in range(L):
+                        e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
+                        Bl[l] += link_on * ETA_B * e.mean(0)
+                        if nk:
+                            Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
+            learn_w = arm != "frozen" and not phase1
+            if learn_w:
+                for l in range(L):
+                    if plastic[l]:
+                        W[l] += LR * np.einsum("bn,bd->nd", back[l] * dact(us[l]), xs[l]) / B
+    ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
+    fe = ((ce[:, None] >> np.arange(4)) & 1).astype(float)
+    xe = np.repeat(fe, MF, 1) + 0.1 * rng.standard_normal((4096, D0))
+    for l in range(L):
+        xe = act(xe @ W[l].T + bias[l]) + SIG * rng.standard_normal((4096, N))
+    se = np.where((fe[:, 2] != fe[:, 3]) if FLIPRULE == "xor23" else (fe[:, 3] > 0), -1.0, 1.0) if FLIP else 1.0
+    ge = (((fe[:, 0] + fe[:, 1] + fe[:, 2]) % 2) > 0) if TASK == "parity3" else ((fe[:, 0] * fe[:, 1]) > 0)
+    ok = ((se * (xe @ wo)) > 0) == ge
+    rare_m = RARE_SET[ce]
+    ev = (float(ok[~rare_m].mean()), float(ok[rare_m].mean()) if rare_m.any() else float("nan"))
     k = max(1, (STEPS - (PH1 if mode == "two" else 0)) // 5)
     a2 = np.array(accs[PH1:] if mode == "two" else accs)          # the task-learning phase
     sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
     hit = np.nonzero(sm >= THR)[0]
     t_thr = int(hit[0] + 500) if len(hit) else -1                  # steps of task learning to reach THR (500-step mean)
-    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr
+    return arm, mode, car, seed, float(np.mean(accs[-k:])), float(np.mean(accs[:200])), t_thr, ev
 
 
 if __name__ == "__main__":
@@ -182,4 +207,6 @@ if __name__ == "__main__":
         v0 = np.array([r[5] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
         th = [r[6] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)]
         ths = " ".join(str(x) if x >= 0 else "never" for x in th)
-        print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}   steps to {THR}: {ths}")
+        evs = np.array([r[7] for r in res if (r[1], r[2], r[0]) == (mode, car, arm)])
+        print(f"{mode:5s} {car:6s} {arm:7s} {v0.mean():.2f} -> {v.mean():.3f}+-{v.std():.3f}   steps to {THR}: {ths}"
+              f"   final eval common {evs[:, 0].mean():.3f} rare {np.nanmean(evs[:, 1]):.3f}")
