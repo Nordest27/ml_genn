@@ -56,3 +56,11 @@ phase-1 carriers table, TD-reward and random -> the pathway is carrier-agnostic 
 Delay toy (learn_jacobian_toy TOY_L_DELAY) is FLAWED: only the links' carriers were delayed; the top exact hop
 (back[EL]) uses the current error, so the hidden learning signal is not delayed (fblin ~0.09 at every delay, the
 carrier-indexed oracle fails). Not interpretable.
+
+Code capacity (joint, flip, tanh, low, 3 seeds; feat = the 4 feature bits as the code; bp 0.90):
+K 8 act 2: code 0.704+-0.140 feat 0.855+-0.013 onehot 0.858+-0.009 
+K 16 act 2: code 0.884+-0.031 feat 0.855+-0.013 onehot 0.858+-0.009 
+K 32 act 4: code 0.895+-0.024 feat 0.855+-0.013 onehot 0.858+-0.009 
+K 64 act 8: code 0.931+-0.047 feat 0.855+-0.012 onehot 0.882+-0.025 
+-> a random sparse code needs ~K >= 16 for 16 types (then = one-hot or better); a 4-unit structured code (feature bits) = one-hot: the code only has to make the credit pattern linearly readable.
+Snake sit_l001_s0 (rate 0.001): flat 0.6-1.0 to ep 10.6k, firing up to 31 Hz, vs plain reference 2.5-3.7 at ep 7-11k; shuffle control similar early (0.3-0.95 to ep 4.5k) -> the code features cost learning, consistent with mini toy: no gain without situation-dependent sensitivity.

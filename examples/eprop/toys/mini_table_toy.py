@@ -26,7 +26,9 @@ import numpy as np
 E = os.environ.get
 L = int(E("MT_L", 4)); N = int(E("MT_N", 32)); STEPS = int(E("MT_STEPS", 6000)); FLIP = E("MT_FLIP", "1") == "1"
 ACT = E("MT_ACT", "tanh"); PLASTIC = E("MT_PLASTIC", "low"); SEEDS = int(E("MT_SEEDS", 3)); PH1 = int(E("MT_PH1", 3000))
-B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2; K = 8
+B = 64; MF = 4; SIG = 0.3; LR = float(E("MT_LR", 0.02)); ETA_B = 0.05; ETA_U = 0.2
+K = int(E("MT_K", 8)); KACT = int(E("MT_KACT", 2))   # random sparse code: K units, KACT active per type
+# MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
 
 
 def act(u):
@@ -44,8 +46,8 @@ def run(args):
     W = [rng.standard_normal((N, D0 if l == 0 else N)) * (1.5 / np.sqrt(D0 if l == 0 else N)) for l in range(L)]
     bias = [rng.standard_normal(N) * 0.3 for _ in range(L)]
     wo = rng.standard_normal(N) / np.sqrt(N) * 3.0
-    codes = {"code": np.array([np.isin(np.arange(K), rng.choice(K, 2, replace=False)).astype(float) for _ in range(16)]),
-             "onehot": np.eye(16)}
+    codes = {"code": np.array([np.isin(np.arange(K), rng.choice(K, KACT, replace=False)).astype(float) for _ in range(16)]),
+             "onehot": np.eye(16), "feat": ((np.arange(16)[:, None] >> np.arange(4)) & 1).astype(float)}
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
     Bl = [np.zeros(N) for _ in range(L)]
@@ -113,9 +115,9 @@ def run(args):
 if __name__ == "__main__":
     jobs = []
     for seed in range(SEEDS):
-        for arm in ("frozen", "plain", "code", "onehot", "bp"):
+        for arm in E("MT_ARMS", "frozen,plain,code,onehot,feat,bp").split(","):
             jobs.append((seed, arm, "joint", "table"))
-        for car in ("table", "reward", "random"):
+        for car in (() if E("MT_JOINT_ONLY") else ("table", "reward", "random")):
             for arm in ("plain", "code", "onehot"):
                 jobs.append((seed, arm, "two", car))
     with Pool(min(len(jobs), int(E("MT_POOL", 8)))) as pool:
