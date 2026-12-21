@@ -60,3 +60,8 @@ local), 8L flipped low: U eta 0.01 0.215, 0.03 0.202, 0.1 0.158+-0.014 = oracle 
 Same fully local version, U eta 0.1: flipped 4L 0.100 (oracle 0.099), 8L 0.158; normal 4L 0.101 (plain 0.103), 8L 0.157+-0.015
 (plain 0.169+-0.013). U eta 0.03 4L flipped 0.101. => all-local input-conditioned links: oracle on the flipped task at 4L and
 8L, no harm (maybe a small gain at 8L) on the normal task.
+
+Pulsed carriers (TOY_L_PULSE=0.1: L present on 10% of steps, x10; snake-like), all-local, 4L low, U eta 0.1:
+flipped plain 0.201 vs fblin 0.164 (dense: 0.218 / 0.100); normal plain 0.139 vs fblin 0.155 (dense 0.103 / 0.101) ->
+with pulsed carriers the input-conditioned links HURT the normal task (and lower E rate 0.20 vs 0.26), like snake. Testing
+lower U eta under pulses.

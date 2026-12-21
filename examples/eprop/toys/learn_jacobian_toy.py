@@ -273,7 +273,9 @@ def run(args):
         ybar = np.zeros((B, H))
     if fbl:
         Bfb = {q: np.zeros((net["size"][q], T.M + H + CBIAS)) for q in net["pops"][1:]}
-        Pcar = np.ones(T.M + H + CBIAS)   # TOY_LOCAL_NORM: running power of each carrier, read by its own synapses
+        Pcar = np.ones(T.M + H + CBIAS)
+        L_PULSE = float(os.environ.get("TOY_L_PULSE", 1.0))
+        rng_pulse = np.random.default_rng(5000 + seed)   # TOY_LOCAL_NORM: running power of each carrier, read by its own synapses
         if arm == "fblx":
             Bctx = {0: Bfb, 1: {q: v.copy() for q, v in Bfb.items()}}
         if arm in ("fblin", "fblrate"):   # user 2026-12-20: links conditioned on the neuron's own local information
@@ -489,6 +491,8 @@ def run(args):
                 Lall = np.concatenate([errT, sp_w * eh], 1)
             if CBIAS:
                 Lall = np.concatenate([Lall, np.ones((B, 1))], 1)
+            if L_PULSE < 1.0:   # snake-like pulsed carriers: present on a random fraction of steps (rescaled by 1/p)
+                Lall = Lall * ((rng_pulse.random((B, 1)) < L_PULSE) / L_PULSE)
             Cf = {q: np.einsum("jm,bm->bj", Bfb[q], Lall) for q in Bfb}          # C_j = B_j . L (fast)
             if arm in ("fblin", "fblrate"):   # C_j += sum_k f_jk U_jk . L, f = centred slow features of j's own inputs
                 for q in Bfb:
