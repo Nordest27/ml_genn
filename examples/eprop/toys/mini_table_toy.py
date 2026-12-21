@@ -68,12 +68,13 @@ def run(args):
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
     if arm == "tcode":   # the teacher's own representation is the shared code (rfx: sparse expansion; mlp: hidden)
-        nk = KX if CRITIC == "rfx" else 32
+        nk = KX if CRITIC in ("rfx", "grad") else 32
     ccode = (np.eye(16) if CCODE == "onehot" else
              np.array([np.isin(np.arange(K), rng.choice(K, KACT, replace=False)).astype(float) for _ in range(16)]))
     Wq = np.zeros((2, ccode.shape[1]))                                       # CRITIC lin: Q = Wq code
     Wq1 = rng.standard_normal((32, 4 * MF)) / np.sqrt(4 * MF); Wq2 = np.zeros((2, 32))   # CRITIC mlp (backprop)
     Wx = rng.standard_normal((KX, 4 * MF)); Wqx = np.zeros((2, KX))           # CRITIC rfx
+    Wg = np.zeros(KX)   # CRITIC grad: output-indexed teacher G(code) ~ E[r (a - p) | code] (no action set)
     buf_code = np.zeros((BUF, KX)); buf_s = np.ones(BUF)   # MT_REPLAY_SET codebuf: stored teacher codes
     buf_c = np.zeros(BUF, int); buf_p = np.zeros(BUF); unit_cnt = np.zeros(KX); unit_var = np.zeros(KX)
 
@@ -126,7 +127,7 @@ def run(args):
                 if CODEBUF and not real and buf_p.sum() > 0:
                     rcode = buf_code[ridx]
             if arm == "tcode":
-                if CRITIC == "rfx":
+                if CRITIC in ("rfx", "grad"):
                     ux_ = xt @ Wx.T
                     cv = (ux_ >= np.sort(ux_, 1)[:, -KXA][:, None]).astype(float)
                     if CODEBUF and not real and buf_p.sum() > 0:
@@ -169,6 +170,14 @@ def run(args):
             else:
                 if CRITIC == "table":
                     Lc = (a * q1 - p * q1) * (a - p)
+                elif CRITIC == "grad":   # user 2026-12-21: teacher indexed by OUTPUT unit, not by action: a slow linear
+                    ux = xt @ Wx.T       # map from its sparse code to the output's expected reward gradient, regressed on
+                    hx = (ux >= np.sort(ux, 1)[:, -KXA][:, None]).astype(float)   # r (a - p) (output's own deviation x
+                    G = hx @ Wg                                                   # broadcast reward); carrier = G
+                    Lc = G
+                    if real:
+                        r = reward(c, a, q1, t)
+                        Wg += CETA * ((r * (a - p) - G)[:, None] * hx).sum(0) / KXA / B * 4
                 else:   # learned critic: Qh(c, .) predicts the noisy reward of the action taken; carrier from Qh
                     if CRITIC == "rfx":   # general, local teacher: sparse random expansion of the raw input (top-KXA
                         ux = xt @ Wx.T                                            # of KX units) + linear Q by the delta rule
