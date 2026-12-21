@@ -18,7 +18,7 @@ from ...callbacks import (BatchProgressBar, CustomUpdateOnBatchBegin,
 from ...communicators import Communicator
 from ...losses import Loss, SparseCategoricalCrossentropy, default_losses
 from ...metrics import MetricsType
-from ...neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, ResonatorALIF, PlateauALIF, DualWeightLIF, LatchLIF, BooleanUnit, Input, LeakyIntegrate,
+from ...neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, ResonatorALIF, PlateauALIF, DualWeightLIF, LatchLIF, BooleanUnit, TeacherCode, Input, LeakyIntegrate,
                         LeakyIntegrateFire, LeakyIntegrateFireInput)
 from ...optimisers import Optimiser, default_optimisers
 from ...synapses import Delta
@@ -405,6 +405,7 @@ class EPropCompiler(Compiler):
                  value_reward_input: bool = False,
                  policy_pg_input: bool = False,
                  tde_fixed: float = None,
+                 tch_lambda: float = 0.9,
                  model_extension=None,
                  **genn_kwargs):
         supported_matrix_types = [SynapseMatrixType.SPARSE,
@@ -511,6 +512,7 @@ class EPropCompiler(Compiler):
         self.value_reward_feature = value_reward_feature
         self.value_reward_input = value_reward_input     # the value head adds a synaptic RewardIn to its reward
         self.policy_pg_input = policy_pg_input           # a generic policy head adds a synaptic PGIn to its PG
+        self.tch_lambda = tch_lambda                     # teacher target: TdE x trace of PG (decay tch_lambda per step)
         neuron_logic.TDE_FIXED = tde_fixed               # table teacher: every TdE is this constant (None: the TD error)
         self.model_extension = model_extension           # f(genn_model, neuron_populations, connection_populations):
                                                          # adds raw GeNN groups (e.g. a device-side environment)
@@ -545,6 +547,7 @@ class EPropCompiler(Compiler):
     def pre_compile(self, network: Network, genn_model, **kwargs) -> CompileState:
         readouts = [p for p in network.populations
                     if p.neuron.readout is not None]
+        self._tch_targets = {c.target() for c in network.connections if getattr(c, "is_tch", False)}
         self._add_shadow_relays(network)
         self._add_pivot_shadows(network)
         self._mark_jac_back(network)
@@ -561,6 +564,7 @@ class EPropCompiler(Compiler):
         compile_state.relay_connections = []
         compile_state.credit_connections = []
         compile_state.sit_connections = []
+        compile_state.tch_connections = []
         compile_state.relevance_connections = []
         compile_state.relevance_placebo_connections = []
         compile_state.rank_connections = []
@@ -611,6 +615,7 @@ class EPropCompiler(Compiler):
         for c in list(network.connections):
             tgt = c.target()
             if (getattr(c, "is_relay", False) or getattr(c, "is_credit", False) or getattr(c, "is_sit", False)
+                    or getattr(c, "is_tch", False) or isinstance(tgt.neuron, TeacherCode)
                     or getattr(c, "is_relevance", False) or getattr(c, "is_relevance_placebo", False)
                     or getattr(c, "is_rank", False) or getattr(c, "is_pivot_shadow", False)
                     or getattr(c, "is_jac_fb", False) or getattr(c, "is_jac_pd", False) or getattr(c, "is_jac_pt", False)
@@ -1086,6 +1091,8 @@ StepRec[srI] = E;
 StepRec[srI + 1] = {"VEff" if self.value_reward_feature else "V"};
 StepRec[srI + 2] = PrevVal;
 }}""")
+        elif isinstance(pop.neuron, TeacherCode):
+            pass                                        # the teacher's code: fixed expansion, no rule code
         elif isinstance(pop.neuron, BooleanUnit):
             # fixed logic units: no learning code, nothing to reset or regularise. When they feed hidden neurons, those
             # synapses address their presynaptic ISynPertEps (as from an input population; the rule sends nothing
@@ -1442,6 +1449,20 @@ StepRec[srI + 2] = PrevVal;
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                             "pre_spike_syn_code": "addToPost(g);"},
                                      var_vals={"g": connect_snippet.weight})
+        if isinstance(target_neuron, TeacherCode):   # the teacher code's inputs: static random weights
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "pre_spike_syn_code": "addToPost(g);"},
+                                     var_vals={"g": connect_snippet.weight})
+        if getattr(conn, "is_tch", False):   # teacher synapse (user 2026-12-21): code unit -> output neuron, G = sum g Xtr
+            compile_state.tch_connections.append(conn)   # into ISynTch; delta rule toward the neuron's own signal TchT
+            return WeightUpdateModel(model={"vars": [("g", "scalar")], "params": [("Eta", "scalar")],
+                                            "pre_neuron_var_refs": [("Xtr_pre", "scalar")],
+                                            "post_neuron_var_refs": [("TchT_post", "scalar"), ("TchG_post", "scalar")],
+                                            "synapse_dynamics_code": "addToPost(g * Xtr_pre);\n"
+                                                                     "g += Eta * (TchT_post - TchG_post) * Xtr_pre;"},
+                                     param_vals={"Eta": float(getattr(conn, "tch_eta", 1e-3))},
+                                     var_vals={"g": 0.0}, pre_neuron_var_refs={"Xtr_pre": "Xtr"},
+                                     post_neuron_var_refs={"TchT_post": "TchT", "TchG_post": "TchG"})
         if isinstance(target_neuron, BooleanUnit):
             # the inputs of a logic unit are static: fixed weights (1, 2, 4, ... = the unit's input bits), no learning
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -1555,6 +1576,8 @@ StepRec[srI + 2] = PrevVal;
                                or r.relevance_pivot
                                for r in [self.hidden_rule, *self.population_rules.values()])
             neuron_logic.add_hidden_rl_input_refs(model_copy, backprop=any_backprop)
+            if pop in getattr(self, "_tch_targets", ()):   # a teacher-taught output neuron: its signal becomes the
+                neuron_logic.add_teacher_target(model_copy, self.tch_lambda)   # teacher's G (before any PG reader)
             pop_rule = self.rule_for(pop)
             if any_backprop and pop_rule.back_centre is not None:
                 neuron_logic.add_back_centre(model_copy, pop_rule.back_centre)
@@ -1890,6 +1913,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynCredit"
         for c in getattr(compile_state, "sit_connections", []):
             connection_populations[c].post_target_var = f"ISynSit{c.sit_channel}"
+        for c in getattr(compile_state, "tch_connections", []):
+            connection_populations[c].post_target_var = "ISynTch"
         for c in getattr(compile_state, "relevance_connections", []):
             connection_populations[c].post_target_var = "ISynRel"
         for c in getattr(compile_state, "rank_connections", []):
@@ -2011,7 +2036,7 @@ StepRec[srI + 2] = PrevVal;
 
     _SPECIAL_CONNS = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
                       "is_relevance", "is_relevance_placebo", "is_rank", "is_threshold", "is_pivot_shadow",
-                      "is_jac_fb", "is_jac_pd", "is_jac_pt", "is_sit")
+                      "is_jac_fb", "is_jac_pd", "is_jac_pt", "is_sit", "is_tch", "is_tch_in")
 
     def _add_relevance_rewiring(self, genn_model, neuron_populations, connection_populations):
         """rule.relevance_rewire ("servants"): a "RelRewire" custom connectivity update on every sparse connection

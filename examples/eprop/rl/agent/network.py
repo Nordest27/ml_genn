@@ -26,7 +26,7 @@ from ml_genn.connectivity import Dense, Explicit, FixedProbability, LocalPermuta
 from ml_genn.initializers import Normal, Uniform
 from ml_genn.neurons import (AdaptiveLeakyIntegrateFire, BlackBoxALIF, BooleanUnit, LeakyIntegrate, PlateauALIF,
                              DualWeightLIF, LatchLIF,
-                             PoissonInput, ResonatorALIF)
+                             PoissonInput, ResonatorALIF, TeacherCode)
 
 Shape = Tuple[int, int, int]
 
@@ -334,6 +334,26 @@ class CueSpec:
 
 
 @dataclass
+class TeacherSpec:
+    """The teacher (user 2026-12-21; mini_table_toy MT_CRITIC grad, built from neurons): a code population (a fixed
+    random sparse expansion of the input, TeacherCode units with a homeostatic threshold) and plastic teacher synapses
+    from it onto every motor-pool neuron, learning G ~ E[TdE x trace(PG) | code] by the delta rule; the motor neurons
+    then learn from G (the run fixes TdE at 1). links_k > 0: the code also feeds the input-conditioned feedback links
+    (k static channels into every hidden population's ISynSit<k>, as SituationSpec) - the teacher's code as the
+    situation code."""
+    n: int = 256                     # code units
+    p_in: float = 0.2                # input connection probability
+    w_in: float = 1.0                # input weight sd x 1 / sqrt(fan-in)
+    target: float = 0.02             # code units' target spikes per step
+    tau_mem: float = 10.0
+    tau_tr: float = 20.0
+    th_eta: float = 0.01
+    eta: float = 1e-3                # teacher synapse rate
+    links_k: int = 0                 # situation channels from the code into the hidden populations (0: none)
+    links_p: float = 0.1
+
+
+@dataclass
 class SituationSpec:
     """Situation code for credit only (user 2026-12-21): a Poisson population of `states` groups of n neurons, the
     current situation's group firing (set every move by the training script). k static connections into every hidden
@@ -400,6 +420,7 @@ class NetworkSpec:
                                      # connections from random other neurons of all of them (ISynRank)
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
     situation: Optional[SituationSpec] = None   # None: no situation code (hp "situation_code"; credit only)
+    teacher: Optional[TeacherSpec] = None       # None: no teacher (hp "teacher")
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
                                      # policy field is split at random into num_actions motor pools and the policy
@@ -439,6 +460,7 @@ class Built:
     cue: Optional[Population] = None                       # the context-cue population (one group per context) or None
     code: Optional[Population] = None                      # the code population the heads read (ei_layers 0) or None
     situation: Optional[Population] = None                 # the situation-code population (credit only) or None
+    teacher: Optional[Population] = None                   # the teacher's code population or None
     boolean: list = field(default_factory=list)            # Boolean head populations (policy, value), if any
     population_optimisers: dict = field(default_factory=dict)   # Population -> (owner, settings), e.g. ("L2", {...})
     extra_hidden: list = field(default_factory=list)       # further hidden populations (e.g. the reward pool)
@@ -1109,7 +1131,39 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
         add_rank_connections(built, spec.rank)
     if spec.situation is not None:
         add_situation(built, spec.situation)
+    if spec.teacher is not None:
+        add_teacher(built, spec.teacher)
     return built
+
+
+def add_teacher(built, ts):
+    """TeacherSpec: the code population, its static random inputs, the teacher synapses onto the motor pools and
+    (links_k > 0) the code's situation channels into the hidden populations."""
+    if not built.fields:
+        raise ValueError("teacher: needs the headless motor pools (fields)")
+    n_in = int(np.prod(built.input.shape))
+    fan = max(1.0, ts.p_in * n_in)
+    with built.network:
+        code = Population(TeacherCode(tau_mem=ts.tau_mem, tau_tr=ts.tau_tr, target=ts.target, th_eta=ts.th_eta),
+                          (int(ts.n),))
+        c = Connection(built.input, code, FixedProbability(ts.p_in, Normal(sd=ts.w_in / np.sqrt(fan))),
+                       exc_inh_sign=None, name="tch_in")
+        c.is_tch_in = True
+        c = Connection(code, built.fields[0], Dense(0.0), exc_inh_sign=None, name="tch_motor")
+        c.is_tch = True
+        c.tch_eta = float(ts.eta)
+        if ts.links_k:
+            fan_s = max(1.0, ts.links_p * ts.n)
+            for e, i in built.layers:
+                for pop in (e, i):
+                    if pop is None:
+                        continue
+                    for j in range(ts.links_k):
+                        c = Connection(code, pop, FixedProbability(ts.links_p, Normal(sd=1.0 / np.sqrt(fan_s))),
+                                       exc_inh_sign=None, name=f"tchsit{j}_{built.labels.get(pop, id(pop))}")
+                        c.is_sit = True
+                        c.sit_channel = j
+    built.teacher = code
 
 
 def add_situation(built, ss):
@@ -1199,7 +1253,7 @@ def _forward_hops(built, target):
     """Forward hops from every population to `target` along the network's own (non-feedback, non-special)
     connections: the length of the shortest path (target itself 0); populations that cannot reach it are absent."""
     special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit", "is_tch", "is_tch_in")
     into = {}
     for c in built.network.connections:
         if c.is_feedback or any(getattr(c, a, False) for a in special):
@@ -1271,7 +1325,7 @@ def add_reward_links(built, cfg, spec=None):
 
     if topology in ("mirror", "reverse"):   # along the network's own wiring (reverse: back along each synapse)
         special = ("is_relay", "is_credit", "is_reward", "is_signal", "is_route", "is_pool", "is_back",
-               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
+               "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit", "is_tch", "is_tch_in")
         plan = []
         for c in list(built.network.connections):
             src_, tgt_ = (c.source(), c.target()) if topology == "mirror" else (c.target(), c.source())
@@ -1728,6 +1782,8 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
         spec = replace(spec, cue=_merge(CueSpec(), dict(hp["cued_foraging"].get("cue") or {})))
     if hp.get("situation_code"):
         spec = replace(spec, situation=_merge(SituationSpec(), dict(hp["situation_code"])))
+    if hp.get("teacher"):
+        spec = replace(spec, teacher=_merge(TeacherSpec(), dict(hp["teacher"])))
     if hp.get("boolean_head"):
         spec = replace(spec, boolean_head=_merge(BooleanSpec(), dict(hp["boolean_head"])))
     if hp.get("headless"):
@@ -1845,7 +1901,7 @@ def add_threshold_twins(built, spec, seed=12345):
     from ml_genn.connectivity import Explicit
     rng = np.random.default_rng(seed)
     skip = ("is_relay", "is_credit", "is_reward", "is_signal", "is_back", "is_route", "is_pool", "is_threshold",
-            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit")
+            "is_relevance", "is_relevance_placebo", "is_rank", "is_pivot_shadow", "is_jac_fb", "is_sit", "is_tch", "is_tch_in")
     with built.network:
         for k, ls in enumerate(spec.layers):
             if ls.dual is None:

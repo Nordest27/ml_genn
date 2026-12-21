@@ -8,6 +8,7 @@ from .plateau_alif import PlateauALIF
 from .dual_weight_lif import DualWeightLIF
 from .latch_lif import LatchLIF
 from .boolean_unit import BooleanUnit
+from .teacher_code import TeacherCode
 from .binary_spike_input import BinarySpikeInput
 from .few_spike_relu import FewSpikeRelu
 from .few_spike_relu_input import FewSpikeReluInput
@@ -25,7 +26,7 @@ from ..utils.module import get_module_classes
 
 default_neurons = get_module_classes(globals(), Neuron)
 
-__all__ = ["AdaptiveLeakyIntegrateFire", "BlackBoxALIF", "ResonatorALIF", "PlateauALIF", "DualWeightLIF", "LatchLIF", "BooleanUnit", "BinarySpikeInput", "FewSpikeRelu",
+__all__ = ["AdaptiveLeakyIntegrateFire", "BlackBoxALIF", "ResonatorALIF", "PlateauALIF", "DualWeightLIF", "LatchLIF", "BooleanUnit", "TeacherCode", "BinarySpikeInput", "FewSpikeRelu",
            "FewSpikeReluInput", "Input", "IntegrateFire", "IntegrateFireInput",
            "LeakyIntegrate", "LeakyIntegrateFire", "LeakyIntegrateFireInput", 
            "Neuron", "PoissonInput", "SpikeInput", "default_neurons"]
