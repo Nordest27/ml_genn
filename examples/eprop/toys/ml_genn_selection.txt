@@ -199,3 +199,8 @@ delay-1 with decision-spanning traces (hidden + motor trace_lambda 0.99 / 0.995;
   lam 0.995 s1 0.78/0.49 0.98/0.42 0.93/0.29 0.81/0.33 ; s2 0.83/0.47 0.96/0.50 0.98/0.46 0.99/0.49
   firing rates ran up to ~125 Hz in some (s2 both lams), ~20-50 Hz in others.
 -> 1/5 learn flipped (vs 0/4 at default lam); more seeds of lam 0.99 queued (s3-s5).
+  lam 0.99 more seeds: s3 0.94/0.22 0.99/0.48 0.98/0.59 0.99/0.92 ; s4 0.78/0.48 0.89/0.34 0.85/0.32 0.87/0.39 ;
+            s5 0.87/0.55 0.98/0.76 0.99/0.94 0.99/0.94
+-> lam 0.99 under delay-1: 3/6 seeds learn flipped (s2 0.99, s3 0.92, s5 0.94; last-quarter flipped mean 0.66 +- 0.13 SE)
+   vs 0/4 at the default lams (hidden 0.93, motor 0.85). A trace spanning more than one 30-step decision is what the delay
+   needs; split test (lam 0.99 on motor only / hidden only, s2) running.
