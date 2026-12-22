@@ -98,10 +98,11 @@ def run(args):
         a = (rng.random(B) < p).astype(float)
         accs.append(float(((p > 0.5) == good).mean()))
         r = a * np.where(good, 1.0, -1.0) + RNOISE * rng.standard_normal(B)
-        if DELAY.startswith("r"):
-            d = rng.integers(0, int(DELAY[1:]) + 1, B)
+        dspec = DELAY.split(">")[0 if t < STEPS // 2 else -1]   # "a>b": delay a in the first half, b in the second
+        if dspec.startswith("r"):
+            d = rng.integers(0, int(dspec[1:]) + 1, B)
         else:
-            d = np.full(B, int(DELAY))
+            d = np.full(B, int(dspec))
         pend[np.arange(B), d] += r
         R = pend[:, 0].copy()                                # the reward arriving now
         pend[:, :-1] = pend[:, 1:]; pend[:, -1] = 0.0
@@ -166,6 +167,9 @@ def run(args):
     a2 = np.array(accs)
     sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
     hit = np.nonzero(sm >= 0.9)[0]
+    if ">" in DELAY:   # switch runs: also report the last 20% of the FIRST half
+        h1 = a2[STEPS // 2 - STEPS // 10: STEPS // 2].mean()
+        print(f"  {arm} s{seed} first-half end acc {h1:.3f}", flush=True)
     if ukern:
         print(f"  {arm} s{seed} learned u over lams {LAMS} (order 1 | order 2): " + " ".join(f"{z:.3f}" for z in ukern[0]), flush=True)
     return arm, seed, float(a2[-STEPS // 5:].mean()), int(hit[0] + 500) if len(hit) else -1

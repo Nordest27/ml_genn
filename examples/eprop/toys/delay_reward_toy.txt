@@ -85,3 +85,13 @@ delay 10 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4
    With an unobservable delay pipeline no learned reward / kernel beats the trace; delay robustness needs the delayed
    outcome to show in the STATE (a critic over observable states then gives an immediate TD error) - which the device's
    TD critic already does.
+-- trace-length MISMATCH (lam 0.99, 20k steps, 4 seeds), learned kernel (no lam to tune):
+  delay 0: trace 0.887+-0.114 (2/4 reach 0.9)   kernel 0.938+-0.076   (trace lam 0.7 earlier: 0.977)
+  delay 1: trace 0.906+-0.054 (1/4)             kernel 0.984+-0.027 (4/4 by 1.5k steps)   (lam 0.7: 0.950)
+-- delay SWITCH at half time (DR_DELAY "a>b"), lam 0.95 trace vs kernel, 60k steps, 4 seeds, last 20%:
+  0>30: trace 0.922+-0.103  kernel 0.937+-0.077 ; u ends on order-2 lam 0.975 (re-adapted from lam 0)
+  30>0: trace 0.875+-0.125  kernel 0.859+-0.093 ; u ends on order-1 lam 0; first-half (d30) end acc: trace 0.92/1.00/0.75/0.75,
+        kernel 0.75 on 4/4 (slow start at long delay: it must learn u before the student gets credit)
+-> the learned kernel matches the best hand-tuned lam at each delay (and beats a mismatched lam: d1 0.98 vs 0.91) and
+   re-adapts when the delay changes, but never beats the tuned trace, and starts slowly at long delays. Its value is
+   one rule for all timings (the device result: no single lam serves no-delay and delay-1), not a better credit SNR.
