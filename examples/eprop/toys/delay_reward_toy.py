@@ -27,7 +27,7 @@ E = os.environ.get
 DELAY = E("DR_DELAY", "1"); STEPS = int(E("DR_STEPS", 20000)); SEEDS = int(E("DR_SEEDS", 4)); B = int(E("DR_B", 16))
 LR = float(E("DR_LR", 0.05)); LAM = float(E("DR_LAM", 0.7)); ETA = float(E("DR_ETA", 0.05)); RNOISE = float(E("DR_RNOISE", 0.5))
 REPLAY = int(E("DR_REPLAY", 4)); KX = int(E("DR_KX", 256)); KXA = int(E("DR_KXA", 16)); NH = int(E("DR_NH", 32))
-TASK = E("DR_TASK", "xor"); MF = 4; MAXD = 16; PMIN = float(E("DR_PMIN", 0.05))
+TASK = E("DR_TASK", "xor"); MF = 4; MAXD = int(E("DR_MAXD", 40)); POOL = int(E("DR_POOL", 4)); PMIN = float(E("DR_PMIN", 0.05))
 
 
 def good_of(feat):
@@ -135,7 +135,7 @@ def run(args):
 if __name__ == "__main__":
     arms = E("DR_ARMS", "immediate,trace,rhat,rhat_replay").split(",")
     jobs = [(s, a) for s in range(SEEDS) for a in arms]
-    with Pool(min(len(jobs), 8)) as pool:
+    with Pool(min(len(jobs), POOL)) as pool:
         res = pool.map(run, jobs)
     print(f"delay {DELAY} task {TASK} steps {STEPS} B {B} lr {LR} lam {LAM} eta {ETA} rnoise {RNOISE} replay {REPLAY} "
           f"seeds {SEEDS}; accuracy last 20% (mean+-sd), steps to 0.9")

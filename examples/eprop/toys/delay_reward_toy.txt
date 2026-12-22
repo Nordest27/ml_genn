@@ -44,3 +44,24 @@ delay r10 task xor steps 30000 B 16 lr 0.05 lam 0.9 eta 0.05 rnoise 0.5 replay 4
    model is worse at short delays (half the seeds stall near the linear 0.75 optimum - its smooth, lagging signal does not escape
    it), catches up at long fixed delays, and with replay is best at delay 6 (8/8 seeds) but worse with variable delays (r10).
    Not a clear win; the hard case for traces is likely correlated decisions / long variable delays, not this one.
+-- long delays, lam 0.95, 40k steps, 4 seeds (rhat at eta 0.05 diverged to NaN: its feature trace ~1/(1-lam) makes the LMS step unstable):
+delay 30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  trace        0.823+-0.105   steps to 0.9: 11579 24241 never never
+  rhat         0.650+-0.205   steps to 0.9: 15149 never never never
+  rhat_replay  0.500+-0.037   steps to 0.9: never never never never
+delay r30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  trace        0.969+-0.054   steps to 0.9: 3339 7531 2630 never
+  rhat         0.755+-0.245   steps to 0.9: 7014 never 6066 16031
+  rhat_replay  0.494+-0.075   steps to 0.9: never never never never
+-- rhat rerun at eta 0.0125:
+delay 30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.0125 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  rhat         0.812+-0.108   steps to 0.9: 20516 never never never
+  rhat_replay  0.844+-0.104   steps to 0.9: never never 20924 39871
+delay r30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.0125 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  rhat         0.875+-0.125   steps to 0.9: never never 6272 17277
+  rhat_replay  0.874+-0.126   steps to 0.9: never 13838 2440 never
+-> fixed delay 30 is the first case where the trace suffers (0.82, 2/4 seeds reach 0.9); random 0-30 is still easy for it
+   (0.97). The learned reward model (stable eta) only ties the trace at fixed 30 (rhat 0.81, +replay 0.84) and is worse at
+   r30 (0.87). Reason: rhat is regressed on the arriving reward through the same lam feature trace, so it faces the same
+   confound as the student's trace (the pending-reward pipeline is not observable); replay only adds data reuse. A learned
+   reward helps only if something makes its regression delay-robust that the trace lacks.
