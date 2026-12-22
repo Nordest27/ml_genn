@@ -252,3 +252,9 @@ flip25 seed 1, quarters common/flipped (64 TeacherCode units, 4 channels, random
            host situation code ctype 0.91/0.41 0.99/0.49 0.99/0.89 0.99/0.98
 -> the code from all hidden states learns the flipped case EARLIEST (0.93 in Q2 vs 0.49-0.55), ends a bit lower (0.89 vs
    0.95-0.98); the motor-only code is slower than TD (0.69). 1 seed; seeds 0, 2 next.
+  state_code all, more seeds: s0 0.94/0.33 0.97/0.46 0.99/0.48 0.93/0.55 ; s2 0.92/0.33 0.97/0.61 0.98/0.90 0.99/0.95
+  refs s2: TD 0.94/0.59 0.99/0.98 1.00/0.99 0.99/0.99 ; host sit 0.94/0.46 0.98/0.89 1.00/0.97 0.99/0.97
+-> last-quarter flipped s0-s2: state_code all 0.55/0.89/0.95 (0.80 +- 0.12 SE) vs TD 0.72/0.95/0.99 (0.89 +- 0.08), host sit
+   0.80/0.98/0.97 (0.92 +- 0.06): no gain with a RANDOM projection; seed 1's early lead does not replicate (s2 slower than TD).
+   In the toy the random projection was also the weak version (flip 0.67 vs learned 0.92): the residual-learned selection
+   is the part to port next.
