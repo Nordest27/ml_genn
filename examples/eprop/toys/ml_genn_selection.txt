@@ -210,3 +210,5 @@ delay-1 with decision-spanning traces (hidden + motor trace_lambda 0.99 / 0.995;
             s3 0.66/0.34 0.96/0.39 0.98/0.47 0.97/0.46 ; s4 0.56/0.46 0.51/0.50 0.51/0.51 0.50/0.52
 -> motor-only 1/5 (only s2) vs both 3/6 (s3 needs the hidden trace too): the decision-spanning trace is needed in hidden
    AND motor. Next: does lam 0.99 cost anything without the delay (flip25, d0)?
+Snake tuned baseline (t30_ours_none c04, sd_base_s0) finished at 29.1M steps (no error; 28.7k episodes), mean score over the
+last 200 episodes at 5M 5.71, 10M 6.59, 15M 6.59, 20M 5.44, 25M 5.51 -> peaks ~6.6 at 10-15M then drifts down (1 seed).
