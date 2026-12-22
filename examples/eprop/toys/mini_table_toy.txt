@@ -629,3 +629,24 @@ joint table  tcode   0.49 -> 0.635+-0.040   steps to 0.8: never never never   fi
 -> graceful: full code bp 0.985 / tcode 0.852; without f3 0.85 / 0.87; without f2,f3 (the flip info) 0.84 / 0.78; only f0
    0.65 / 0.64 - all above the current-activity update (0.54 / 0.52). x_hat = E[x | partial code] still carries most of the
    gradient; accuracy falls with what the code misses about the situation.
+Dream (generative) steps (MT_DREAM per real step, MT_DREAM_SRC uniform | seen; x_hat_l(code) at every layer, teacher value from the code, links + teacher learn only on real steps); rare types weight 0.1, teacher rfx + 3 teacher-only rare batches, hard 8L, links 3x, 24k steps, 3 seeds:
+## dream 0
+joint table  bp      0.49 -> 0.900+-0.104   steps to 0.8: 2298 5185 never   final eval common 0.910 rare 0.805   bad 0.823 no
+joint table  tcode   0.49 -> 0.957+-0.016   steps to 0.8: 5142 3089 2862   final eval common 0.988 rare 0.659   bad 0.660 not
+## dream 1 src uniform
+joint table  bp      0.49 -> 0.935+-0.031   steps to 0.8: 5868 2187 1531   final eval common 0.944 rare 0.806   bad 0.821 not
+joint table  tcode   0.49 -> 0.876+-0.094   steps to 0.8: never 3379 2099   final eval common 0.905 rare 0.597   bad 0.679 no
+## dream 1 src seen
+joint table  bp      0.49 -> 0.849+-0.091   steps to 0.8: 10464 7140 never   final eval common 0.856 rare 0.823   bad 0.895 n
+joint table  tcode   0.49 -> 0.951+-0.012   steps to 0.8: 5884 5235 1970   final eval common 0.991 rare 0.576   bad 0.581 not
+## dream 3 src uniform
+joint table  bp      0.49 -> 0.949+-0.009   steps to 0.8: 2711 1267 1272   final eval common 0.956 rare 0.864   bad 0.869 not
+joint table  tcode   0.49 -> 0.924+-0.046   steps to 0.8: 5237 5540 1901   final eval common 0.944 rare 0.679   bad 0.659 not
+## dream 3 src seen
+joint table  bp      0.49 -> 0.958+-0.014   steps to 0.8: 3985 14577 4637   final eval common 0.964 rare 0.905   bad 0.981 no
+joint table  tcode   0.49 -> 0.961+-0.014   steps to 0.8: 15717 8179 1667   final eval common 0.990 rare 0.666   bad 0.675 no
+-> dreams do not fix rare types for the pathway student (tcode rare 0.58-0.68 vs 0.66 without; reinstated replay at L2
+   gave 0.83-0.90): its links and its code -> activity maps learn only from real events, so they are poor exactly on the
+   rare codes; dreaming them uniformly cannot add what those maps lack. With exact credit (bp) dreams help a little
+   (rare 0.81 -> 0.86-0.91, overlapping spreads). Next candidate: let the links learn on dream steps too (their one-hop
+   target is computable from the dreamed activity).
