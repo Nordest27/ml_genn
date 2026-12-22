@@ -97,6 +97,20 @@ def run(args):
              "onehot": np.eye(16), "feat": ((np.arange(16)[:, None] >> np.arange(4)) & 1).astype(float)}
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
+    KS = int(E("MT_KS", 32)); KSA = int(E("MT_KSA", 2)); SGAM = float(E("MT_SGAM", 1.0))
+    if arm == "scode":   # user 2026-12-22: state codes as their OWN sparse signal: every neuron (and the output) emits
+        nk = KS          # sign(u_j) R_j (fixed sparse random vector in a shared KS-dim code space) and relays what it
+        # received; received code rc_i = sum_k |W_ki| (emission_k + SGAM relayed_k) / N - the links' situation code
+        Rs = [np.array([np.isin(np.arange(KS), rng.choice(KS, KSA, replace=False)).astype(float) for _ in range(N)])
+              for _ in range(L)]
+        Rout = np.isin(np.arange(KS), rng.choice(KS, KSA, replace=False)).astype(float)
+    KT = int(E("MT_KT", 32)); KTA = int(E("MT_KTA", 4)); ETA_T = float(E("MT_ETA_T", 0.01)); TDEC = float(E("MT_TDEC", 1e-3))
+    TLEARN = E("MT_TLEARN", "1") == "1"
+    if arm == "tsel":   # user 2026-12-22: a TEACHER that learns which network states matter and broadcasts their code:
+        nk = KT         # input = sign(u) of every hidden neuron + the output's state; code = top-KTA of Wt z; Wt learns
+        # (TLEARN 1) from each code unit's importance imp_q = sum_l sum_j (Back - C)_lj U_l[j, q] (the links' residual the
+        # unit would explain), dWt = ETA_T (imp z - TDEC Wt); TLEARN 0 = fixed random projection
+        Wt = rng.standard_normal((KT, L * N + 1)) / np.sqrt(L * N + 1)
     if arm == "pkg":   # user 2026-12-22: update packages - vector links over components defined at the OUTPUT by its own
         nk = 2         # local state (here the readout's gain sign s): every neuron shares the components, no hidden code
     if arm == "tcode":   # the teacher's own representation is the shared code (rfx: sparse expansion; mlp: hidden)
@@ -195,6 +209,10 @@ def run(args):
                         Rk += RETA * (xs[-1] - rcode @ Rk.T).T @ rcode / KXA / B
                     else:      # replay: the layer's activity is the recalled one
                         xs[-1] = rcode @ Rk.T + SIG * rng.standard_normal((B, N))
+            if arm == "tsel":
+                zt = np.concatenate([np.sign(np.concatenate(us, 1)), s[:, None]], 1)    # (B, L N + 1)
+                ut = zt @ Wt.T
+                cv = (ut >= np.sort(ut, 1)[:, -KTA][:, None]).astype(float)
             logit = s * (xs[-1] @ wo)
             p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
             a = (rng.random(B) < p).astype(float)
@@ -316,8 +334,18 @@ def run(args):
             elif arm != "frozen":
                 C = [None] * L
                 Mb = [None] * L
+                if arm == "scode":   # backward propagation of the state codes (B, N, KS) per layer
+                    rcs = [None] * L
+                    em_out = s[:, None] * Rout[None]                                      # the output's state
+                    rcs[L - 1] = np.abs(wo)[None, :, None] * em_out[:, None, :]
+                    for l in range(L - 2, -1, -1):
+                        emk = np.sign(us[l + 1])[:, :, None] * Rs[l + 1][None]            # layer l+1's emissions
+                        rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
-                    g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
+                    if arm == "scode":
+                        g = Bl[l][None] + np.einsum("nq,bnq->bn", Ul[l], rcs[l])
+                    else:
+                        g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
                     if arm == "bucket":
                         if BKEY != "pre":   # the teacher's code of the event: sparse random expansion of the raw input
                             utc = xt @ Wx.T
@@ -353,11 +381,18 @@ def run(args):
                 if link_on:
                     pw += 0.001 * ((Lc ** 2).mean() - pw)
                     nrm = pw + Lc ** 2 + 1e-6
+                    imp = np.zeros((B, nk)) if arm == "tsel" else None
                     for l in range(L):
                         e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
+                        if arm == "tsel":
+                            imp += e @ Ul[l]
                         Bl[l] += link_on * ETA_B * e.mean(0)
-                        if nk:
+                        if arm == "scode":
+                            Ul[l] += link_on * ETA_U * np.einsum("bn,bnq->nq", e, rcs[l]) / B
+                        elif nk:
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
+                        if arm == "tsel" and TLEARN and l == L - 1 and real:
+                            Wt += ETA_T * (imp.T @ zt / B - TDEC * Wt)
                         if arm == "bucket":
                             Ub[l] += link_on * ETA_U * np.einsum("bn,bnk->nk", e, Mb[l]) / B
             learn_w = arm != "frozen" and not phase1
