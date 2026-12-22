@@ -121,6 +121,15 @@ def run(args):
         # (TLEARN 1) from each code unit's importance imp_q = sum_l sum_j (Back - C)_lj U_l[j, q] (the links' residual the
         # unit would explain), dWt = ETA_T (imp z - TDEC Wt); TLEARN 0 = fixed random projection
         Wt = rng.standard_normal((KT, L * N + 1)) / np.sqrt(L * N + 1)
+    TFEAT = int(E("MT_TFEAT", 0))   # sparse generalisation: each hidden neuron reads only TFEAT random sparse features of
+    # the decoder's code, F_lj = code . R_lj (R_lj: +-1 on ~20% of the code units, / sqrt(#)); its links C_j = (B_j +
+    # u_lj . F_lj) L; the decoder's importance imp_q = sum_lj e_lj u_lj . R_lj[:, q] (one sum per neuron and feature)
+    if arm == "tsel" and TFEAT:
+        Rf = []
+        for _ in range(L):
+            m_ = (rng.random((N, TFEAT, KT)) < 0.2) * rng.choice([-1.0, 1.0], (N, TFEAT, KT))
+            Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
+        uf = [np.zeros((N, TFEAT)) for _ in range(L)]
     if arm == "pkg":   # user 2026-12-22: update packages - vector links over components defined at the OUTPUT by its own
         nk = 2         # local state (here the readout's gain sign s): every neuron shares the components, no hidden code
     if arm == "tcode":   # the teacher's own representation is the shared code (rfx: sparse expansion; mlp: hidden)
@@ -368,7 +377,10 @@ def run(args):
                         emk = np.sign(us[l + 1])[:, :, None] * Rs[l + 1][None]            # layer l+1's emissions
                         rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
-                    if arm == "scode":
+                    if arm == "tsel" and TFEAT:
+                        Ff = np.einsum("bq,nfq->bnf", cv, Rf[l])                        # (B, N, TFEAT)
+                        g = Bl[l][None] + np.einsum("nf,bnf->bn", uf[l], Ff)
+                    elif arm == "scode":
                         g = Bl[l][None] + np.einsum("nq,bnq->bn", Ul[l], rcs[l])
                     else:
                         g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
@@ -423,12 +435,16 @@ def run(args):
                             e = (back[l] - old_prev[1][l]) * (old_prev[3] / (pw + old_prev[3] ** 2 + 1e-6))[:, None]
                         else:
                             e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
-                        if arm == "tsel":
+                        if arm == "tsel" and TFEAT:
+                            imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rf[l])
+                            Ffu = np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l])
+                            uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
+                        elif arm == "tsel":
                             imp += e @ Ul[l]
                         Bl[l] += link_on * ETA_B * e.mean(0)
                         if arm == "scode":
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bnq->nq", e, rcs[l]) / B
-                        elif nk:
+                        elif nk and not (arm == "tsel" and TFEAT):
                             cvu = old_prev[4] if (ALIGN and l < L - 1) else cv
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cvu) / B
                         if arm == "tsel" and TLEARN and l == L - 1 and real:
