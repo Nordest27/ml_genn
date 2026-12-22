@@ -265,3 +265,10 @@ learned decoder   0.97/0.55 1.00/0.98 1.00/0.99 0.99/0.99
 fixed decoder     0.97/0.42 0.99/0.51 0.99/0.68 0.99/0.96
 scall (random)    0.86/0.40 0.99/0.93 0.98/0.92 0.96/0.89
 -> learned decoder learns the flipped case earliest and fully (1 seed); seeds 0, 2 launched for both
+
+== 2026-12-22 learned vs fixed sparse state decoder, 64 units, 3 seeds, finished (flipped accuracy per quarter)
+learned  s0 0.33 0.52 0.73 0.91 | s1 0.55 0.98 0.99 0.99 | s2 0.46 0.44 0.48 0.65   last quarter 0.85 +- 0.10 SE
+fixed    s0 0.37 0.50 0.87 0.56 | s1 0.42 0.51 0.68 0.98 | s2 0.37 0.36 0.39 0.38   last quarter 0.64 +- 0.18 SE
+paired last-quarter difference learned - fixed: +0.35 / +0.01 / +0.27 = +0.21 +- 0.10 (learned >= fixed on every seed;
+fixed s0 rose to 0.87 then fell to 0.56). Reference: TD carrier 0.89 +- 0.08, random code (per-link U) 0.80 +- 0.12.
+capacity sweep (n 16 / 256, learned and fixed, s0-s2) queued.
