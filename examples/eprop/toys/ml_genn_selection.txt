@@ -279,3 +279,9 @@ direct   s0 0.44 0.56 0.79 0.90 | s1 0.45 0.48 0.72 0.96 | s2 0.38 0.74 0.94 0.9
 learned decoder (64)  last quarter 0.85 +- 0.10; fixed decoder (64) 0.64 +- 0.18; TD carrier 0.89 +- 0.08
 -> the aggregator is not needed here: direct random reads of the network's spikes are the best and most reliable (seed 2,
 the decoders' worst, 0.92). Linear reads, low-passed and standardised by the link features at 3 taus.
+
+== 2026-12-22 local direct reads (state_code.source "local": channel 0 = layer below / input, 1 = own layer, 2 = layer above
+/ motor pools; ~16 inputs per neuron and channel; 3 groups per population at any depth), flip25, 3 seeds, finished
+local    s0 0.34 0.41 0.44 0.46 | s1 0.40 0.82 0.95 0.96 | s2 0.36 0.62 0.82 0.92   last quarter 0.78 +- 0.16 SE
+direct (all layers + motor, 4 random channels)  0.93 +- 0.02
+-> local is cheaper but less reliable (seed 0 never learns the flipped case); 2 of 3 seeds match direct.
