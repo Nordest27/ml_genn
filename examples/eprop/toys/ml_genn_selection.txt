@@ -231,3 +231,9 @@ Snake (tuned t30 config, seed 0), motor trace_lambda raised from the tuned 0.855
   motor 0.99  2.09  3.15  4.72  5.76  6.46  6.21 (7.1M)
 -> both learn faster from 1M on (1 seed each); the decision-spanning motor trace found on the delayed selection task
    carries over to Snake. Runs continuing; seeds next if it holds.
+Snake motor lam 0.99 vs tuned 0.855, 3 seeds, mean score last 200 eps:
+              2M           3M           5M
+  motor 0.99  4.72 4.73 4.70 (4.72+-0.01)  5.76 5.42 4.61 (5.26+-0.34)  6.46 6.23 6.23 (6.31+-0.08)
+  base 0.855  3.97 3.84 4.80 (4.20+-0.30)  4.48 4.80 5.03 (4.77+-0.16)  5.71 4.87 5.82 (5.47+-0.30)
+  s0 longer: motor 0.99 10M 7.51 (13.6M 7.51) vs base peak ~6.6 (10-15M); motor 0.97 s0 10M 6.01 (13.7M 5.96, stopped).
+-> the longer motor trace is a consistent gain on Snake (5M: +0.8, SE ~0.3); 0.99 > 0.97. Testing 0.995.
