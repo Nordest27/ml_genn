@@ -70,6 +70,10 @@ def act(u):
     return np.tanh(u) if ACT == "tanh" else np.maximum(u, 0.0)
 
 
+PIPE = E("MT_PIPE", "") == "1"; HOLD = float(E("MT_HOLD", 1)); TTAU = float(E("MT_TTAU", 1))   # time (user 2026-12-22):
+# PIPE: credit moves one layer per step (Back_l(t) from layer l+1's predictions/slopes at t-1; bp likewise), the carrier is
+# broadcast at once; each stream keeps its situation, switching with prob 1/HOLD per step; TTAU: teacher code smoothing
+LTAU = float(E("MT_LTAU", 1))   # the links regress on a slow per-stream trace of the carrier (EMA, LTAU steps)
 SQTOP = E("MT_SQTOP", "") == "1"   # the TOP hidden layer has a square activation (0.5 u^2 - 0.5): its slope u changes sign
 # with the situation, so the credit's situation dependence comes from a hidden state, not the readout (use with MT_FLIP 0)
 
@@ -149,11 +153,14 @@ def run(args):
     plastic = [l < max(1, L // 2) if PLASTIC == "low" else (l >= L // 2 if PLASTIC == "high" else True) for l in range(L)]
     accs = []
     seen = np.zeros(16, bool)
+    c_hold = None; prev = None; zt_ema = None; Lbar = None   # MT_PIPE state: previous step's back / predictions / pre-activations
     for t in range(STEPS):
         for rep in range(1 + REPLAY):   # MT_REPLAY extra steps per real step: a past type re-evoked uniformly over the
             real = rep == 0               # types seen so far, its input regenerated, the teacher's values as the signal
             if real:
-                c = rng.choice(16, B, p=PTYPE)
+                c_new = rng.choice(16, B, p=PTYPE)
+                c = np.where(rng.random(B) < 1.0 / HOLD, c_new, c_hold) if (HOLD > 1 and t > 0) else c_new
+                c_hold = c
                 seen[np.unique(c)] = True
             else:
                 if CODEBUF and buf_p.sum() > 0:   # general: replay a stored teacher CODE (no type, no input)
@@ -211,6 +218,9 @@ def run(args):
                         xs[-1] = rcode @ Rk.T + SIG * rng.standard_normal((B, N))
             if arm == "tsel":
                 zt = np.concatenate([np.sign(np.concatenate(us, 1)), s[:, None]], 1)    # (B, L N + 1)
+                if TTAU > 1:
+                    zt_ema = zt if zt_ema is None else zt_ema + (zt - zt_ema) / TTAU
+                    zt = zt_ema
                 ut = zt @ Wt.T
                 cv = (ut >= np.sort(ut, 1)[:, -KTA][:, None]).astype(float)
             logit = s * (xs[-1] @ wo)
@@ -330,10 +340,19 @@ def run(args):
             back[L - 1] = (s * Lc)[:, None] * wo[None]
             if arm == "bp":
                 for l in range(L - 2, -1, -1):
-                    back[l] = (back[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                    if PIPE:
+                        back[l] = (prev[0][l + 1] * dact_l(prev[2][l + 1], l + 1)) @ W[l + 1] if prev else np.zeros((B, N))
+                    else:
+                        back[l] = (back[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                if PIPE and real:
+                    prev = (back, None, us)
             elif arm != "frozen":
                 C = [None] * L
                 Mb = [None] * L
+                Lc_top = Lc
+                if LTAU > 1 and real:
+                    Lbar = Lc.copy() if Lbar is None else Lbar + (Lc - Lbar) / LTAU
+                    Lc = Lbar   # links: predictions and regression on the slow carrier
                 if arm == "scode":   # backward propagation of the state codes (B, N, KS) per layer
                     rcs = [None] * L
                     em_out = s[:, None] * Rout[None]                                      # the output's state
@@ -376,7 +395,14 @@ def run(args):
                             Pb[l] += ETA_PB * (np.einsum("bnk,bi->nki", M, xin) - cnt[..., None] * Pb[l]) / B
                     C[l] = g * Lc[:, None]
                 for l in range(L - 2, -1, -1):
-                    back[l] = (C[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                    if PIPE:
+                        back[l] = (prev[1][l + 1] * dact_l(prev[2][l + 1], l + 1)) @ W[l + 1] if prev else np.zeros((B, N))
+                    else:
+                        back[l] = (C[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                if PIPE and real:
+                    prev = (None, C, us)
+                if LTAU > 1 and real:
+                    back[L - 1] = (s * Lc_top)[:, None] * wo[None]   # the top hop stays exact (current carrier)
                 link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
                 if link_on:
                     pw += 0.001 * ((Lc ** 2).mean() - pw)

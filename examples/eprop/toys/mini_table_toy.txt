@@ -689,3 +689,66 @@ joint table  tsel    0.51 -> 0.903+-0.057   steps to 0.8: 3856 3352 4154   final
    channels 0.97, onehot 0.95, plain 0.49. square-top task: the random projection of the states is already enough (0.935 ~
    onehot 0.94); learned 0.90 (~bp 0.90), plain 0.83. A teacher that sees the network's states and keeps those that explain
    the links' residual recovers most of the situation specificity without being told which state matters.
+
+== TIME (MT_PIPE 1: credit moves one layer per step, carrier broadcast at once; situations held ~HOLD steps per stream), flip task 8L, links 3x, table carrier, 24k steps, 3 seeds ==
+## pipe, hold 1
+joint table  bp      0.49 -> 0.501+-0.001   steps to 0.8: never never never   final eval common 0.50
+joint table  onehot  0.49 -> 0.494+-0.004   steps to 0.8: never never never   final eval common 0.49
+joint table  pkg     0.49 -> 0.492+-0.003   steps to 0.8: never never never   final eval common 0.48
+joint table  plain   0.49 -> 0.492+-0.003   steps to 0.8: never never never   final eval common 0.48
+joint table  tsel    0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.48
+## pipe, hold 4
+joint table  bp      0.50 -> 0.832+-0.079   steps to 0.8: 9622 never 11522   final eval common 0.860
+joint table  onehot  0.49 -> 0.514+-0.013   steps to 0.8: never never never   final eval common 0.52
+joint table  pkg     0.49 -> 0.510+-0.008   steps to 0.8: never never never   final eval common 0.51
+joint table  plain   0.49 -> 0.491+-0.002   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.49 -> 0.509+-0.006   steps to 0.8: never never never   final eval common 0.51
+## pipe, hold 16
+joint table  bp      0.51 -> 0.914+-0.038   steps to 0.8: 3231 14092 3368   final eval common 0.912 
+joint table  onehot  0.50 -> 0.562+-0.014   steps to 0.8: never never never   final eval common 0.61
+joint table  pkg     0.50 -> 0.549+-0.017   steps to 0.8: never never never   final eval common 0.57
+joint table  plain   0.50 -> 0.493+-0.005   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.48 -> 0.547+-0.013   steps to 0.8: never never never   final eval common 0.57
+## pipe, hold 64
+joint table  bp      0.52 -> 0.852+-0.077   steps to 0.8: 23602 6794 2565   final eval common 0.919 
+joint table  onehot  0.51 -> 0.587+-0.022   steps to 0.8: never never never   final eval common 0.62
+joint table  pkg     0.51 -> 0.577+-0.028   steps to 0.8: never never never   final eval common 0.61
+joint table  plain   0.51 -> 0.488+-0.001   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.47 -> 0.571+-0.020   steps to 0.8: never never never   final eval common 0.59
+-- links regress on a slow per-stream carrier trace (MT_LTAU; top hop exact):
+## pipe, hold 4, carrier trace tau 4
+joint table  onehot  0.49 -> 0.717+-0.063   steps to 0.8: never never 21888   final eval common 0.74
+joint table  pkg     0.49 -> 0.719+-0.101   steps to 0.8: 19047 never never   final eval common 0.75
+joint table  plain   0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.49 -> 0.699+-0.094   steps to 0.8: 21093 never never   final eval common 0.73
+## pipe, hold 16, carrier trace tau 4
+joint table  onehot  0.50 -> 0.942+-0.001   steps to 0.8: 14256 12595 6945   final eval common 0.947
+joint table  pkg     0.50 -> 0.909+-0.036   steps to 0.8: 4375 11245 6043   final eval common 0.943 
+joint table  plain   0.50 -> 0.492+-0.006   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.48 -> 0.833+-0.141   steps to 0.8: 5106 never 6589   final eval common 0.863 
+## pipe, hold 64, carrier trace tau 4
+joint table  onehot  0.51 -> 0.958+-0.003   steps to 0.8: 12690 8870 6244   final eval common 0.962 
+joint table  pkg     0.51 -> 0.863+-0.091   steps to 0.8: never 8855 4610   final eval common 0.878 
+joint table  plain   0.51 -> 0.494+-0.003   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.47 -> 0.911+-0.047   steps to 0.8: 4273 10379 4809   final eval common 0.956 
+## pipe, hold 4, carrier trace tau 16
+joint table  onehot  0.49 -> 0.593+-0.022   steps to 0.8: never never never   final eval common 0.64
+joint table  pkg     0.49 -> 0.579+-0.035   steps to 0.8: never never never   final eval common 0.61
+joint table  plain   0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.49 -> 0.557+-0.021   steps to 0.8: never never never   final eval common 0.59
+## pipe, hold 16, carrier trace tau 16
+joint table  onehot  0.50 -> 0.898+-0.031   steps to 0.8: 8285 18463 9258   final eval common 0.920 
+joint table  pkg     0.50 -> 0.890+-0.033   steps to 0.8: 6751 15482 8592   final eval common 0.925 
+joint table  plain   0.50 -> 0.492+-0.007   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.48 -> 0.811+-0.134   steps to 0.8: 7716 never 10236   final eval common 0.847
+## pipe, hold 64, carrier trace tau 16
+joint table  onehot  0.51 -> 0.910+-0.057   steps to 0.8: 6120 9533 7249   final eval common 0.952 r
+joint table  pkg     0.51 -> 0.926+-0.014   steps to 0.8: 3968 8938 5354   final eval common 0.943 r
+joint table  plain   0.51 -> 0.495+-0.002   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.47 -> 0.915+-0.025   steps to 0.8: 4696 13111 5860   final eval common 0.939 
+-> with hop delays every link arm fails (incl. the onehot oracle, 0.51-0.59) while pipelined bp learns (0.83/0.91/0.85 at
+   hold 4/16/64): the CARRIER is fast (action resampled every step), so the links pair delayed Back with an unrelated
+   carrier. A slow carrier trace for the links fixes it: hold 16 tau 4 onehot 0.94, output channels 0.91, state-selecting
+   teacher 0.83 (2/3 seeds); hold 64 0.96/0.86/0.91 (tau 16: 0.91/0.93/0.92) = pipelined bp or better. hold 4 only partial
+   (tau 4 ~0.70-0.72); tau 16 at hold 4 worse (0.56-0.59): the trace must be shorter than the situation. Slowness is
+   needed in the carrier, and the situation must outlast the hop delays + the trace.
