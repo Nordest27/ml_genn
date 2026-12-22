@@ -206,3 +206,7 @@ delay-1 with decision-spanning traces (hidden + motor trace_lambda 0.99 / 0.995;
    needs; split test (lam 0.99 on motor only / hidden only, s2) running.
   split (s2): lam 0.99 motor only 0.71/0.41 0.75/0.51 0.98/0.88 0.99/0.90 ; hidden only 0.50/0.49 0.49/0.59 0.58/0.50 0.91/0.48
 -> the long trace is needed at the motor pools (1 seed); seeds s0,s1,s3,s4 of motor-only queued.
+  lam 0.99 motor only, more seeds: s0 0.79/0.25 0.84/0.29 0.68/0.35 0.52/0.49 ; s1 0.76/0.37 0.92/0.49 0.90/0.44 0.74/0.39 ;
+            s3 0.66/0.34 0.96/0.39 0.98/0.47 0.97/0.46 ; s4 0.56/0.46 0.51/0.50 0.51/0.51 0.50/0.52
+-> motor-only 1/5 (only s2) vs both 3/6 (s3 needs the hidden trace too): the decision-spanning trace is needed in hidden
+   AND motor. Next: does lam 0.99 cost anything without the delay (flip25, d0)?
