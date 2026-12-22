@@ -272,3 +272,10 @@ fixed    s0 0.37 0.50 0.87 0.56 | s1 0.42 0.51 0.68 0.98 | s2 0.37 0.36 0.39 0.3
 paired last-quarter difference learned - fixed: +0.35 / +0.01 / +0.27 = +0.21 +- 0.10 (learned >= fixed on every seed;
 fixed s0 rose to 0.87 then fell to 0.56). Reference: TD carrier 0.89 +- 0.08, random code (per-link U) 0.80 +- 0.12.
 capacity sweep (n 16 / 256, learned and fixed, s0-s2) queued.
+
+== 2026-12-22 no decoder: situation channels read hidden + motor spikes directly (state_code.source "direct", direct_k 16,
+4 channels, jacobian_in_feat "sitd" per-neuron feature weights), flip25, 3 seeds, finished (flipped accuracy per quarter)
+direct   s0 0.44 0.56 0.79 0.90 | s1 0.45 0.48 0.72 0.96 | s2 0.38 0.74 0.94 0.92   last quarter 0.93 +- 0.02 SE
+learned decoder (64)  last quarter 0.85 +- 0.10; fixed decoder (64) 0.64 +- 0.18; TD carrier 0.89 +- 0.08
+-> the aggregator is not needed here: direct random reads of the network's spikes are the best and most reliable (seed 2,
+the decoders' worst, 0.92). Linear reads, low-passed and standardised by the link features at 3 taus.
