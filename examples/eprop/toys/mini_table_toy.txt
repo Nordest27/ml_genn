@@ -810,3 +810,17 @@ k=1         0.615+-0.022        0.877+-0.107
 k=2         0.920+-0.043        0.907+-0.082
 k=4         0.963+-0.017        0.941+-0.065
 k=2 already matches the full code; k=4 is better on both tasks (fewer per-neuron parameters, decoder still learns from the summed importance).
+
+== 2026-12-22 how the state decoder learns (arm tsel, MT_TFEAT 4, same setup as above, 3 seeds)
+MT_TBACK: mirror = residual returns through the transposed feature wiring; rand = independent sparse random wiring carrying
+e*u per feature; rande = independent random wiring carrying e only. MT_TUNSUP 1 = unsupervised competitive (k-winner) code,
+nothing sent back. MT_TLEARN 0 = fixed random decoder.
+                    flip (xor23)       square top
+mirror              0.963+-0.017       0.941+-0.065
+rand                0.519+-0.022       0.933+-0.069
+rande               0.521+-0.009       0.930+-0.067
+unsupervised        0.495+-0.009       0.889+-0.100
+fixed               0.490+-0.005       0.860+-0.104
+flip: only the credit-driven decoder with a return path matching how neurons read the code learns; random return wiring
+and an unsupervised coarse code both stay at the floor (= fixed). square top: all within error bars, the decoder's
+learning is not what this task needs.

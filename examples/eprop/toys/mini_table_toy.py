@@ -113,6 +113,7 @@ def run(args):
         Rout = np.isin(np.arange(KS), rng.choice(KS, KSA, replace=False)).astype(float)
     KT = int(E("MT_KT", 32)); KTA = int(E("MT_KTA", 4)); ETA_T = float(E("MT_ETA_T", 0.01)); TDEC = float(E("MT_TDEC", 1e-3))
     TLEARN = E("MT_TLEARN", "1") == "1"
+    TUNSUP = E("MT_TUNSUP", "0") == "1"   # decoder learns an unsupervised coarse code (no residual sent back)
     TPUB = float(E("MT_TPUB", 0.0))   # user 2026-12-22: the state decoder PUBLISHES its objective like an output: each code
     # unit's importance imp_q is its carrier; hidden neuron j (a direct input of the decoder) gets the one-hop credit
     # TPUB sum_q imp_q Wt[q, j] (1 - tanh(u_j)^2) (soft state tanh(u) for the gradient), added to its task credit
@@ -129,6 +130,14 @@ def run(args):
         for _ in range(L):
             m_ = (rng.random((N, TFEAT, KT)) < 0.2) * rng.choice([-1.0, 1.0], (N, TFEAT, KT))
             Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
+        TBACK = E("MT_TBACK", "mirror")   # how the residual reaches the decoder: mirror = transposed feature wiring R;
+        # rand = an independent fixed sparse random wiring Rb (same density) carrying e*u per feature; rande = Rb (N, KT)
+        # carrying the neuron's residual e alone
+        Rb = []
+        for _ in range(L):
+            shp = (N, TFEAT, KT) if TBACK == "rand" else (N, KT)
+            m_ = (rng.random(shp) < 0.2) * rng.choice([-1.0, 1.0], shp)
+            Rb.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
         uf = [np.zeros((N, TFEAT)) for _ in range(L)]
     if arm == "pkg":   # user 2026-12-22: update packages - vector links over components defined at the OUTPUT by its own
         nk = 2         # local state (here the readout's gain sign s): every neuron shares the components, no hidden code
@@ -238,6 +247,7 @@ def run(args):
                     zt = zt_ema
                 ut = zt @ Wt.T
                 cv = (ut >= np.sort(ut, 1)[:, -KTA][:, None]).astype(float)
+                tc_now = cv
             logit = s * (xs[-1] @ wo)
             p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
             a = (rng.random(B) < p).astype(float)
@@ -436,7 +446,12 @@ def run(args):
                         else:
                             e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
                         if arm == "tsel" and TFEAT:
-                            imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rf[l])
+                            if TBACK == "mirror":
+                                imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rf[l])
+                            elif TBACK == "rand":
+                                imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rb[l])
+                            else:
+                                imp += e @ Rb[l]
                             Ffu = np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l])
                             uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
                         elif arm == "tsel":
@@ -447,7 +462,10 @@ def run(args):
                         elif nk and not (arm == "tsel" and TFEAT):
                             cvu = old_prev[4] if (ALIGN and l < L - 1) else cv
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cvu) / B
-                        if arm == "tsel" and TLEARN and l == L - 1 and real:
+                        if arm == "tsel" and TUNSUP and l == L - 1 and real:   # unsupervised coarse code: competitive
+                            # (k-winner) learning, each winning unit moves its weights toward the state it won
+                            Wt += ETA_T * (tc_now.T @ zt / B - tc_now.mean(0)[:, None] * Wt)
+                        elif arm == "tsel" and TLEARN and l == L - 1 and real:
                             Wt += ETA_T * (imp.T @ zt / B - TDEC * Wt)
                         if arm == "bucket":
                             Ub[l] += link_on * ETA_U * np.einsum("bn,bnk->nk", e, Mb[l]) / B
