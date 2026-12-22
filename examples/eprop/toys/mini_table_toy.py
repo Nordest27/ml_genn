@@ -113,6 +113,9 @@ def run(args):
         Rout = np.isin(np.arange(KS), rng.choice(KS, KSA, replace=False)).astype(float)
     KT = int(E("MT_KT", 32)); KTA = int(E("MT_KTA", 4)); ETA_T = float(E("MT_ETA_T", 0.01)); TDEC = float(E("MT_TDEC", 1e-3))
     TLEARN = E("MT_TLEARN", "1") == "1"
+    TPUB = float(E("MT_TPUB", 0.0))   # user 2026-12-22: the state decoder PUBLISHES its objective like an output: each code
+    # unit's importance imp_q is its carrier; hidden neuron j (a direct input of the decoder) gets the one-hop credit
+    # TPUB sum_q imp_q Wt[q, j] (1 - tanh(u_j)^2) (soft state tanh(u) for the gradient), added to its task credit
     if arm == "tsel":   # user 2026-12-22: a TEACHER that learns which network states matter and broadcasts their code:
         nk = KT         # input = sign(u) of every hidden neuron + the output's state; code = top-KTA of Wt z; Wt learns
         # (TLEARN 1) from each code unit's importance imp_q = sum_l sum_j (Back - C)_lj U_l[j, q] (the links' residual the
@@ -156,7 +159,7 @@ def run(args):
     plastic = [l < max(1, L // 2) if PLASTIC == "low" else (l >= L // 2 if PLASTIC == "high" else True) for l in range(L)]
     accs = []
     seen = np.zeros(16, bool)
-    c_hold = None; prev = None; old_prev = None; prev_bp_old = None; zt_ema = None; Lbar = None   # MT_PIPE state: previous step's back / predictions / pre-activations
+    imp = None; c_hold = None; prev = None; old_prev = None; prev_bp_old = None; zt_ema = None; Lbar = None   # MT_PIPE state: previous step's back / predictions / pre-activations
     for t in range(STEPS):
         for rep in range(1 + REPLAY):   # MT_REPLAY extra steps per real step: a past type re-evoked uniformly over the
             real = rep == 0               # types seen so far, its input regenerated, the teacher's values as the signal
@@ -490,6 +493,9 @@ def run(args):
                         al_ = ALIGN and l < L - 1 and arm not in ("frozen",) and (old_prev if arm != "bp" else prev_bp_old) is not None
                         pp_ = (old_prev if arm != "bp" else prev_bp_old) if al_ else None
                         dl = back[l] * dact_l(pp_[2][l] if al_ else us[l], l)
+                        if arm == "tsel" and TPUB and imp is not None and real:
+                            th_ = np.tanh(us[l])
+                            dl = dl + TPUB * (imp @ Wt[:, l * N:(l + 1) * N]) * (1.0 - th_ * th_)
                         if PRED:   # the neuron's own prediction of its credit from its presynaptic activity
                             P = (xs[l] @ Vp[l].T if PRED == "pre" else 0.0) + cp[l][None]
                             if real:
