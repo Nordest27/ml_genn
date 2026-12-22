@@ -70,6 +70,18 @@ def act(u):
     return np.tanh(u) if ACT == "tanh" else np.maximum(u, 0.0)
 
 
+SQTOP = E("MT_SQTOP", "") == "1"   # the TOP hidden layer has a square activation (0.5 u^2 - 0.5): its slope u changes sign
+# with the situation, so the credit's situation dependence comes from a hidden state, not the readout (use with MT_FLIP 0)
+
+
+def act_l(u, l):
+    return 0.5 * u * u - 0.5 if (SQTOP and l == L - 1) else act(u)
+
+
+def dact_l(u, l):
+    return u if (SQTOP and l == L - 1) else dact(u)
+
+
 def dact(u):
     return 1.0 - np.tanh(u) ** 2 if ACT == "tanh" else (u > 0).astype(float)
 
@@ -177,7 +189,7 @@ def run(args):
             for l in range(L):
                 u = xs[-1] @ W[l].T + bias[l] + (xr @ W0r.T if (l == 0 and xr is not None) else 0.0)
                 us.append(u)
-                xs.append(act(u) + SIG * rng.standard_normal((B, N)))
+                xs.append(act_l(u, l) + SIG * rng.standard_normal((B, N)))
                 if REINST and l + 1 == REINST:
                     if real:   # learn the reinstatement pathway: code -> this layer's real activity (delta rule)
                         Rk += RETA * (xs[-1] - rcode @ Rk.T).T @ rcode / KXA / B
@@ -300,7 +312,7 @@ def run(args):
             back[L - 1] = (s * Lc)[:, None] * wo[None]
             if arm == "bp":
                 for l in range(L - 2, -1, -1):
-                    back[l] = (back[l + 1] * dact(us[l + 1])) @ W[l + 1]
+                    back[l] = (back[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
             elif arm != "frozen":
                 C = [None] * L
                 Mb = [None] * L
@@ -336,7 +348,7 @@ def run(args):
                             Pb[l] += ETA_PB * (np.einsum("bnk,bi->nki", M, xin) - cnt[..., None] * Pb[l]) / B
                     C[l] = g * Lc[:, None]
                 for l in range(L - 2, -1, -1):
-                    back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
+                    back[l] = (C[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
                 link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
                 if link_on:
                     pw += 0.001 * ((Lc ** 2).mean() - pw)
@@ -372,20 +384,20 @@ def run(args):
                     bk[L - 1] = (sd * Ld)[:, None] * wo[None]
                     for l in range(L - 2, -1, -1):
                         if arm == "bp":
-                            bk[l] = (bk[l + 1] * dact(ush[l + 1])) @ W[l + 1]
+                            bk[l] = (bk[l + 1] * dact_l(ush[l + 1], l + 1)) @ W[l + 1]
                         else:
                             Cd = (Bl[l + 1][None] + (cdv @ Ul[l + 1].T if nk else 0.0)) * Ld[:, None]
-                            bk[l] = (Cd * dact(ush[l + 1])) @ W[l + 1]
+                            bk[l] = (Cd * dact_l(ush[l + 1], l + 1)) @ W[l + 1]
                     for l in range(L):
                         if plastic[l]:
-                            W[l] += LR * np.einsum("bn,bd->nd", bk[l] * dact(ush[l]), xh[l]) / B
+                            W[l] += LR * np.einsum("bn,bd->nd", bk[l] * dact_l(ush[l], l), xh[l]) / B
             if LAG and learn_w and real:
                 xm = xt.copy()
                 for f_ in XMASK:
                     xm[:, f_ * MF:(f_ + 1) * MF] = 0.0
                 utc = xm @ Wx.T
                 tcv_ev = (utc >= np.sort(utc, 1)[:, -KXA][:, None]).astype(float)
-                lagq.append(([back[l] * dact(us[l]) for l in range(L)], [xs[l].copy() for l in range(L)], tcv_ev))
+                lagq.append(([back[l] * dact_l(us[l], l) for l in range(L)], [xs[l].copy() for l in range(L)], tcv_ev))
                 if len(lagq) > LAG:
                     dls, xev_, tcv_old = lagq.pop(0)
                     for l in range(L):
@@ -403,7 +415,7 @@ def run(args):
             if learn_w:
                 for l in range(L):
                     if plastic[l] and (real or not REINST or l >= REINST):   # replay reaches only the layers above
-                        dl = back[l] * dact(us[l])
+                        dl = back[l] * dact_l(us[l], l)
                         if PRED:   # the neuron's own prediction of its credit from its presynaptic activity
                             P = (xs[l] @ Vp[l].T if PRED == "pre" else 0.0) + cp[l][None]
                             if real:
@@ -432,12 +444,12 @@ def run(args):
                         else:
                             W[l] += LR * np.einsum("bn,bd->nd", dl, xs[l]) / B
                         if l == 0 and xr is not None:
-                            W0r += LR * np.einsum("bn,bd->nd", back[0] * dact(us[0]), xr) / B
+                            W0r += LR * np.einsum("bn,bd->nd", back[0] * dact_l(us[0], 0), xr) / B
     ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
     fe = ((ce[:, None] >> np.arange(4)) & 1).astype(float)
     xe = np.repeat(fe, MF, 1) + 0.1 * rng.standard_normal((4096, D0))
     for l in range(L):
-        xe = act(xe @ W[l].T + bias[l]) + SIG * rng.standard_normal((4096, N))
+        xe = act_l(xe @ W[l].T + bias[l], l) + SIG * rng.standard_normal((4096, N))
     se = np.where((fe[:, 2] != fe[:, 3]) if FLIPRULE == "xor23" else (fe[:, 3] > 0), -1.0, 1.0) if FLIP else 1.0
     ge = (((fe[:, 0] + fe[:, 1] + fe[:, 2]) % 2) > 0) if TASK == "parity3" else ((fe[:, 0] * fe[:, 1]) > 0)
     ok = ((se * (xe @ wo)) > 0) == ge

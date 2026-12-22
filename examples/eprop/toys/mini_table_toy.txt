@@ -666,3 +666,11 @@ joint table  tcode   0.49 -> 0.858+-0.094   steps to 0.8: 12578 never 5860   fin
    pkg 0.968 vs tcode 0.858 (rare 0.97 vs 0.74), bp 0.987. The situation information the links need here is the output's own
    state, broadcast on the carrier channels; no hidden code. Caveat: in this toy the only situation dependence of the credit
    is the readout sign, which the channels name exactly; components must be slow on the device (credit reaches j via delays).
+
+== square-activation top layer (MT_SQTOP 1, MT_FLIP 0: the credit's situation dependence comes from a hidden slope, not the readout), parity3 8L, links 3x, table carrier, 24k steps, 3 seeds ==
+## sqtop, no flip, table carrier
+joint table  bp      0.52 -> 0.904+-0.059   steps to 0.8: 2557 2358 2812   final eval common 0.907 rare 0.913   
+joint table  onehot  0.51 -> 0.939+-0.054   steps to 0.8: 8321 3965 5644   final eval common 0.948 rare 0.962   
+joint table  pkg     0.51 -> 0.829+-0.102   steps to 0.8: never 19494 6852   final eval common 0.825 rare 0.838 
+joint table  plain   0.51 -> 0.832+-0.097   steps to 0.8: never 15732 13548   final eval common 0.835 rare 0.846
+-> a smaller gap than the readout flip: plain 0.83 (not the floor - per-unit slope signs leave a nonzero mean Jacobian), onehot 0.94, bp 0.90; output channels = plain (the output's state does not vary). Testbed for tagged packages (sender states).
