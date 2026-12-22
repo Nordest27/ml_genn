@@ -129,6 +129,15 @@ def run(args):
     # network state zt directly (signed, / sqrt(DK)); "lin": the sum itself; "thr": binary, a homeostatic threshold per
     # feature (target rate DRATE) - the fixed decoder's nonlinearity and sparsity without the shared population
     DK = int(E("MT_DK", 16)); DRATE = float(E("MT_DRATE", 0.125))
+    # "post" (user 2026-12-22): activity features coupling a neuron to its own activity AND its post neighbours':
+    # f0 = own activity x_j, f1 = sum_k w_kj x_k / sqrt N (its targets' activity through its own outgoing weights),
+    # f2 = sum_k |w_kj| x_k / sqrt N (top layer: the output's logit times wo_j / |wo_j|); "own": f0 only;
+    # "postonly": f1, f2
+    # "all" adds the PRE neighbours: f3 = sum_m w_jm x_m / sqrt(fan) (signed input), f4 = sum_m |w_jm| x_m / sqrt(fan);
+    # "pre": f3, f4 only
+    PFS = {"post": (0, 1, 2), "own": (0,), "postonly": (1, 2), "all": (0, 1, 2, 3, 4), "pre": (3, 4)}.get(DREAD)
+    if PFS is not None:
+        TFEAT = len(PFS)
     if arm == "tsel" and TFEAT:
         Rf = []
         D_ = (L * N + 1) if DREAD else KT
@@ -137,6 +146,18 @@ def run(args):
                   * rng.choice([-1.0, 1.0], (N, TFEAT, D_)))
             Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
         dth = [np.zeros((N, TFEAT)) for _ in range(L)]
+
+        def pfeat(l, xs_, s_):
+            x = xs_[l + 1]   # xs[0] is the input
+            if l < L - 1:
+                Wn = W[l + 1]; xn = xs_[l + 2]
+                f1 = xn @ Wn / np.sqrt(N); f2 = xn @ np.abs(Wn) / np.sqrt(N)
+            else:
+                lg = (s_ * (x @ wo))[:, None]
+                f1 = lg * wo[None]; f2 = lg * np.abs(wo)[None]
+            xp = xs_[l]; fan_ = np.sqrt(xp.shape[1])
+            fs = (x, f1, f2, xp @ W[l].T / fan_, xp @ np.abs(W[l]).T / fan_)
+            return np.stack([fs[i] for i in PFS], -1)   # (B, N, TFEAT)
 
         def dfeat(F, l, adapt=False):
             if DREAD != "thr":
@@ -406,7 +427,8 @@ def run(args):
                         rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
                     if arm == "tsel" and TFEAT:
-                        Ff = dfeat(np.einsum("bq,nfq->bnf", cv, Rf[l]), l, adapt=True)   # (B, N, TFEAT)
+                        Ff = (pfeat(l, xs, s) if PFS is not None
+                              else dfeat(np.einsum("bq,nfq->bnf", cv, Rf[l]), l, adapt=True))   # (B, N, TFEAT)
                         g = Bl[l][None] + np.einsum("nf,bnf->bn", uf[l], Ff)
                     elif arm == "scode":
                         g = Bl[l][None] + np.einsum("nq,bnq->bn", Ul[l], rcs[l])
@@ -472,7 +494,8 @@ def run(args):
                                 imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rb[l])
                             else:
                                 imp += e @ Rb[l]
-                            Ffu = dfeat(np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l]), l)
+                            Ffu = (pfeat(l, old_prev[5] if (ALIGN and l < L - 1) else xs, s) if PFS is not None else
+                                   dfeat(np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l]), l))
                             uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
                         elif arm == "tsel":
                             imp += e @ Ul[l]

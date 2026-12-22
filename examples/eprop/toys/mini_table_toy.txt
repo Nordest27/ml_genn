@@ -836,3 +836,17 @@ fixed decoder       0.490+-0.005       0.860+-0.104
 learned decoder     0.963+-0.017       0.941+-0.065
 -> direct random reads = the fixed decoder here (floor on flip, ~0.85 on square top). On this task only the credit-learned
 selection solves flip, so it cannot show whether direct reads would match a fixed decoder that works (device flip25).
+
+== 2026-12-22 neighbour-coupled activity features (MT_DREAD own/post/postonly/pre/all; arm tsel, 3 seeds; user: couple a
+neuron's regression to its own activity and all its neighbours', pre and post, so neighbours agree)
+f0 own x_j; post: sum_k w_kj x_k, sum_k |w_kj| x_k (top: output logit x wo_j); pre: sum_m w_jm x_m, sum_m |w_jm| x_m
+                    flip (xor23)       square top
+all (own+pre+post)  0.490+-0.005       0.909+-0.080
+own + post          0.491+-0.005       0.880+-0.097
+post only           0.491+-0.006       0.864+-0.101
+pre only            0.491+-0.005       0.865+-0.105
+own only            0.490+-0.005       0.845+-0.103
+fixed decoder       0.490+-0.005       0.860+-0.104
+learned decoder     0.963+-0.017       0.941+-0.065
+-> flip: every fixed feature set at the floor (only the credit-learned decoder solves it). square top: all > partial >
+own, ordered as coupling would predict but within error bars. The device flip25 task (fixed codes work) is the test.
