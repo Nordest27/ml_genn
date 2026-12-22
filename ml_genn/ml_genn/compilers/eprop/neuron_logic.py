@@ -729,7 +729,7 @@ def add_hop_input(model_copy):
     model_copy.append_sim_code(f"JacIn = {inp};\nJacInM = 0.999 * JacInM + 0.001 * JacIn;")
 
 
-def add_link_features(model_copy, kind, taus, tau_stat=4000.0, sit_k=0):
+def add_link_features(model_copy, kind, taus, tau_stat=4000.0, sit_k=0, eta_uf=0.01, aligned=False):
     """jacobian_in_feat (user 2026-12-20): the local features the input-conditioned feedback links read. Raw drives
     ("ei": Isyn and ISynInh, "in": their sum, "rate": own spikes JacZ), each low-passed at every tau, standardised by
     a slow running mean / variance (tau_stat): JacFs<j>; JacFn = sum_j JacFs<j>^2 (the NLMS normaliser of U).
@@ -741,7 +741,7 @@ def add_link_features(model_copy, kind, taus, tau_stat=4000.0, sit_k=0):
         raw = ["Isyn", "ISynInh"]
     elif kind == "in":
         raw = ["Isyn + ISynInh" if "ISynInh" in names else "Isyn"]
-    elif kind == "sit":   # situation code (user 2026-12-21): ISynSit<k> from the situation population, read only here
+    elif kind in ("sit", "sitd"):   # situation code (user 2026-12-21): ISynSit<k> from the situation population, read only here
         raw = []
         for k in range(sit_k):
             model_copy.add_additional_input_var(f"ISynSit{k}", "scalar", 0.0)
@@ -764,6 +764,31 @@ def add_link_features(model_copy, kind, taus, tau_stat=4000.0, sit_k=0):
             j += 1
     model_copy.add_var("JacFn", "scalar", 0.0)
     code.append("JacFn = " + " + ".join(f"JacFs{i} * JacFs{i}" for i in range(j)) + ";")
+    if kind == "sitd":   # state decoder (user 2026-12-22, toy arm tsel MT_TFEAT): per-neuron feature weights JacUf<f>;
+        # the links send (g + sum_f JacUf_f JacFs_f) L, so C = sum g L + (u . F) Ls. Timing (end of step s): JacCPrev =
+        # C(s-1), computed with the features of the end of step s-2 (JacFsQ) and Ls(s-1) (JacLsP); JacBack(s) carries
+        # the same L. jerr = Back - CPrev; u_f learns on x_f = F_f Ls (own running power, no neuron-wide normaliser);
+        # JacImp<k> = jerr Ls sum_{taus of k} u_f, the residual the decoder unit feeding channel k would explain
+        model_copy.add_additional_input_var("ISynLs", "scalar", 0.0)
+        model_copy.add_var("JacLsP", "scalar", 0.0)
+        nt = len(taus)
+        # aligned (links from relay carriers): Back(s) and C(s) carry the same L, so jerr = Back - C with the
+        # features of the end of step s-1 (JacFsP) and this step's Ls
+        fq, lsp = ("JacFsP", "ISynLs") if aligned else ("JacFsQ", "JacLsP")
+        up = ["{", "const scalar jerr = JacBack - " + ("JacC;" if aligned else "JacCPrev;")]
+        for f in range(j):
+            for v, init in ((f"JacUf{f}", 0.0), (f"JacFsP{f}", 0.0), (f"JacFsQ{f}", 0.0), (f"JacUPw{f}", 1.0)):
+                model_copy.add_var(v, "scalar", init)
+        for k in range(sit_k):
+            model_copy.add_var(f"JacImp{k}", "scalar", 0.0)
+            up.append(f"JacImp{k} = jerr * {lsp} * (" + " + ".join(f"JacUf{k * nt + t}" for t in range(nt)) + ");")
+        for f in range(j):
+            up += [f"{{ const scalar x = {fq}{f} * {lsp};",
+                   f"JacUPw{f} += 0.0001 * (x * x - JacUPw{f});",
+                   f"JacUf{f} += {float(eta_uf)!r} * jerr * x / (JacUPw{f} + x * x + 1e-6); }}",
+                   f"JacFsQ{f} = JacFsP{f}; JacFsP{f} = JacFs{f};"]
+        up += ["JacLsP = ISynLs;", "}"]
+        code += up
     if pre:
         model_copy.prepend_sim_code("\n".join(pre))
     model_copy.append_sim_code("\n".join(code))

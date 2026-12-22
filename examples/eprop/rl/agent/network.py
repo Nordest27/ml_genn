@@ -378,6 +378,11 @@ class StateCodeSpec:
     th_eta: float = 0.01
     k: int = 4                       # channels
     p: float = 0.2                   # channel connection probability
+    eta: float = 0.0                 # > 0 (user 2026-12-22, toy arm tsel MT_TFEAT): a learned state decoder - its input
+                                     # weights learn dg = eta (Imp x - decay g) from the residual the hidden neurons
+                                     # return through the same channel synapses (hidden_rule.jacobian_in_feat "sitd")
+    decay: float = 1e-3
+    tau_x: float = 20.0              # presynaptic spike trace of the decoder's input synapses
 
 
 @dataclass
@@ -1186,6 +1191,7 @@ def add_state_code(built, sc):
             c = Connection(src, code, FixedProbability(sc.p_in, Normal(sd=sc.w_in / np.sqrt(fan))),
                            exc_inh_sign=None, name=f"sc_in{q}")
             c.is_tch_in = True
+            c.sd_eta, c.sd_decay, c.sd_tau = float(sc.eta), float(sc.decay), float(sc.tau_x)
         fan_s = max(1.0, sc.p * sc.n)
         for e, i in built.layers:
             for pop in (e, i):
@@ -1196,6 +1202,7 @@ def add_state_code(built, sc):
                                    exc_inh_sign=None, name=f"scsit{j}_{built.labels.get(pop, id(pop))}")
                     c.is_sit = True
                     c.sit_channel = j
+                    c.sitd = True   # returns the residual to the decoder when the target's links are "sitd"
     built.state_code = code
 
 

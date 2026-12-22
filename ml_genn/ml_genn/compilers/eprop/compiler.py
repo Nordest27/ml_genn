@@ -577,6 +577,7 @@ class EPropCompiler(Compiler):
         compile_state.credit_connections = []
         compile_state.sit_connections = []
         compile_state.tch_connections = []
+        compile_state.sitd_connections = []
         compile_state.relevance_connections = []
         compile_state.relevance_placebo_connections = []
         compile_state.rank_connections = []
@@ -1025,13 +1026,15 @@ class EPropCompiler(Compiler):
         if new:
             with network:
                 for s, h, name, pre, post, relay, hidden_pre, car, *chx in new:
-                    for twin in ((False, True, "car") if relay else (False, True)):
-                        suffix = {False: "", True: "_n", "car": "_r"}[twin]
+                    sitd = rule(h).jacobian_in_feat == "sitd"
+                    for twin in (False, True) + (("car",) if relay else ()) + (("ls",) if sitd else ()):
+                        suffix = {False: "", True: "_n", "car": "_r", "ls": "_s"}[twin]
                         wv = car if (twin == "car" and car is not None) else 0.0
                         c = Connection(s, h, Explicit(pre, post, wv), name=name + suffix)
                         c.is_jac_fb = True
                         c.jac_norm = twin is True
                         c.jac_car = twin == "car"
+                        c.jac_ls = twin == "ls"
                         c.jac_relay_pre = hidden_pre   # the pre is a relay carrier / chain neuron, not a source
                         c.jac_ch = chx[0] if chx else 0   # relay channel (jacobian_relay_channels)
             print(f"[jac_fb] {len(new)} feedback link groups" + (f" ({len(plan)} relay populations)" if plan and not chain else "")
@@ -1104,7 +1107,11 @@ StepRec[srI + 1] = {"VEff" if self.value_reward_feature else "V"};
 StepRec[srI + 2] = PrevVal;
 }}""")
         elif isinstance(pop.neuron, TeacherCode):
-            pass                                        # the teacher's code: fixed expansion, no rule code
+            # the teacher's code: fixed expansion, no rule code; a state decoder also receives the returned residual
+            if any(getattr(c(), "sitd", False) for c in pop.outgoing_connections):
+                model_copy.add_additional_input_var("ISynImp", "scalar", 0.0)
+                model_copy.add_var("Imp", "scalar", 0.0)
+                model_copy.append_sim_code("Imp = ISynImp;")
         elif isinstance(pop.neuron, BooleanUnit):
             # fixed logic units: no learning code, nothing to reset or regularise. When they feed hidden neurons, those
             # synapses address their presynaptic ISynPertEps (as from an input population; the rule sends nothing
@@ -1118,8 +1125,11 @@ StepRec[srI + 2] = PrevVal;
                 neuron_logic.add_hop_input(model_copy)
             r = self.rule_for(pop) if type(pop.neuron) in _JAC_NEURONS else None
             if r is not None and r.jacobian and r.jacobian_in_feat and model_copy.has_var("JacBack"):
+                frm = getattr(self, "_jac_relay_from", {}).get(pop) if r.jacobian_relay else None
+                rule_f = lambda f: self.rule_for(f) if type(f.neuron) in _JAC_NEURONS else None
+                aligned = bool(frm) and any(rule_f(f) is None or not rule_f(f).jacobian_source for f in frm)
                 neuron_logic.add_link_features(model_copy, r.jacobian_in_feat, r.jacobian_in_taus,
-                                               sit_k=r.jacobian_sit_k)
+                                               sit_k=r.jacobian_sit_k, eta_uf=r.jacobian_in_eta, aligned=aligned)
         else:
             neuron_logic.add_input_noise_code(model_copy)
 
@@ -1217,6 +1227,20 @@ StepRec[srI + 2] = PrevVal;
                                             "pre_neuron_var_refs": [("ZDev_pre", "scalar")],
                                             "synapse_dynamics_code": "addToPost(g * ZDev_pre);"},
                                      var_vals={"g": connect_snippet.weight}, pre_neuron_var_refs={"ZDev_pre": "ZDev"})
+        r_t = self.rule_for(target_pop) if type(target_neuron) in _JAC_NEURONS else None
+        if (getattr(conn, "is_sit", False) and getattr(conn, "sitd", False) and r_t is not None and r_t.jacobian
+                and r_t.jacobian_in_feat == "sitd"):
+            # state decoder channel (user 2026-12-22): static code -> ISynSit<k>; every step the SAME synapse returns
+            # g x the neuron's JacImp<k> to its decoder unit (addToPre into ISynImp) - no mirrored connection
+            compile_state.sit_connections.append(conn)
+            compile_state.sitd_connections.append(conn)
+            k = int(conn.sit_channel)
+            return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                            "post_neuron_var_refs": [("Imp_post", "scalar")],
+                                            "pre_spike_syn_code": "addToPost(g);",
+                                            "synapse_dynamics_code": "addToPre(g * Imp_post);"},
+                                     var_vals={"g": connect_snippet.weight},
+                                     post_neuron_var_refs={"Imp_post": f"JacImp{k}"})
         if getattr(conn, "is_sit", False):   # situation code (user 2026-12-21): static, into ISynSit<k>, read only by
             compile_state.sit_connections.append(conn)   # the input-conditioned feedback links (jacobian_in_feat "sit")
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
@@ -1410,6 +1434,29 @@ StepRec[srI + 2] = PrevVal;
             # learned feedback link: C_j += B L_m (L one step late); NLMS on the first hop, both sides on the L of
             # two steps ago (JacBack_post, JacCPrev_post, JacNLPrev_post, JacCPrev_pre)
             r_in = self.rule_for(target_pop)
+            if getattr(conn, "jac_ls", False):   # sitd: the plain carrier sum Ls = sum_m L_m into ISynLs
+                return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
+                                                "pre_neuron_var_refs": [("PG_pre", "scalar")],
+                                                "synapse_dynamics_code": "addToPost(PG_pre);"},
+                                         var_vals={"g": 0.0}, pre_neuron_var_refs={"PG_pre": "JacL" + csfx})
+            if r_in.jacobian_in_feat == "sitd":   # state decoder: per-neuron feature weights (neuron code learns them)
+                nf = len(r_in.jacobian_in_taus) * r_in.jacobian_sit_k
+                eff = "g + " + " + ".join(f"JacUf{f}_post * JacFs{f}_post" for f in range(nf))
+                ln = bool(r_in.jacobian_local_norm)
+                gup = ("JacPw += 0.0001 * (JacCPrev_pre * JacCPrev_pre - JacPw);\n"
+                       "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacPw + JacCPrev_pre * JacCPrev_pre + 1e-6);"
+                       if ln else "g += Eta * (JacBack_post - JacCPrev_post) * JacCPrev_pre / (JacNLPrev_post + 1e-6);")
+                return WeightUpdateModel(
+                    model={"params": [("Eta", "scalar")], "vars": [("g", "scalar")] + ([("JacPw", "scalar")] if ln else []),
+                           "pre_neuron_var_refs": [("PG_pre", "scalar"), ("JacCPrev_pre", "scalar")],
+                           "post_neuron_var_refs": [("JacBack_post", "scalar"), ("JacCPrev_post", "scalar"),
+                                                    ("JacNLPrev_post", "scalar")]
+                                                   + [(f"{v}{f}_post", "scalar") for f in range(nf) for v in ("JacUf", "JacFs")],
+                           "synapse_dynamics_code": (
+                               f"addToPost(({eff}) * PG_pre);\n" + gup)},
+                    param_vals={"Eta": float(r_in.jacobian_eta)}, var_vals={"g": 0.0, **({"JacPw": 1.0} if ln else {})},
+                    pre_neuron_var_refs={"PG_pre": "JacL" + csfx, "JacCPrev_pre": reg_pre},
+                    post_neuron_var_refs={**post_refs, **{f"{v}{f}_post": f"{v}{f}" for f in range(nf) for v in ("JacUf", "JacFs")}})
             if r_in.jacobian_in_feat:   # input-conditioned link (user 2026-12-20): weight g + sum_f U_f F_f
                 nf = len(r_in.jacobian_in_taus) * (2 if r_in.jacobian_in_feat == "ei" else
                                                    r_in.jacobian_sit_k if r_in.jacobian_in_feat == "sit" else 1)
@@ -1461,6 +1508,18 @@ StepRec[srI + 2] = PrevVal;
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                             "pre_spike_syn_code": "addToPost(g);"},
                                      var_vals={"g": connect_snippet.weight})
+        if isinstance(target_neuron, TeacherCode) and getattr(conn, "sd_eta", 0.0) > 0:
+            # learned state decoder input (user 2026-12-22, toy tsel): dg = Eta (Imp_post x - Dec g), x the synapse's
+            # own trace of the presynaptic spikes, Imp the residual returned through the decoder's channel synapses
+            return WeightUpdateModel(
+                model={"params": [("Eta", "scalar"), ("Dec", "scalar"), ("XDec", "scalar")],
+                       "vars": [("g", "scalar"), ("Xp", "scalar")],
+                       "post_neuron_var_refs": [("Imp_post", "scalar")],
+                       "pre_spike_syn_code": "addToPost(g);\nXp += 1.0;",
+                       "synapse_dynamics_code": "Xp *= XDec;\ng += Eta * (Imp_post * Xp - Dec * g);"},
+                param_vals={"Eta": float(conn.sd_eta), "Dec": float(conn.sd_decay),
+                            "XDec": float(np.exp(-1.0 / float(conn.sd_tau)))},
+                var_vals={"g": connect_snippet.weight, "Xp": 0.0}, post_neuron_var_refs={"Imp_post": "Imp"})
         if isinstance(target_neuron, TeacherCode):   # the teacher code's inputs: static random weights
             return WeightUpdateModel(model={"vars": [("g", "scalar", VarAccess.READ_ONLY)],
                                             "pre_spike_syn_code": "addToPost(g);"},
@@ -1928,6 +1987,8 @@ StepRec[srI + 2] = PrevVal;
             connection_populations[c].post_target_var = "ISynCredit"
         for c in getattr(compile_state, "sit_connections", []):
             connection_populations[c].post_target_var = f"ISynSit{c.sit_channel}"
+        for c in getattr(compile_state, "sitd_connections", []):
+            connection_populations[c].pre_target_var = "ISynImp"
         for c in getattr(compile_state, "tch_connections", []):
             connection_populations[c].post_target_var = "ISynTch"
         for c in getattr(compile_state, "relevance_connections", []):
@@ -1939,7 +2000,8 @@ StepRec[srI + 2] = PrevVal;
         for c in getattr(compile_state, "jac_fb_connections", []):
             connection_populations[c].post_target_var = ("ISynCar" + (str(c.jac_ch) if getattr(c, "jac_ch", 0) else "")
                                                          if getattr(c, "jac_car", False)
-                                                         else "ISynNL" if c.jac_norm else "ISynC")
+                                                         else "ISynNL" if c.jac_norm
+                                                         else "ISynLs" if getattr(c, "jac_ls", False) else "ISynC")
         for c in getattr(compile_state, "jac_pd_connections", []):
             connection_populations[c].post_target_var = "ISynPd"
             connection_populations[c].pre_target_var = "ISynPdB"
