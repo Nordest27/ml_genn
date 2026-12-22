@@ -47,6 +47,16 @@ PH2_SCALE = float(E("MT_PH2_SCALE", 0.0)); THR = float(E("MT_THR", 0.8))
 PRED = E("MT_PRED", ""); ETA_P = float(E("MT_ETA_P", 0.05))   # user 2026-12-21: per-neuron learned credit: each hidden
 # neuron predicts its own credit delta_j = back_j act'(u_j) from its presynaptic activity (pre: P_j = V_j . x_{l-1} + c_j, synapse-
 # local LMS) and learns from the prediction, dW = P_j x_{l-1}; "pre_bias": only the bias c_j (the neuron's mean credit)
+XHAT = E("MT_XHAT", ""); ETA_X = float(E("MT_ETA_X", 0.02))   # user 2026-12-22: use the part of the presyn activity
+# PREDICTABLE from the arriving learning signal: sig = per-synapse x_hat_ji = a_ji delta_j + b_ji (LMS, a normalised by
+# the synapse's own running power of delta_j); code = x_hat_i = A_i . teacher code (rfx code of the event); dW = delta x_hat
+LAG = int(E("MT_LAG", 0))   # the learning signal (delta, computed at the event) reaches the synapses LAG steps later, with
+# the teacher's code of its event; the presyn factor then is: XHAT "" = the CURRENT activity | code = A . code (predicted
+# from the arriving code) | oracle = the stored activity of the event
+BKEY = E("MT_BKEY", "pre"); TCW = float(E("MT_TCW", 1.0))   # bucket key: pre (presyn) | pretc (presyn + teacher code x TCW) | tc
+KB = int(E("MT_KB", 8)); ETA_PB = float(E("MT_ETA_PB", 0.05))   # arm bucket (user 2026-12-22): each neuron's own
+# situation code = KB prototypes of its presynaptic activity (competitive learning, distance weighted by |w_ji|: the
+# neuron's own view), its links indexed by its current bucket: C_j = (B_j + U_j[b_j]) L
 TASK = E("MT_TASK", "conj"); FLIPRULE = E("MT_FLIPRULE", "f3")   # harder: MT_TASK parity3, MT_FLIPRULE xor23   # random sparse code: K units, KACT active per type
 # MT_ARMS: comma list of joint arms to run (default all); arm "feat": code = the 4 feature bits (structured, 4 units)
 
@@ -95,6 +105,11 @@ def run(args):
     Bl = [np.zeros(N) for _ in range(L)]
     Vp = [np.zeros((N, D0 if l == 0 else N)) for l in range(L)]; cp = [np.zeros(N) for _ in range(L)]   # MT_PRED
     Ul = [np.zeros((N, nk)) for _ in range(L)]
+    Ax = [np.zeros((N, D0 if l == 0 else N)) for l in range(L)]; bx = [np.zeros_like(z) for z in Ax]
+    Pd = [np.full(N, 1e-4) for _ in range(L)]                      # XHAT sig: per-synapse delta power (shared value)
+    Ac = [np.zeros((D0 if l == 0 else N, KX)) for l in range(L)]    # XHAT code
+    lagq = []   # (dl per layer, x per layer, teacher code) of past events
+    Pb = [None] * L; Ub = [np.zeros((N, KB)) for _ in range(L)]   # arm bucket: prototypes (N, KB, din), bucket links
     pw = 1.0
     base = 0.0
     plastic = [l < max(1, L // 2) if PLASTIC == "low" else (l >= L // 2 if PLASTIC == "high" else True) for l in range(L)]
@@ -278,8 +293,37 @@ def run(args):
                     back[l] = (back[l + 1] * dact(us[l + 1])) @ W[l + 1]
             elif arm != "frozen":
                 C = [None] * L
+                Mb = [None] * L
                 for l in range(L):
                     g = Bl[l][None] + (cv @ Ul[l].T if nk else 0.0)
+                    if arm == "bucket":
+                        if BKEY != "pre":   # the teacher's code of the event: sparse random expansion of the raw input
+                            utc = xt @ Wx.T
+                            tcv = (utc >= np.sort(utc, 1)[:, -KXA][:, None]).astype(float) * TCW
+                        xin = xs[l] if BKEY == "pre" else (tcv if BKEY == "tc" else np.concatenate([xs[l], tcv], 1))
+                        if Pb[l] is None:   # prototypes start at random input samples
+                            Pb[l] = xin[rng.integers(0, B, (N, KB))].copy()
+                        aw = np.abs(W[l])                                        # (N, din) the neuron's own view
+                        if BKEY == "tc":
+                            aw = np.ones((N, KX))
+                        elif BKEY == "pretc":
+                            aw = np.concatenate([aw, np.full((N, KX), aw.mean())], 1)
+                        Q = aw[:, None, :] * Pb[l]                               # (N, KB, din)
+                        d = -2.0 * (xin @ Q.reshape(N * KB, -1).T).reshape(B, N, KB) + (Q * Pb[l]).sum(-1)[None]
+                        M = np.zeros((B, N, KB)); np.put_along_axis(M, d.argmin(-1)[..., None], 1.0, -1)
+                        Mb[l] = M
+                        if E("MT_BDIAG") and real and t % 4000 == 3999:   # purity: how well each neuron's bucket predicts the
+                            bi = d.argmin(-1)                              # flip sign s and the type c (mean over neurons)
+                            ps, pc, used = [], [], []
+                            for j in range(N):
+                                tab_s = np.zeros((KB, 2)); tab_c = np.zeros((KB, 16))
+                                np.add.at(tab_s, (bi[:, j], (s > 0).astype(int)), 1); np.add.at(tab_c, (bi[:, j], c), 1)
+                                ps.append(tab_s.max(1).sum() / B); pc.append(tab_c.max(1).sum() / B); used.append((tab_s.sum(1) > 0).sum())
+                            print(f"t {t} L{l} bucket purity s {np.mean(ps):.2f} type {np.mean(pc):.2f} used {np.mean(used):.1f}/{KB}", flush=True)
+                        g = g + (M * Ub[l][None]).sum(-1)
+                        if real:
+                            cnt = M.sum(0)                                       # (N, KB)
+                            Pb[l] += ETA_PB * (np.einsum("bnk,bi->nki", M, xin) - cnt[..., None] * Pb[l]) / B
                     C[l] = g * Lc[:, None]
                 for l in range(L - 2, -1, -1):
                     back[l] = (C[l + 1] * dact(us[l + 1])) @ W[l + 1]
@@ -292,7 +336,27 @@ def run(args):
                         Bl[l] += link_on * ETA_B * e.mean(0)
                         if nk:
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
+                        if arm == "bucket":
+                            Ub[l] += link_on * ETA_U * np.einsum("bn,bnk->nk", e, Mb[l]) / B
             learn_w = arm != "frozen" and not phase1
+            if LAG and learn_w and real:
+                utc = xt @ Wx.T
+                tcv_ev = (utc >= np.sort(utc, 1)[:, -KXA][:, None]).astype(float)
+                lagq.append(([back[l] * dact(us[l]) for l in range(L)], [xs[l].copy() for l in range(L)], tcv_ev))
+                if len(lagq) > LAG:
+                    dls, xev_, tcv_old = lagq.pop(0)
+                    for l in range(L):
+                        if not plastic[l]:
+                            continue
+                        if XHAT == "code":
+                            Ac[l] += ETA_X * (xs[l] - tcv_ev @ Ac[l].T).T @ tcv_ev / KXA / B * 4   # learned at the event
+                            xf = tcv_old @ Ac[l].T
+                        elif XHAT == "oracle":
+                            xf = xev_[l]
+                        else:
+                            xf = xs[l]
+                        W[l] += LR * np.einsum("bn,bd->nd", dls[l], xf) / B
+                learn_w = False
             if learn_w:
                 for l in range(L):
                     if plastic[l] and (real or not REINST or l >= REINST):   # replay reaches only the layers above
@@ -305,7 +369,25 @@ def run(args):
                                 if PRED == "pre":
                                     Vp[l] += ETA_P * err.T @ xs[l] / B / xs[l].shape[1]
                             dl = P
-                        W[l] += LR * np.einsum("bn,bd->nd", dl, xs[l]) / B
+                        if XHAT == "sig":
+                            xl = xs[l]
+                            md2 = (dl * dl).mean(0); md = dl.mean(0)
+                            if real:
+                                Pd[l] += 0.01 * (md2 - Pd[l])
+                                xh = Ax[l][None] * dl[:, :, None] + bx[l][None]          # (B, N, din)
+                                ex = xl[:, None, :] - xh
+                                Ax[l] += ETA_X * np.einsum("bnd,bn->nd", ex, dl) / B / (Pd[l][:, None] + 1e-8)
+                                bx[l] += ETA_X * ex.mean(0)
+                            W[l] += LR * (Ax[l] * md2[:, None] + bx[l] * md[:, None])   # = mean_b delta x_hat
+                        elif XHAT == "code":
+                            utc = xt @ Wx.T
+                            tcv = (utc >= np.sort(utc, 1)[:, -KXA][:, None]).astype(float)
+                            xh = tcv @ Ac[l].T                                            # (B, din)
+                            if real:
+                                Ac[l] += ETA_X * (xs[l] - xh).T @ tcv / KXA / B * 4
+                            W[l] += LR * np.einsum("bn,bd->nd", dl, xh) / B
+                        else:
+                            W[l] += LR * np.einsum("bn,bd->nd", dl, xs[l]) / B
                         if l == 0 and xr is not None:
                             W0r += LR * np.einsum("bn,bd->nd", back[0] * dact(us[0]), xr) / B
     ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
