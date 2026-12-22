@@ -1176,8 +1176,32 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
 def add_state_code(built, sc):
     """StateCodeSpec: the code population, its static random inputs from the network's own spikes and its k situation
     channels into every hidden E / I population."""
-    if sc.source not in ("motor", "all", "direct"):
-        raise ValueError("state_code.source: 'motor', 'all' or 'direct'")
+    if sc.source not in ("motor", "all", "direct", "local"):
+        raise ValueError("state_code.source: 'motor', 'all', 'direct' or 'local'")
+    if sc.source == "local":   # (user 2026-12-22) direct reads from the neighbour layers only, one channel per relation:
+        # channel 0 = the layer below (the input for layer 0), 1 = its own layer, 2 = the layer above (the motor pools for
+        # the top layer); ~direct_k inputs per neuron and channel. 3 connection groups per target population at any depth
+        # (needs hidden_rule.jacobian_sit_k = 3)
+        if sc.k != 3:
+            raise ValueError("state_code.source 'local': k must be 3 (below / own / above)")
+        es = [e for e, _ in built.layers]
+        with built.network:
+            for li, (e, i) in enumerate(built.layers):
+                below = es[li - 1] if li > 0 else built.input
+                above = es[li + 1] if li + 1 < len(es) else (built.fields[0] if built.fields else None)
+                for pop in (e, i):
+                    if pop is None:
+                        continue
+                    for j, src in enumerate((below, e, above)):
+                        if src is None:
+                            continue
+                        n_s = int(np.prod(src.shape))
+                        c = Connection(src, pop, FixedProbability(min(1.0, sc.direct_k / n_s),
+                                                                  Normal(sd=1.0 / np.sqrt(max(1.0, sc.direct_k)))),
+                                       exc_inh_sign=None, name=f"scl{j}_{built.labels.get(pop, id(pop))}")
+                        c.is_sit = True
+                        c.sit_channel = j
+        return
     if sc.source == "direct":   # no decoder (user 2026-12-22, toy MT_DREAD): every hidden population's k situation
         # channels read the network state directly - static sparse random connections from every hidden E population
         # and the motor pools, ~direct_k inputs per neuron and channel (linear: the link features low-pass and
