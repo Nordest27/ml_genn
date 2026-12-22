@@ -1,0 +1,46 @@
+Delayed-reward toy (delay_reward_toy.py, 2026-12-22, user: updates irrespective of the delay / replays with their own learned reward).
+XOR selection, exact backprop student (tanh 32), reward of decision t delivered at t + D (rewards on the same step add up), reward noise 0.5, B 16, 8 seeds.
+Arms: immediate (no delay, upper bound) | trace (backward view: arriving reward x lam-trace of dlogpi) | rhat (learned rhat(code, action), regressed on the arriving reward through a lam-trace of features, no knowledge of D; student learns at once from rhat(x,a) - E_a rhat) | rhat_replay (+4 replayed past inputs per step scored by rhat).
+Base learner fix: diverse hidden init (W1 1.5/sqrt(D), b1 N(0, 0.5), w2 1/sqrt(NH)) - with small w2 / zero b1 every arm sat at the linear 0.75 XOR optimum; exploration floor p in [0.05, 0.95]; centred inputs.
+
+-- lam 0.7, 20k steps:
+delay 0 task xor steps 20000 B 16 lr 0.05 lam 0.7 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 676 659 589 14240 533 711 515 4634
+  trace        0.977+-0.062   steps to 0.9: 981 641 681 11140 558 never 781 6535
+  rhat         0.818+-0.106   steps to 0.9: never never never never 976 never 1069 never
+  rhat_replay  0.875+-0.125   steps to 0.9: never 1810 699 never 682 never 701 never
+delay 1 task xor steps 20000 B 16 lr 0.05 lam 0.7 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 676 659 589 14240 533 711 515 4634
+  trace        0.950+-0.090   steps to 0.9: never 691 757 never 662 4067 640 1051
+  rhat         0.812+-0.109   steps to 0.9: never never never never 1080 never 1109 never
+  rhat_replay  0.875+-0.125   steps to 0.9: never 865 846 never 791 never 763 never
+delay 3 task xor steps 20000 B 16 lr 0.05 lam 0.7 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 676 659 589 14240 533 711 515 4634
+  trace        1.000+-0.000   steps to 0.9: 8969 1269 1338 2780 1306 1731 2021 1650
+  rhat         0.906+-0.121   steps to 0.9: never 2734 2200 never 2245 2860 2017 never
+  rhat_replay  0.844+-0.121   steps to 0.9: 1129 1212 never never 923 never never never
+delay r3 task xor steps 20000 B 16 lr 0.05 lam 0.7 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 1418 1239 620 912 3353 570 518 906
+  trace        0.945+-0.096   steps to 0.9: 8526 1036 4770 1179 never 3650 671 never
+  rhat         0.813+-0.108   steps to 0.9: never 1475 1369 never never never never never
+  rhat_replay  0.799+-0.086   steps to 0.9: never 846 never never never never never never
+-- lam 0.9, 30k steps:
+delay 6 task xor steps 30000 B 16 lr 0.05 lam 0.9 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 676 659 589 14240 533 711 515 4634
+  trace        0.969+-0.082   steps to 0.9: 4891 1007 1211 never 2566 9875 1088 2340
+  rhat         0.969+-0.082   steps to 0.9: never 3027 4192 8398 2952 3135 2660 4245
+  rhat_replay  1.000+-0.000   steps to 0.9: 1786 14291 6257 6954 5757 1256 1505 1561
+delay 10 task xor steps 30000 B 16 lr 0.05 lam 0.9 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 676 659 589 14240 533 711 515 4634
+  trace        0.938+-0.107   steps to 0.9: 5206 1773 never 10558 5690 never 1804 2313
+  rhat         0.935+-0.107   steps to 0.9: 9975 never 24909 never 4220 7901 3600 8820
+  rhat_replay  0.937+-0.108   steps to 0.9: 7432 5133 12672 4295 never 14315 13146 never
+delay r10 task xor steps 30000 B 16 lr 0.05 lam 0.9 eta 0.05 rnoise 0.5 replay 4 seeds 8; accuracy last 20% (mean+-sd), steps to 0.9
+  immediate    1.000+-0.000   steps to 0.9: 1418 1239 620 912 3353 570 518 906
+  trace        0.969+-0.083   steps to 0.9: 1174 2365 2632 2336 17145 1370 4317 never
+  rhat         0.906+-0.121   steps to 0.9: never 2947 2356 never 2665 2600 2223 never
+  rhat_replay  0.874+-0.126   steps to 0.9: never 2408 970 never 1244 never 889 never
+-> with independent decisions the backward view copes with delays up to 10 (confounding is zero-mean noise); the learned reward
+   model is worse at short delays (half the seeds stall near the linear 0.75 optimum - its smooth, lagging signal does not escape
+   it), catches up at long fixed delays, and with replay is best at delay 6 (8/8 seeds) but worse with variable delays (r10).
+   Not a clear win; the hard case for traces is likely correlated decisions / long variable delays, not this one.
