@@ -1167,7 +1167,7 @@ class HiddenRuleConfig:
             raise ValueError("jacobian_eta must be >= 0")
         if self.jacobian_source_pooled and (not self.jacobian_source or self.noise_site != "soma"):
             raise ValueError("jacobian_source_pooled needs jacobian_source and noise_site 'soma'")
-        if self.jacobian_source_signal not in ("pg", "bern", "hebb", "ve", "noise_g"):
+        if self.jacobian_source_signal not in ("pg", "bern", "hebb", "ve", "ve_tde", "noise_g"):
             raise ValueError("jacobian_source_signal: 'pg', 'bern', 'hebb' or 've' ('contrast' removed 2026-12-14: "
                              "TdE (z - zbar) times the hidden update's own TD error gave TdE^2, no reward sign; "
                              "'hebb' is the TD-modulated contrast once the hidden update applies TdE)")

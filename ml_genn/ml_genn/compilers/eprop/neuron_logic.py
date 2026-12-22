@@ -637,7 +637,7 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
         if signal == "noise_g":
             model_copy.add_var("JacNzF", "scalar", 0.0)
             model_copy.add_var("JacPsiBar", "scalar", 0.0)
-        if signal not in ("pg", "ve", "noise_g"):
+        if signal not in ("pg", "ve", "ve_tde", "noise_g"):
             if signal == "bern":
                 model_copy.add_var("JacBP", "scalar", 0.5)
                 # no TdE (fixed 2026-12-14): the hidden update multiplies the credit by the TD error itself
@@ -665,6 +665,9 @@ def add_jacobian(model_copy, source, credit="back", signal="pg", decay=0.99, sou
         elif signal == "ve":   # minus: the critic term enters e-prop as PG - eprop_value VE (fixed 2026-12-13; it was +VE,
             # which pushed the hidden layers to increase the value error)
             code += [f"JacL = -{sg}VE;"]
+        elif signal == "ve_tde":   # 2026-12-22, direct scheme (hidden TdE fixed at 1): the critic term coupled to the
+            # transported TD error at the source, -VE x TdE (the value-side counterpart of the direct TdE x trace(PG))
+            code += [f"JacL = -{sg}VE * ISynTdE;"]
         elif signal == "bern":
             code += ["JacBP = BernP;"]
         elif signal == "noise_g":
