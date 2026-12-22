@@ -824,3 +824,15 @@ fixed               0.490+-0.005       0.860+-0.104
 flip: only the credit-driven decoder with a return path matching how neurons read the code learns; random return wiring
 and an unsupervised coarse code both stay at the floor (= fixed). square top: all within error bars, the decoder's
 learning is not what this task needs.
+
+== 2026-12-22 no decoder: features read the network state directly (MT_DREAD; arm tsel, TFEAT 4, 3 seeds)
+each neuron's 4 features read DK random units of zt = [sign(all pre-activations), s] (signed / sqrt DK); lin = the sum,
+thr = binary with a homeostatic threshold per feature (rate 1/8)
+                    flip (xor23)       square top
+lin DK16            0.491+-0.005       0.891+-0.107
+thr DK16            0.491+-0.005       0.831+-0.106
+thr DK64            0.491+-0.005       0.845+-0.101
+fixed decoder       0.490+-0.005       0.860+-0.104
+learned decoder     0.963+-0.017       0.941+-0.065
+-> direct random reads = the fixed decoder here (floor on flip, ~0.85 on square top). On this task only the credit-learned
+selection solves flip, so it cannot show whether direct reads would match a fixed decoder that works (device flip25).

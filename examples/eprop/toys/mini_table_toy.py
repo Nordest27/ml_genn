@@ -125,11 +125,26 @@ def run(args):
     TFEAT = int(E("MT_TFEAT", 0))   # sparse generalisation: each hidden neuron reads only TFEAT random sparse features of
     # the decoder's code, F_lj = code . R_lj (R_lj: +-1 on ~20% of the code units, / sqrt(#)); its links C_j = (B_j +
     # u_lj . F_lj) L; the decoder's importance imp_q = sum_lj e_lj u_lj . R_lj[:, q] (one sum per neuron and feature)
+    DREAD = E("MT_DREAD", "")   # no decoder (user 2026-12-22): each neuron's TFEAT features read DK random units of the
+    # network state zt directly (signed, / sqrt(DK)); "lin": the sum itself; "thr": binary, a homeostatic threshold per
+    # feature (target rate DRATE) - the fixed decoder's nonlinearity and sparsity without the shared population
+    DK = int(E("MT_DK", 16)); DRATE = float(E("MT_DRATE", 0.125))
     if arm == "tsel" and TFEAT:
         Rf = []
+        D_ = (L * N + 1) if DREAD else KT
         for _ in range(L):
-            m_ = (rng.random((N, TFEAT, KT)) < 0.2) * rng.choice([-1.0, 1.0], (N, TFEAT, KT))
+            m_ = ((rng.random((N, TFEAT, D_)) < (DK / D_ if DREAD else 0.2))
+                  * rng.choice([-1.0, 1.0], (N, TFEAT, D_)))
             Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
+        dth = [np.zeros((N, TFEAT)) for _ in range(L)]
+
+        def dfeat(F, l, adapt=False):
+            if DREAD != "thr":
+                return F
+            z_ = (F > dth[l][None]).astype(float)
+            if adapt:
+                dth[l] += 0.01 * (z_.mean(0) - DRATE)
+            return z_
         TBACK = E("MT_TBACK", "mirror")   # how the residual reaches the decoder: mirror = transposed feature wiring R;
         # rand = an independent fixed sparse random wiring Rb (same density) carrying e*u per feature; rande = Rb (N, KT)
         # carrying the neuron's residual e alone
@@ -245,8 +260,11 @@ def run(args):
                 if TTAU > 1:
                     zt_ema = zt if zt_ema is None else zt_ema + (zt - zt_ema) / TTAU
                     zt = zt_ema
-                ut = zt @ Wt.T
-                cv = (ut >= np.sort(ut, 1)[:, -KTA][:, None]).astype(float)
+                if DREAD:
+                    cv = zt   # the raw state: each neuron's features read it directly
+                else:
+                    ut = zt @ Wt.T
+                    cv = (ut >= np.sort(ut, 1)[:, -KTA][:, None]).astype(float)
                 tc_now = cv
             logit = s * (xs[-1] @ wo)
             p = 1.0 / (1.0 + np.exp(-np.clip(logit, -30, 30)))
@@ -388,7 +406,7 @@ def run(args):
                         rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
                     if arm == "tsel" and TFEAT:
-                        Ff = np.einsum("bq,nfq->bnf", cv, Rf[l])                        # (B, N, TFEAT)
+                        Ff = dfeat(np.einsum("bq,nfq->bnf", cv, Rf[l]), l, adapt=True)   # (B, N, TFEAT)
                         g = Bl[l][None] + np.einsum("nf,bnf->bn", uf[l], Ff)
                     elif arm == "scode":
                         g = Bl[l][None] + np.einsum("nq,bnq->bn", Ul[l], rcs[l])
@@ -446,13 +464,15 @@ def run(args):
                         else:
                             e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
                         if arm == "tsel" and TFEAT:
-                            if TBACK == "mirror":
+                            if DREAD:
+                                pass
+                            elif TBACK == "mirror":
                                 imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rf[l])
                             elif TBACK == "rand":
                                 imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rb[l])
                             else:
                                 imp += e @ Rb[l]
-                            Ffu = np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l])
+                            Ffu = dfeat(np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l]), l)
                             uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
                         elif arm == "tsel":
                             imp += e @ Ul[l]
@@ -462,7 +482,9 @@ def run(args):
                         elif nk and not (arm == "tsel" and TFEAT):
                             cvu = old_prev[4] if (ALIGN and l < L - 1) else cv
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cvu) / B
-                        if arm == "tsel" and TUNSUP and l == L - 1 and real:   # unsupervised coarse code: competitive
+                        if arm == "tsel" and DREAD:
+                            pass
+                        elif arm == "tsel" and TUNSUP and l == L - 1 and real:   # unsupervised coarse code: competitive
                             # (k-winner) learning, each winning unit moves its weights toward the state it won
                             Wt += ETA_T * (tc_now.T @ zt / B - tc_now.mean(0)[:, None] * Wt)
                         elif arm == "tsel" and TLEARN and l == L - 1 and real:
