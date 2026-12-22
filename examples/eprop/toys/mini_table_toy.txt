@@ -752,3 +752,41 @@ joint table  tsel    0.47 -> 0.915+-0.025   steps to 0.8: 4696 13111 5860   fina
    teacher 0.83 (2/3 seeds); hold 64 0.96/0.86/0.91 (tau 16: 0.91/0.93/0.92) = pipelined bp or better. hold 4 only partial
    (tau 4 ~0.70-0.72); tau 16 at hold 4 worse (0.56-0.59): the trace must be shorter than the situation. Slowness is
    needed in the carrier, and the situation must outlast the hop delays + the trace.
+
+== DEVICE TIMING in the toy (MT_ALIGN 1 with MT_PIPE 1): each link regresses Back(t) on its OWN previous prediction (same carrier L(t-1) as the neighbours' C(t-1), as compiler.py does), update pairs Back(t) with the previous step's activity; 3 seeds ==
+(first run had a bug - previous-step state never saved, links below the top never learned: discarded)
+## aligned pipe, hold 4, carrier trace tau 1
+joint table  onehot  0.49 -> 0.985+-0.007   steps to 0.8: 12328 8780 4682   final eval common 0.983 
+joint table  pkg     0.49 -> 0.974+-0.015   steps to 0.8: 2204 5400 3189   final eval common 0.975 r
+joint table  plain   0.49 -> 0.490+-0.004   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.49 -> 0.903+-0.111   steps to 0.8: 2626 never 3313   final eval common 0.898 
+## aligned pipe, hold 16, carrier trace tau 1
+joint table  onehot  0.50 -> 0.986+-0.006   steps to 0.8: 8973 7356 4915   final eval common 0.987 r
+joint table  pkg     0.50 -> 0.974+-0.014   steps to 0.8: 2318 5428 3274   final eval common 0.975 r
+joint table  plain   0.50 -> 0.492+-0.007   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.48 -> 0.942+-0.058   steps to 0.8: 2643 12694 3556   final eval common 0.985 
+## aligned pipe, hold 64, carrier trace tau 1
+joint table  onehot  0.51 -> 0.937+-0.063   steps to 0.8: 20124 7649 5751   final eval common 0.962 
+joint table  pkg     0.51 -> 0.973+-0.013   steps to 0.8: 2699 5717 3418   final eval common 0.976 r
+joint table  plain   0.51 -> 0.492+-0.002   steps to 0.8: never never never   final eval common 0.48
+joint table  tsel    0.47 -> 0.940+-0.058   steps to 0.8: 2691 8055 3299   final eval common 0.984 r
+## aligned pipe, hold 4, carrier trace tau 4
+joint table  onehot  0.49 -> 0.931+-0.034   steps to 0.8: 12071 16583 6417   final eval common 0.948
+joint table  pkg     0.49 -> 0.940+-0.018   steps to 0.8: 3382 9204 4853   final eval common 0.953 r
+joint table  plain   0.49 -> 0.491+-0.003   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.49 -> 0.875+-0.110   steps to 0.8: 3956 never 4776   final eval common 0.873 
+## aligned pipe, hold 16, carrier trace tau 4
+joint table  onehot  0.50 -> 0.966+-0.004   steps to 0.8: 7908 7548 5843   final eval common 0.968 r
+joint table  pkg     0.50 -> 0.944+-0.018   steps to 0.8: 2621 7121 3776   final eval common 0.955 r
+joint table  plain   0.50 -> 0.492+-0.006   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.48 -> 0.923+-0.051   steps to 0.8: 2973 13922 3873   final eval common 0.966 
+## aligned pipe, hold 64, carrier trace tau 4
+joint table  onehot  0.51 -> 0.966+-0.002   steps to 0.8: 8509 8244 5983   final eval common 0.971 r
+joint table  pkg     0.51 -> 0.870+-0.095   steps to 0.8: never 7898 3748   final eval common 0.883 
+joint table  plain   0.51 -> 0.495+-0.002   steps to 0.8: never never never   final eval common 0.49
+joint table  tsel    0.47 -> 0.924+-0.052   steps to 0.8: 2952 12193 3573   final eval common 0.969 
+-> with the device's alignment no slow carrier is needed: hold 4/16/64 onehot 0.985/0.986/0.937, output channels 0.974/
+   0.974/0.973, state-selecting teacher 0.90/0.94/0.94 - above pipelined bp (0.84/0.91/0.85); the carrier trace (tau 4)
+   only costs a little. The earlier "slow carrier" result was the mismatch of my first pipelined toy (it paired Back(t) with
+   the current carrier), which the device does not have. Situation-specific links survive hop delays when the regression
+   is aligned; the situation must outlast the hops (hold 1 fails for everything, bp included).

@@ -73,6 +73,9 @@ def act(u):
 PIPE = E("MT_PIPE", "") == "1"; HOLD = float(E("MT_HOLD", 1)); TTAU = float(E("MT_TTAU", 1))   # time (user 2026-12-22):
 # PIPE: credit moves one layer per step (Back_l(t) from layer l+1's predictions/slopes at t-1; bp likewise), the carrier is
 # broadcast at once; each stream keeps its situation, switching with prob 1/HOLD per step; TTAU: teacher code smoothing
+ALIGN = E("MT_ALIGN", "") == "1"   # with PIPE: the device's timing - each link regresses the arriving Back(t) on its OWN
+# previous prediction (previous code and carrier, the same carrier the neighbours' C(t-1) used); the update pairs Back(t)
+# with the previous step's activity (the top hop stays current)
 LTAU = float(E("MT_LTAU", 1))   # the links regress on a slow per-stream trace of the carrier (EMA, LTAU steps)
 SQTOP = E("MT_SQTOP", "") == "1"   # the TOP hidden layer has a square activation (0.5 u^2 - 0.5): its slope u changes sign
 # with the situation, so the credit's situation dependence comes from a hidden state, not the readout (use with MT_FLIP 0)
@@ -153,7 +156,7 @@ def run(args):
     plastic = [l < max(1, L // 2) if PLASTIC == "low" else (l >= L // 2 if PLASTIC == "high" else True) for l in range(L)]
     accs = []
     seen = np.zeros(16, bool)
-    c_hold = None; prev = None; zt_ema = None; Lbar = None   # MT_PIPE state: previous step's back / predictions / pre-activations
+    c_hold = None; prev = None; old_prev = None; prev_bp_old = None; zt_ema = None; Lbar = None   # MT_PIPE state: previous step's back / predictions / pre-activations
     for t in range(STEPS):
         for rep in range(1 + REPLAY):   # MT_REPLAY extra steps per real step: a past type re-evoked uniformly over the
             real = rep == 0               # types seen so far, its input regenerated, the teacher's values as the signal
@@ -344,8 +347,9 @@ def run(args):
                         back[l] = (prev[0][l + 1] * dact_l(prev[2][l + 1], l + 1)) @ W[l + 1] if prev else np.zeros((B, N))
                     else:
                         back[l] = (back[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                prev_bp_old = prev
                 if PIPE and real:
-                    prev = (back, None, us)
+                    prev = (back, None, us, None, None, xs)
             elif arm != "frozen":
                 C = [None] * L
                 Mb = [None] * L
@@ -399,8 +403,9 @@ def run(args):
                         back[l] = (prev[1][l + 1] * dact_l(prev[2][l + 1], l + 1)) @ W[l + 1] if prev else np.zeros((B, N))
                     else:
                         back[l] = (C[l + 1] * dact_l(us[l + 1], l + 1)) @ W[l + 1]
+                old_prev = prev
                 if PIPE and real:
-                    prev = (None, C, us)
+                    prev = (None, C, us, Lc, cv, xs)
                 if LTAU > 1 and real:
                     back[L - 1] = (s * Lc_top)[:, None] * wo[None]   # the top hop stays exact (current carrier)
                 link_on = 1.0 if ((mode == "joint") or phase1) else PH2_SCALE   # MT_PH2_SCALE: links keep learning slowly
@@ -409,14 +414,20 @@ def run(args):
                     nrm = pw + Lc ** 2 + 1e-6
                     imp = np.zeros((B, nk)) if arm == "tsel" else None
                     for l in range(L):
-                        e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
+                        if ALIGN and l < L - 1:
+                            if old_prev is None:
+                                continue
+                            e = (back[l] - old_prev[1][l]) * (old_prev[3] / (pw + old_prev[3] ** 2 + 1e-6))[:, None]
+                        else:
+                            e = (back[l] - C[l]) * (Lc / nrm)[:, None]           # (B, N)
                         if arm == "tsel":
                             imp += e @ Ul[l]
                         Bl[l] += link_on * ETA_B * e.mean(0)
                         if arm == "scode":
                             Ul[l] += link_on * ETA_U * np.einsum("bn,bnq->nq", e, rcs[l]) / B
                         elif nk:
-                            Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cv) / B
+                            cvu = old_prev[4] if (ALIGN and l < L - 1) else cv
+                            Ul[l] += link_on * ETA_U * np.einsum("bn,bk->nk", e, cvu) / B
                         if arm == "tsel" and TLEARN and l == L - 1 and real:
                             Wt += ETA_T * (imp.T @ zt / B - TDEC * Wt)
                         if arm == "bucket":
@@ -476,7 +487,9 @@ def run(args):
             if learn_w:
                 for l in range(L):
                     if plastic[l] and (real or not REINST or l >= REINST):   # replay reaches only the layers above
-                        dl = back[l] * dact_l(us[l], l)
+                        al_ = ALIGN and l < L - 1 and arm not in ("frozen",) and (old_prev if arm != "bp" else prev_bp_old) is not None
+                        pp_ = (old_prev if arm != "bp" else prev_bp_old) if al_ else None
+                        dl = back[l] * dact_l(pp_[2][l] if al_ else us[l], l)
                         if PRED:   # the neuron's own prediction of its credit from its presynaptic activity
                             P = (xs[l] @ Vp[l].T if PRED == "pre" else 0.0) + cp[l][None]
                             if real:
@@ -503,7 +516,7 @@ def run(args):
                                 Ac[l] += ETA_X * (xs[l] - xh).T @ tcv / KXA / B * 4
                             W[l] += LR * np.einsum("bn,bd->nd", dl, xh) / B
                         else:
-                            W[l] += LR * np.einsum("bn,bd->nd", dl, xs[l]) / B
+                            W[l] += LR * np.einsum("bn,bd->nd", dl, pp_[5][l] if al_ else xs[l]) / B
                         if l == 0 and xr is not None:
                             W0r += LR * np.einsum("bn,bd->nd", back[0] * dact_l(us[0], 0), xr) / B
     ce = rng.integers(0, 16, 4096)                                  # final evaluation, all types equally
