@@ -224,3 +224,10 @@ last-quarter flipped, s0-s2 (mean +- SE):   default lam   0.97          0.99
                                   delay-1   ~0.5 (0/4)    0.47 +- 0.10  0.56 +- 0.23 (3/6 over s0-s5)
 -> no single lam serves both timings: lam 0.97 keeps the no-delay task (2/3) but loses the delay, 0.99 the reverse. Points to a
    trace whose timing adapts to the reward (two timescales / learned mixture per synapse - the toy kernel recovered the delay).
+Snake (tuned t30 config, seed 0), motor trace_lambda raised from the tuned 0.855 (hidden already 0.987); mean score last 200 eps:
+              0.5M  1M    2M    3M    5M    ~7M
+  base 0.855  2.36  2.82  3.97  4.48  5.71  5.06
+  motor 0.97  2.24  3.96  5.01  5.37  5.41  6.46 (7.1M)
+  motor 0.99  2.09  3.15  4.72  5.76  6.46  6.21 (7.1M)
+-> both learn faster from 1M on (1 seed each); the decision-spanning motor trace found on the delayed selection task
+   carries over to Snake. Runs continuing; seeds next if it holds.
