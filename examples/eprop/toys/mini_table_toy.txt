@@ -650,3 +650,19 @@ joint table  tcode   0.49 -> 0.961+-0.014   steps to 0.8: 15717 8179 1667   fina
    rare codes; dreaming them uniformly cannot add what those maps lack. With exact credit (bp) dreams help a little
    (rare 0.81 -> 0.86-0.91, overlapping spreads). Next candidate: let the links learn on dream steps too (their one-hop
    target is computable from the dreamed activity).
+
+== 2026-12-22: update PACKAGES (arm pkg): vector links over components defined at the output by its own state (here 2 channels = readout gain sign s), carrier broadcast per channel, links C_j in R^2; hard 8L, links 3x, 24k steps, 3 seeds ==
+## table carrier
+joint table  bp      0.50 -> 0.951+-0.057   steps to 0.8: 1640 4812 2004   final eval common 0.992 rare 0.909   
+joint table  onehot  0.49 -> 0.951+-0.047   steps to 0.8: 4663 14571 4441   final eval common 0.954 rare 0.958  
+joint table  pkg     0.49 -> 0.974+-0.015   steps to 0.8: 2203 5169 3171   final eval common 0.976 rare 0.975   
+joint table  plain   0.49 -> 0.491+-0.005   steps to 0.8: never never never   final eval common 0.486 rare 0.488
+## learned teacher rfx
+joint table  bp      0.49 -> 0.987+-0.006   steps to 0.8: 3269 6452 5686   final eval common 0.988 rare 0.989   
+joint table  pkg     0.49 -> 0.968+-0.010   steps to 0.8: 3946 7294 6749   final eval common 0.974 rare 0.967   
+joint table  plain   0.49 -> 0.491+-0.009   steps to 0.8: never never never   final eval common 0.498 rare 0.487
+joint table  tcode   0.49 -> 0.858+-0.094   steps to 0.8: 12578 never 5860   final eval common 0.981 rare 0.737 
+-> 2 output-defined channels are enough: pkg 0.974 (table) >= onehot situation code 0.951 ~ bp 0.951; with the learned teacher
+   pkg 0.968 vs tcode 0.858 (rare 0.97 vs 0.74), bp 0.987. The situation information the links need here is the output's own
+   state, broadcast on the carrier channels; no hidden code. Caveat: in this toy the only situation dependence of the credit
+   is the readout sign, which the channels name exactly; components must be slow on the device (credit reaches j via delays).

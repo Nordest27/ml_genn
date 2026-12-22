@@ -85,6 +85,8 @@ def run(args):
              "onehot": np.eye(16), "feat": ((np.arange(16)[:, None] >> np.arange(4)) & 1).astype(float)}
     code_tab = codes.get(arm)
     nk = code_tab.shape[1] if code_tab is not None else 0
+    if arm == "pkg":   # user 2026-12-22: update packages - vector links over components defined at the OUTPUT by its own
+        nk = 2         # local state (here the readout's gain sign s): every neuron shares the components, no hidden code
     if arm == "tcode":   # the teacher's own representation is the shared code (rfx: sparse expansion; mlp: hidden)
         nk = KX if CRITIC in ("rfx", "grad") else 32
     ccode = (np.eye(16) if CCODE == "onehot" else
@@ -160,7 +162,7 @@ def run(args):
                 else:
                     cv = np.tanh(xt @ Wq1.T)
             else:
-                cv = code_tab[c] if nk else None
+                cv = code_tab[c] if code_tab is not None else None
             if TASK == "parity3":   # harder: good iff features 0, 1, 2 have odd parity
                 good = ((feat[:, 0] + feat[:, 1] + feat[:, 2]) % 2) > 0
             else:
@@ -169,6 +171,8 @@ def run(args):
             s = np.where(fl, -1.0, 1.0) if FLIP else np.ones(B)
             if CODEBUF and not real and buf_p.sum() > 0:
                 s = buf_s[ridx]   # the stored event's readout sign (part of what the event was)
+            if arm == "pkg":
+                cv = np.stack([s > 0, s < 0], 1).astype(float)
             xs, us = [x0], []
             for l in range(L):
                 u = xs[-1] @ W[l].T + bias[l] + (xr @ W0r.T if (l == 0 and xr is not None) else 0.0)
