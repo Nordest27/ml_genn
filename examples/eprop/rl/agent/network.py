@@ -383,6 +383,7 @@ class StateCodeSpec:
                                      # return through the same channel synapses (hidden_rule.jacobian_in_feat "sitd")
     decay: float = 1e-3
     tau_x: float = 20.0              # presynaptic spike trace of the decoder's input synapses
+    direct_k: float = 16.0           # source "direct": inputs per neuron and channel (no decoder population)
 
 
 @dataclass
@@ -1175,8 +1176,28 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
 def add_state_code(built, sc):
     """StateCodeSpec: the code population, its static random inputs from the network's own spikes and its k situation
     channels into every hidden E / I population."""
-    if sc.source not in ("motor", "all"):
-        raise ValueError("state_code.source: 'motor' or 'all'")
+    if sc.source not in ("motor", "all", "direct"):
+        raise ValueError("state_code.source: 'motor', 'all' or 'direct'")
+    if sc.source == "direct":   # no decoder (user 2026-12-22, toy MT_DREAD): every hidden population's k situation
+        # channels read the network state directly - static sparse random connections from every hidden E population
+        # and the motor pools, ~direct_k inputs per neuron and channel (linear: the link features low-pass and
+        # standardise them)
+        srcs = [e for e, _ in built.layers if e is not None] + ([built.fields[0]] if built.fields else [])
+        n_in = sum(int(np.prod(p.shape)) for p in srcs)
+        pd = min(1.0, sc.direct_k / n_in)
+        with built.network:
+            for e, i in built.layers:
+                for pop in (e, i):
+                    if pop is None:
+                        continue
+                    for j in range(sc.k):
+                        for q, src in enumerate(srcs):
+                            c = Connection(src, pop, FixedProbability(pd, Normal(sd=1.0 / np.sqrt(max(1.0, sc.direct_k)))),
+                                           exc_inh_sign=None,
+                                           name=f"scd{j}_{q}_{built.labels.get(pop, id(pop))}")
+                            c.is_sit = True
+                            c.sit_channel = j
+        return
     srcs = [built.fields[0]] if built.fields else []   # the motor pools
     if sc.source == "all":
         srcs = [e for e, _ in built.layers if e is not None] + srcs
