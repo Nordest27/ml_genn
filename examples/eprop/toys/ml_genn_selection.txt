@@ -186,3 +186,6 @@ Likely the timing: a move's consequence arrives ~30 steps later; trace(PG) at la
 (the tuned hidden broadcast trace is lam 0.987). Relaunched with lam 0.987.
 Snake direct lam 0.987: 0.5M -0.92 1M -0.91 2M -0.92 3M -0.90 (+ fix_value same; base 3M 4.38, 5M 5.70) -> not the timing.
 Systematically learns to die (worse than random) -> sign test: direct_sign -1 on Snake and on selection (flip25 s1).
+Sign test: selection direct_sign -1 -> 0.01/0.02 (anti-learns: + is the right sign, the signal is strong); Snake direct_sign -1 -> -0.86
+(still dies) -> neither sign learns on Snake: not a sign issue. Snake tuned net differs (4L, c_reg, eps 1e-28, pool_credit, auto tau).
+Launched the small selection net on Snake: broadcast vs direct.
