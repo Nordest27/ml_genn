@@ -189,3 +189,7 @@ Systematically learns to die (worse than random) -> sign test: direct_sign -1 on
 Sign test: selection direct_sign -1 -> 0.01/0.02 (anti-learns: + is the right sign, the signal is strong); Snake direct_sign -1 -> -0.86
 (still dies) -> neither sign learns on Snake: not a sign issue. Snake tuned net differs (4L, c_reg, eps 1e-28, pool_credit, auto tau).
 Launched the small selection net on Snake: broadcast vs direct.
+Snake small selection net (with value source 0.05, ~3M): base 0.5M 0.17 1M 0.06 1.5M 0.55 ; direct 0.5M -0.24 1M 0.39 1.5M 0.17 (no collapse).
+2026-12-22 DROPPED (user): the direct source puts the reward into the propagated signal; the maths rest on the trace being built without
+the reward so the reward can use the backward view; a source trace pairs past decisions' errors with the current eligibility.
+Next direction (user): updates irrespective of the delay - replays with their own (learned) reward.
