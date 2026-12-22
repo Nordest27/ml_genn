@@ -50,6 +50,11 @@ PRED = E("MT_PRED", ""); ETA_P = float(E("MT_ETA_P", 0.05))   # user 2026-12-21:
 XHAT = E("MT_XHAT", ""); ETA_X = float(E("MT_ETA_X", 0.02))   # user 2026-12-22: use the part of the presyn activity
 # PREDICTABLE from the arriving learning signal: sig = per-synapse x_hat_ji = a_ji delta_j + b_ji (LMS, a normalised by
 # the synapse's own running power of delta_j); code = x_hat_i = A_i . teacher code (rfx code of the event); dW = delta x_hat
+XMASK = [int(z) for z in E("MT_XMASK", "").split(",") if z]   # features hidden from the code used for x_hat (degraded code)
+DREAM = int(E("MT_DREAM", 0)); DREAM_SRC = E("MT_DREAM_SRC", "uniform")   # user 2026-12-22: generative (dream) steps
+# per real step: a situation is imagined (uniform: feature bits drawn uniformly - every situation equally often; seen:
+# the real input distribution), the teacher gives its code, every layer's input = x_hat_l(code) (A_l learned on real
+# steps, delta rule), readout + credit (links) + teacher value from the code; dW = delta x_hat; links/teacher do not learn
 LAG = int(E("MT_LAG", 0))   # the learning signal (delta, computed at the event) reaches the synapses LAG steps later, with
 # the teacher's code of its event; the presyn factor then is: XHAT "" = the CURRENT activity | code = A . code (predicted
 # from the arriving code) | oracle = the stored activity of the event
@@ -108,6 +113,7 @@ def run(args):
     Ax = [np.zeros((N, D0 if l == 0 else N)) for l in range(L)]; bx = [np.zeros_like(z) for z in Ax]
     Pd = [np.full(N, 1e-4) for _ in range(L)]                      # XHAT sig: per-synapse delta power (shared value)
     Ac = [np.zeros((D0 if l == 0 else N, KX)) for l in range(L)]    # XHAT code
+    Ad = [np.zeros((D0 if l == 0 else N, KX)) for l in range(L + 1)]   # MT_DREAM: code -> layer-l input (l = L: top)
     lagq = []   # (dl per layer, x per layer, teacher code) of past events
     Pb = [None] * L; Ub = [np.zeros((N, KB)) for _ in range(L)]   # arm bucket: prototypes (N, KB, din), bucket links
     pw = 1.0
@@ -339,8 +345,41 @@ def run(args):
                         if arm == "bucket":
                             Ub[l] += link_on * ETA_U * np.einsum("bn,bnk->nk", e, Mb[l]) / B
             learn_w = arm != "frozen" and not phase1
+            if DREAM and real and arm != "frozen":   # learn the code -> activity maps at the real events
+                utd = xt @ Wx.T
+                tcd = (utd >= np.sort(utd, 1)[:, -KXA][:, None]).astype(float)
+                for l in range(L + 1):
+                    Ad[l] += ETA_X * (xs[l] - tcd @ Ad[l].T).T @ tcd / KXA / B * 4
+                for _ in range(DREAM if (learn_w and t >= 500) else 0):
+                    cdr = rng.integers(0, 16, B) if DREAM_SRC == "uniform" else rng.choice(16, B, p=PTYPE)
+                    fdr = ((cdr[:, None] >> np.arange(4)) & 1).astype(float)
+                    xdr = np.repeat(fdr, MF, 1) + 0.1 * rng.standard_normal((B, D0))   # imagined only to get its code
+                    udr = xdr @ Wx.T
+                    cdv = (udr >= np.sort(udr, 1)[:, -KXA][:, None]).astype(float)
+                    xh = [cdv @ Ad[l].T for l in range(L + 1)]
+                    ush = [xh[l] @ W[l].T + bias[l] for l in range(L)]
+                    sd = (np.where((fdr[:, 2] != fdr[:, 3]) if FLIPRULE == "xor23" else (fdr[:, 3] > 0), -1.0, 1.0)
+                          if FLIP else np.ones(B))   # the event's readout sign (part of the imagined event)
+                    pd_ = 1.0 / (1.0 + np.exp(-np.clip(sd * (xh[L] @ wo), -30, 30)))
+                    ad_ = (rng.random(B) < pd_).astype(float)
+                    Qd_ = cdv @ Wqx.T
+                    Ld = (Qd_[np.arange(B), ad_.astype(int)] - (pd_ * Qd_[:, 1] + (1 - pd_) * Qd_[:, 0])) * (ad_ - pd_)
+                    bk = [None] * L
+                    bk[L - 1] = (sd * Ld)[:, None] * wo[None]
+                    for l in range(L - 2, -1, -1):
+                        if arm == "bp":
+                            bk[l] = (bk[l + 1] * dact(ush[l + 1])) @ W[l + 1]
+                        else:
+                            Cd = (Bl[l + 1][None] + (cdv @ Ul[l + 1].T if nk else 0.0)) * Ld[:, None]
+                            bk[l] = (Cd * dact(ush[l + 1])) @ W[l + 1]
+                    for l in range(L):
+                        if plastic[l]:
+                            W[l] += LR * np.einsum("bn,bd->nd", bk[l] * dact(ush[l]), xh[l]) / B
             if LAG and learn_w and real:
-                utc = xt @ Wx.T
+                xm = xt.copy()
+                for f_ in XMASK:
+                    xm[:, f_ * MF:(f_ + 1) * MF] = 0.0
+                utc = xm @ Wx.T
                 tcv_ev = (utc >= np.sort(utc, 1)[:, -KXA][:, None]).astype(float)
                 lagq.append(([back[l] * dact(us[l]) for l in range(L)], [xs[l].copy() for l in range(L)], tcv_ev))
                 if len(lagq) > LAG:

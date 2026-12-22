@@ -616,3 +616,16 @@ joint table  tcode   0.49 -> 0.858+-0.094   steps to 0.8: 12718 never 5870   fin
    update fails (bp 0.54, tcode 0.52); x_hat from the code arriving with the signal recovers it FULLY (bp 0.985, tcode
    0.852) = the stored-activity oracle (0.987 / 0.858) = no lag. The neuron's input in the event can be rebuilt from the
    teacher's code, so the signal can arrive whenever the teacher sends it.
+Degraded code for x_hat (MT_XMASK: features hidden from the code used for x_hat; lag 3, 3 seeds):
+## lag 3 xhat code, code without features 3
+joint table  bp      0.49 -> 0.850+-0.059   steps to 0.8: 12667 11298 9755   final eval common 0.819 rare 0.87
+joint table  tcode   0.49 -> 0.874+-0.030   steps to 0.8: 19586 15704 11122   final eval common 0.891 rare 0.8
+## lag 3 xhat code, code without features 2,3
+joint table  bp      0.49 -> 0.844+-0.038   steps to 0.8: 10298 15695 22346   final eval common 0.822 rare 0.8
+joint table  tcode   0.49 -> 0.780+-0.043   steps to 0.8: never never 16018   final eval common 0.852 rare 0.7
+## lag 3 xhat code, code without features 1,2,3
+joint table  bp      0.49 -> 0.653+-0.052   steps to 0.8: never never never   final eval common 0.685 rare 0.6
+joint table  tcode   0.49 -> 0.635+-0.040   steps to 0.8: never never never   final eval common 0.684 rare 0.6
+-> graceful: full code bp 0.985 / tcode 0.852; without f3 0.85 / 0.87; without f2,f3 (the flip info) 0.84 / 0.78; only f0
+   0.65 / 0.64 - all above the current-activity update (0.54 / 0.52). x_hat = E[x | partial code] still carries most of the
+   gradient; accuracy falls with what the code misses about the situation.
