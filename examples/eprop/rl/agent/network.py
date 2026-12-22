@@ -361,6 +361,26 @@ class TeacherSpec:
 
 
 @dataclass
+class StateCodeSpec:
+    """State code (user 2026-12-22; mini_table_toy arms pkg / tsel): a code population (TeacherCode units: static random
+    sparse inputs, homeostatic threshold) driven by the NETWORK's own spikes - "motor": the motor pools only (the
+    outputs' own state, toy arm pkg); "all": every hidden E population + the motor pools (the state-selecting teacher
+    with a random projection, toy arm tsel TLEARN 0). k static channels into every hidden population's ISynSit<k>, read
+    only by the input-conditioned feedback links (hidden_rule.jacobian_in_feat "sit", jacobian_sit_k = k): every
+    neuron sees a random projection of the same shared code."""
+    source: str = "motor"            # "motor" | "all"
+    n: int = 64                      # code units
+    p_in: float = 0.2
+    w_in: float = 1.0                # input weight sd x 1 / sqrt(fan-in)
+    target: float = 0.05             # code units' target spikes per step
+    tau_mem: float = 10.0
+    tau_tr: float = 20.0
+    th_eta: float = 0.01
+    k: int = 4                       # channels
+    p: float = 0.2                   # channel connection probability
+
+
+@dataclass
 class SituationSpec:
     """Situation code for credit only (user 2026-12-21): a Poisson population of `states` groups of n neurons, the
     current situation's group firing (set every move by the training script). k static connections into every hidden
@@ -428,6 +448,7 @@ class NetworkSpec:
     cue: Optional[CueSpec] = None    # None: no context-cue input (set by cued_foraging)
     situation: Optional[SituationSpec] = None   # None: no situation code (hp "situation_code"; credit only)
     teacher: Optional[TeacherSpec] = None       # None: no teacher (hp "teacher")
+    state_code: Optional[StateCodeSpec] = None  # None: no state code (hp "state_code")
     boolean_head: Optional[BooleanSpec] = None   # None: the heads read the fields; else Boolean units in between
     headless: Optional[int] = None   # None: the policy head reads its field through random weights; an int (seed): the
                                      # policy field is split at random into num_actions motor pools and the policy
@@ -468,6 +489,7 @@ class Built:
     code: Optional[Population] = None                      # the code population the heads read (ei_layers 0) or None
     situation: Optional[Population] = None                 # the situation-code population (credit only) or None
     teacher: Optional[Population] = None                   # the teacher's code population or None
+    state_code: Optional[Population] = None                # the state-code population or None
     boolean: list = field(default_factory=list)            # Boolean head populations (policy, value), if any
     population_optimisers: dict = field(default_factory=dict)   # Population -> (owner, settings), e.g. ("L2", {...})
     extra_hidden: list = field(default_factory=list)       # further hidden populations (e.g. the reward pool)
@@ -1140,7 +1162,41 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
         add_situation(built, spec.situation)
     if spec.teacher is not None:
         add_teacher(built, spec.teacher)
+    if spec.state_code is not None:
+        add_state_code(built, spec.state_code)
     return built
+
+
+def add_state_code(built, sc):
+    """StateCodeSpec: the code population, its static random inputs from the network's own spikes and its k situation
+    channels into every hidden E / I population."""
+    if sc.source not in ("motor", "all"):
+        raise ValueError("state_code.source: 'motor' or 'all'")
+    srcs = [built.fields[0]] if built.fields else []   # the motor pools
+    if sc.source == "all":
+        srcs = [e for e, _ in built.layers if e is not None] + srcs
+    if not srcs:
+        raise ValueError("state_code: no source populations (needs the motor pools for 'motor')")
+    n_in = sum(int(np.prod(p.shape)) for p in srcs)
+    fan = max(1.0, sc.p_in * n_in)
+    with built.network:
+        code = Population(TeacherCode(tau_mem=sc.tau_mem, tau_tr=sc.tau_tr, target=sc.target, th_eta=sc.th_eta),
+                          (int(sc.n),))
+        for q, src in enumerate(srcs):
+            c = Connection(src, code, FixedProbability(sc.p_in, Normal(sd=sc.w_in / np.sqrt(fan))),
+                           exc_inh_sign=None, name=f"sc_in{q}")
+            c.is_tch_in = True
+        fan_s = max(1.0, sc.p * sc.n)
+        for e, i in built.layers:
+            for pop in (e, i):
+                if pop is None:
+                    continue
+                for j in range(sc.k):
+                    c = Connection(code, pop, FixedProbability(sc.p, Normal(sd=1.0 / np.sqrt(fan_s))),
+                                   exc_inh_sign=None, name=f"scsit{j}_{built.labels.get(pop, id(pop))}")
+                    c.is_sit = True
+                    c.sit_channel = j
+    built.state_code = code
 
 
 def add_teacher(built, ts):
@@ -1791,6 +1847,8 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
         spec = replace(spec, situation=_merge(SituationSpec(), dict(hp["situation_code"])))
     if hp.get("teacher"):
         spec = replace(spec, teacher=_merge(TeacherSpec(), dict(hp["teacher"])))
+    if hp.get("state_code"):
+        spec = replace(spec, state_code=_merge(StateCodeSpec(), dict(hp["state_code"])))
     if hp.get("boolean_head"):
         spec = replace(spec, boolean_head=_merge(BooleanSpec(), dict(hp["boolean_head"])))
     if hp.get("headless"):
