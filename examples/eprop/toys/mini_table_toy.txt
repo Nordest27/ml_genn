@@ -850,3 +850,15 @@ fixed decoder       0.490+-0.005       0.860+-0.104
 learned decoder     0.963+-0.017       0.941+-0.065
 -> flip: every fixed feature set at the floor (only the credit-learned decoder solves it). square top: all > partial >
 own, ordered as coupling would predict but within error bars. The device flip25 task (fixed codes work) is the test.
+
+== 2026-12-22 pairwise dendritic branches + a LEAK CHECK
+MT_DREAD pair/pairg: TFEAT fixed random branches per neuron, each the product of two signals of zt (pair: from layers
+l-1..l+1, top layer + s; pairg: anywhere), 3 seeds:
+flip: pair 8 0.491+-0.005, pair 32 0.492+-0.004, pairg 8 0.491+-0.005, pairg 32 0.494+-0.002 (floor)
+square top: pair 32 0.960+-0.036 (best fixed features; learned decoder 0.941)
+LEAK: zt = [sign(all pre-activations), s] contains s, the task's flip sign (the network sees it only nonlinearly through
+input features 2, 3). The credit-learned decoder can select that unit = being handed the situation. MT_ZNOS=1 removes s:
+learned decoder, flip:  TFEAT 4  0.703+-0.134 (with s 0.963+-0.017)   full code  0.856+-0.089 (with s 0.916+-0.09)
+-> part of the learned decoder's flip gain was reading s; without it learned selection still beats every fixed feature
+set (floor 0.49), the full code more than the sparse one. All earlier tsel / TBACK / TUNSUP flip numbers had s in zt
+(fixed codes barely weight it); treat the 0.96 as an upper bound. The device decoder reads only hidden + motor spikes.

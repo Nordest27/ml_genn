@@ -136,6 +136,11 @@ def run(args):
     # "all" adds the PRE neighbours: f3 = sum_m w_jm x_m / sqrt(fan) (signed input), f4 = sum_m |w_jm| x_m / sqrt(fan);
     # "pre": f3, f4 only
     PFS = {"post": (0, 1, 2), "own": (0,), "postonly": (1, 2), "all": (0, 1, 2, 3, 4), "pre": (3, 4)}.get(DREAD)
+    # "pair" / "pairg" (user 2026-12-22: a general nonlinear conditioning): TFEAT fixed random dendritic branches per
+    # neuron, each the coincidence (product) of two signals of zt = [sign(pre-activations of all layers), s]; "pair":
+    # both from its neighbours (layers l-1, l, l+1; the top layer's post is the output, s), "pairg": anywhere
+    PAIR = DREAD in ("pair", "pairg")
+    NOS = E("MT_ZNOS", "0") == "1"
     if PFS is not None:
         TFEAT = len(PFS)
     if arm == "tsel" and TFEAT:
@@ -146,6 +151,16 @@ def run(args):
                   * rng.choice([-1.0, 1.0], (N, TFEAT, D_)))
             Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
         dth = [np.zeros((N, TFEAT)) for _ in range(L)]
+        if PAIR:
+            pa, pb = [], []
+            for l_ in range(L):
+                if DREAD == "pair":
+                    pool = np.arange(max(0, l_ - 1) * N, min(L, l_ + 2) * N)
+                    if l_ == L - 1:
+                        pool = np.concatenate([pool, [L * N]])
+                else:
+                    pool = np.arange(L * N + 1)
+                pa.append(rng.choice(pool, (N, TFEAT))); pb.append(rng.choice(pool, (N, TFEAT)))
 
         def pfeat(l, xs_, s_):
             x = xs_[l + 1]   # xs[0] is the input
@@ -277,7 +292,9 @@ def run(args):
                     else:      # replay: the layer's activity is the recalled one
                         xs[-1] = rcode @ Rk.T + SIG * rng.standard_normal((B, N))
             if arm == "tsel":
-                zt = np.concatenate([np.sign(np.concatenate(us, 1)), s[:, None]], 1)    # (B, L N + 1)
+                zt = np.concatenate([np.sign(np.concatenate(us, 1)), (0.0 if NOS else 1.0) * s[:, None]], 1)    # (B, L N + 1)
+                # NOS (MT_ZNOS 1, check 2026-12-22): s is the task's flip sign - the decoder reading it is handed the
+                # situation; with NOS the code sees only the network's own activity
                 if TTAU > 1:
                     zt_ema = zt if zt_ema is None else zt_ema + (zt - zt_ema) / TTAU
                     zt = zt_ema
@@ -427,7 +444,7 @@ def run(args):
                         rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
                     if arm == "tsel" and TFEAT:
-                        Ff = (pfeat(l, xs, s) if PFS is not None
+                        Ff = (cv[:, pa[l]] * cv[:, pb[l]] if PAIR else pfeat(l, xs, s) if PFS is not None
                               else dfeat(np.einsum("bq,nfq->bnf", cv, Rf[l]), l, adapt=True))   # (B, N, TFEAT)
                         g = Bl[l][None] + np.einsum("nf,bnf->bn", uf[l], Ff)
                     elif arm == "scode":
@@ -494,7 +511,9 @@ def run(args):
                                 imp += np.einsum("bn,nf,nfq->bq", e, uf[l], Rb[l])
                             else:
                                 imp += e @ Rb[l]
-                            Ffu = (pfeat(l, old_prev[5] if (ALIGN and l < L - 1) else xs, s) if PFS is not None else
+                            cvp_ = old_prev[4] if (ALIGN and l < L - 1) else cv
+                            Ffu = (cvp_[:, pa[l]] * cvp_[:, pb[l]] if PAIR else
+                                   pfeat(l, old_prev[5] if (ALIGN and l < L - 1) else xs, s) if PFS is not None else
                                    dfeat(np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l]), l))
                             uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
                         elif arm == "tsel":
