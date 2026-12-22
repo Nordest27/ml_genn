@@ -16,6 +16,11 @@ Student: x -> tanh(W1 x + b1) -> logit = w2 . h + b2, p = sigmoid, a ~ Bernoulli
              once from S = rhat(x_t, 1) - rhat(x_t, 0) weighted as an advantage: S = (a - p) rhat-difference form
   rhat_replay  rhat + REPLAY extra student updates per step on past inputs from a buffer, actions sampled, S from rhat
              (a replay carries its own reward)
+  kernel     learned lag kernel: rhat's feature trace becomes a BANK of unit-gain traces (lam_k in LAMS), rhat's prediction
+             of the arriving reward = sum_k u_k (w . Ephi_k), u >= 0 learned with w (bilinear LMS). The student's
+             eligibility is the same bank with the learned mixture: E = sum_k u_k E_k, dW = LR (R - b) E / sum u
+             (the backward view with a learned timing)
+  kernel_rhat  the same learned kernel, student learns at once from rhat(x, .) (like rhat)
 Usage: python delay_reward_toy.py ; env DR_DELAY (0 | 1 | 3 | r3) DR_STEPS DR_SEEDS DR_ARMS DR_LAM DR_ETA DR_REPLAY
 """
 import os
@@ -27,6 +32,7 @@ E = os.environ.get
 DELAY = E("DR_DELAY", "1"); STEPS = int(E("DR_STEPS", 20000)); SEEDS = int(E("DR_SEEDS", 4)); B = int(E("DR_B", 16))
 LR = float(E("DR_LR", 0.05)); LAM = float(E("DR_LAM", 0.7)); ETA = float(E("DR_ETA", 0.05)); RNOISE = float(E("DR_RNOISE", 0.5))
 REPLAY = int(E("DR_REPLAY", 4)); KX = int(E("DR_KX", 256)); KXA = int(E("DR_KXA", 16)); NH = int(E("DR_NH", 32))
+LAMS = [float(z) for z in E("DR_LAMS", "0,0.5,0.8,0.9,0.95,0.975,0.99").split(",")]; ETA_U = float(E("DR_ETA_U", 0.01)); KGAIN = float(E("DR_KGAIN", 20))
 TASK = E("DR_TASK", "xor"); MF = 4; MAXD = int(E("DR_MAXD", 40)); POOL = int(E("DR_POOL", 4)); PMIN = float(E("DR_PMIN", 0.05))
 
 
@@ -50,8 +56,13 @@ def run(args):
     Etr = [np.zeros((B, NH, D0)), np.zeros((B, NH)), np.zeros((B, NH)), np.zeros(B)]   # trace arm eligibilities
     Ephi = np.zeros((B, 2 * KX))                             # rhat's feature trace
     base = 0.0
+    L = len(LAMS); K = 2 * L; ll = np.array(LAMS)            # bank: first- and second-order (trace of a trace) per lam
+    E1 = np.zeros((B, L, 2 * KX)); E2 = np.zeros((B, L, 2 * KX))   # kernel arms: unit-gain feature traces
+    S1 = [np.zeros((B, L) + sh) for sh in ((NH, D0), (NH,), (NH,), ())]   # student's eligibility bank
+    S2 = [z.copy() for z in S1]
+    u = np.full(K, 1.0 / K); w = np.zeros(2 * KX)
     buf_x = np.zeros((256, D0)); nbuf = 0
-    accs = []
+    accs = []; ukern = []
 
     def forward(x):
         h = np.tanh(x @ W1.T + b1)
@@ -105,6 +116,32 @@ def run(args):
             S = R - base
             base += 0.01 * (R.mean() - base)
             apply(Etr, S)
+        elif arm.startswith("kernel"):
+            cx = code(x)
+            ph = phi(cx, a) * KXA                            # unit-norm-ish code (KXA active of 2 KX)
+            E2 = ll[None, :, None] * E2 + (1 - ll)[None, :, None] * E1
+            E1 = ll[None, :, None] * E1 + (1 - ll)[None, :, None] * ph[:, None, :]
+            Ek = np.concatenate([E1, E2], 1)
+            pk = Ek @ w                                      # (B, K): each trace's prediction
+            err = R - pk @ u
+            w += ETA * (err[:, None] * np.einsum("k,bkj->bj", u, Ek)).mean(0) / KXA
+            u = np.maximum(u + ETA_U * (err[:, None] * pk).mean(0), 0.0)
+            if arm == "kernel":
+                Etk = []
+                for k in range(4):
+                    lr_ = ll.reshape((1, L) + (1,) * (gs[k].ndim - 1))
+                    S2[k] = lr_ * S2[k] + (1 - lr_) * S1[k]
+                    S1[k] = lr_ * S1[k] + (1 - lr_) * gs[k][:, None]
+                    Etk.append(np.concatenate([S1[k], S2[k]], 1))
+                us = u / max(u.sum(), 1e-9)
+                S = R - base
+                base += 0.01 * (R.mean() - base)
+                apply([np.tensordot(Etk[k], us, axes=([1], [0])) if Etk[k].ndim > 2 else Etk[k] @ us for k in range(4)], S * KGAIN)
+            else:
+                r1 = phi(cx, np.ones(B)) @ w * KXA; r0 = phi(cx, np.zeros(B)) @ w * KXA
+                apply(gs, np.where(a > 0.5, r1, r0) - (p * r1 + (1 - p) * r0))
+            if t == STEPS - 1:
+                ukern.append(u.copy())
         else:   # rhat / rhat_replay
             cx = code(x)
             ph = phi(cx, a)
@@ -129,6 +166,8 @@ def run(args):
     a2 = np.array(accs)
     sm = np.convolve(a2, np.ones(500) / 500, mode="valid")
     hit = np.nonzero(sm >= 0.9)[0]
+    if ukern:
+        print(f"  {arm} s{seed} learned u over lams {LAMS} (order 1 | order 2): " + " ".join(f"{z:.3f}" for z in ukern[0]), flush=True)
     return arm, seed, float(a2[-STEPS // 5:].mean()), int(hit[0] + 500) if len(hit) else -1
 
 

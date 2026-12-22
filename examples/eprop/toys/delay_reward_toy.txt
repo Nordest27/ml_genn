@@ -65,3 +65,23 @@ delay r30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.0125 rnoise 0.5 repla
    r30 (0.87). Reason: rhat is regressed on the arriving reward through the same lam feature trace, so it faces the same
    confound as the student's trace (the pending-reward pipeline is not observable); replay only adds data reuse. A learned
    reward helps only if something makes its regression delay-robust that the trace lacks.
+-- learned lag kernel (DR_ETA_U 0.1, lams 0,.5,.8,.9,.95,.975,.99 x order 1|2), 40k steps, 4 seeds:
+delay 30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  trace        0.823+-0.105   steps to 0.9: 11579 24241 never never
+  kernel       0.785+-0.060   steps to 0.9: never never 36094 never
+  kernel_rhat  0.781+-0.052   steps to 0.9: never never never never
+delay r30 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  trace        0.969+-0.054   steps to 0.9: 3339 7531 2630 never
+  kernel       0.969+-0.054   steps to 0.9: 17589 9314 6781 never
+  kernel_rhat  0.749+-0.001   steps to 0.9: never never never never
+delay 10 task xor steps 40000 B 16 lr 0.05 lam 0.95 eta 0.05 rnoise 0.5 replay 4 seeds 4; accuracy last 20% (mean+-sd), steps to 0.9
+  trace        1.000+-0.000   steps to 0.9: 2162 1396 1640 3816
+  kernel       0.937+-0.109   steps to 0.9: 3631 12081 3545 never
+  kernel_rhat  0.750+-0.001   steps to 0.9: never never never never
+   learned u (2 seeds, 20k): d0 -> order-1 lam 0 (u~2.1, rest ~0.01); d30 -> order-2 lam 0.95/0.975 (peaks at lags ~19/39)
+-> the kernel recovers the delay, but the student is no better than the plain lam-0.95 trace (d30 0.79 vs 0.82, r30 tie,
+   d10 worse 0.94 vs 1.00 - it first has to learn u) and kernel_rhat stalls at 0.75. The limit is not the kernel shape: the
+   arriving reward carries ~all intervening decisions' rewards, so credit SNR ~ 1/sqrt(#confounders) whatever the kernel.
+   With an unobservable delay pipeline no learned reward / kernel beats the trace; delay robustness needs the delayed
+   outcome to show in the STATE (a critic over observable states then gives an immediate TD error) - which the device's
+   TD critic already does.
