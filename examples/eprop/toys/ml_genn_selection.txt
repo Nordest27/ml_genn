@@ -212,3 +212,7 @@ delay-1 with decision-spanning traces (hidden + motor trace_lambda 0.99 / 0.995;
    AND motor. Next: does lam 0.99 cost anything without the delay (flip25, d0)?
 Snake tuned baseline (t30_ours_none c04, sd_base_s0) finished at 29.1M steps (no error; 28.7k episodes), mean score over the
 last 200 episodes at 5M 5.71, 10M 6.59, 15M 6.59, 20M 5.44, 25M 5.51 -> peaks ~6.6 at 10-15M then drifts down (1 seed).
+NO delay with lam 0.99 (hidden + motor): s0 0.73/0.30 0.50/0.50 0.88/0.44 0.94/0.47 ; s1 0.95/0.32 0.95/0.34 0.91/0.17 0.86/0.36 ;
+  s2 0.91/0.41 0.99/0.47 1.00/0.48 0.99/0.85   vs default-lam TD s0-s2 flipped 0.72/0.95/0.99
+-> the long trace costs a lot without the delay (flipped 0.56 +- 0.15 vs 0.89 +- 0.08): the trace length must match the
+   reward timing. Testing lam 0.97 at delay 0 and 1 (s0-s2).
