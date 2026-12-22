@@ -862,3 +862,13 @@ learned decoder, flip:  TFEAT 4  0.703+-0.134 (with s 0.963+-0.017)   full code 
 -> part of the learned decoder's flip gain was reading s; without it learned selection still beats every fixed feature
 set (floor 0.49), the full code more than the sparse one. All earlier tsel / TBACK / TUNSUP flip numbers had s in zt
 (fixed codes barely weight it); treat the 0.96 as an upper bound. The device decoder reads only hidden + motor spikes.
+
+== 2026-12-22 propagated state on its own channels (MT_DREAD prop; user: every neuron a source, state used through
+propagation, separate from the mean-Jacobian channels). Per channel (4): S_j = tanh(a_j dev(x_j) + PBETA F_j), F_j = ~16
+random signed reads each of the S below / own layer / above (layer 0: input), 4 sweeps per step; links condition on F.
+No output, no s (MT_ZNOS 1). 3 seeds:
+square top: beta 0.9 0.876+-0.105, 0.5 0.892+-0.100, 0 (neighbour activity only) 0.896+-0.107
+flip: beta 0.9 0.491+-0.004 (floor)
+-> propagation adds nothing here: further-away state does not beat neighbours' own activity (all within error,
+~ fixed decoder 0.86 / pairwise branches 0.96). This task can't show a benefit of reach (8 feedforward layers, the
+needed distinction is local); flip stays at the floor for every fixed code.

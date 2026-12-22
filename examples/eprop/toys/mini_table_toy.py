@@ -141,6 +141,14 @@ def run(args):
     # both from its neighbours (layers l-1, l, l+1; the top layer's post is the output, s), "pairg": anywhere
     PAIR = DREAD in ("pair", "pairg")
     NOS = E("MT_ZNOS", "0") == "1"
+    # "prop" (user 2026-12-22): a propagated state on its own channels. Every neuron is a source: per channel c,
+    # S_jc = tanh(a_jc dev(x_j) + PBETA * F_jc), F_jc = sum over its neighbours (layer below / own layer / layer above,
+    # ~16 random signed reads each, / sqrt) of their S; PSW sweeps per step (the state settled while the situation
+    # holds). The links condition on F (what the neuron receives). No output, no s, no learning in the state.
+    PROP = DREAD == "prop"
+    PBETA = float(E("MT_PBETA", 0.9)); PSW = int(E("MT_PSW", 4))
+    if PROP:
+        TFEAT = int(E("MT_TFEAT", 4)) or 4
     if PFS is not None:
         TFEAT = len(PFS)
     if arm == "tsel" and TFEAT:
@@ -151,6 +159,37 @@ def run(args):
                   * rng.choice([-1.0, 1.0], (N, TFEAT, D_)))
             Rf.append(m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True))))
         dth = [np.zeros((N, TFEAT)) for _ in range(L)]
+        if PROP:
+            def sp_(n_out, n_in):
+                m_ = (rng.random((TFEAT, n_out, n_in)) < min(1.0, 16.0 / n_in)) * rng.choice([-1.0, 1.0], (TFEAT, n_out, n_in))
+                return m_ / np.sqrt(np.maximum(1.0, (m_ != 0).sum(-1, keepdims=True)))
+            PSb = [sp_(N, D0 if l_ == 0 else N) for l_ in range(L)]   # from below (layer 0: the input)
+            PSo = [sp_(N, N) for _ in range(L)]
+            PSa = [sp_(N, N) if l_ < L - 1 else None for l_ in range(L)]
+            Pin = [rng.choice([-1.0, 1.0], (TFEAT, N)) for _ in range(L)]
+            xmean = [np.zeros(N) for _ in range(L)]
+
+            def prop_state(xs_, upd=True):
+                """F[l]: (B, N, TFEAT), the state each neuron receives."""
+                Bn = xs_[0].shape[0]
+                dev = []
+                for l_ in range(L):
+                    if upd:
+                        xmean[l_] += 0.01 * (xs_[l_ + 1].mean(0) - xmean[l_])
+                    dev.append(xs_[l_ + 1] - xmean[l_])
+                S = [np.zeros((Bn, N, TFEAT)) for _ in range(L)]
+                F = [np.zeros((Bn, N, TFEAT)) for _ in range(L)]
+                xin = xs_[0] - xs_[0].mean(0, keepdims=True)
+                for _ in range(PSW):
+                    for l_ in range(L):
+                        bl = (np.einsum("cni,bi->bnc", PSb[0], xin) if l_ == 0
+                              else np.einsum("cni,bic->bnc", PSb[l_], S[l_ - 1]))
+                        f_ = bl + np.einsum("cni,bic->bnc", PSo[l_], S[l_])
+                        if PSa[l_] is not None:
+                            f_ = f_ + np.einsum("cni,bic->bnc", PSa[l_], S[l_ + 1])
+                        F[l_] = f_
+                        S[l_] = np.tanh(Pin[l_].T[None] * dev[l_][:, :, None] + PBETA * f_)
+                return F
         if PAIR:
             pa, pb = [], []
             for l_ in range(L):
@@ -444,7 +483,9 @@ def run(args):
                         rcs[l] = np.einsum("kj,bkq->bjq", np.abs(W[l + 1]), emk + SGAM * rcs[l + 1]) / N
                 for l in range(L):
                     if arm == "tsel" and TFEAT:
-                        Ff = (cv[:, pa[l]] * cv[:, pb[l]] if PAIR else pfeat(l, xs, s) if PFS is not None
+                        if PROP and l == 0:
+                            Fprop = prop_state(xs)
+                        Ff = (Fprop[l] if PROP else cv[:, pa[l]] * cv[:, pb[l]] if PAIR else pfeat(l, xs, s) if PFS is not None
                               else dfeat(np.einsum("bq,nfq->bnf", cv, Rf[l]), l, adapt=True))   # (B, N, TFEAT)
                         g = Bl[l][None] + np.einsum("nf,bnf->bn", uf[l], Ff)
                     elif arm == "scode":
@@ -512,7 +553,7 @@ def run(args):
                             else:
                                 imp += e @ Rb[l]
                             cvp_ = old_prev[4] if (ALIGN and l < L - 1) else cv
-                            Ffu = (cvp_[:, pa[l]] * cvp_[:, pb[l]] if PAIR else
+                            Ffu = (Fprop[l] if PROP else cvp_[:, pa[l]] * cvp_[:, pb[l]] if PAIR else
                                    pfeat(l, old_prev[5] if (ALIGN and l < L - 1) else xs, s) if PFS is not None else
                                    dfeat(np.einsum("bq,nfq->bnf", old_prev[4] if (ALIGN and l < L - 1) else cv, Rf[l]), l))
                             uf[l] += link_on * ETA_U * np.einsum("bn,bnf->nf", e, Ffu) / B
