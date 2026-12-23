@@ -356,6 +356,12 @@ def build_hidden_wum(conn, connect_snippet, compiler, compile_state, target_neur
         frozen, why = (None, why) if why else freeze_hidden_wum(kw, connect_snippet.weight)
         if frozen is not None:
             return frozen
+        if conn in compiler.frozen_connections and getattr(optimiser, "alpha", None) != 0.0:
+            # (2026-12-23) the kept plastic model trains with the population's optimiser: a frozen_connections entry
+            # would silently keep learning. Freeze through a zero-lr optimiser on the target population instead
+            raise NotImplementedError(f"frozen_connections: {conn.name} cannot be built static ({why}) and its "
+                                      f"optimiser has lr {getattr(optimiser, 'alpha', None)}: give the target "
+                                      f"population a zero-lr optimiser (population_optimisers) instead")
         print(f"[frozen] {conn.name}: lr 0 but the plastic model is kept ({why})")
     event = spike_event
     if rule.event_driven and not spike_event:

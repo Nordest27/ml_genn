@@ -1,0 +1,227 @@
+"""Supervised tasks with synthetic e-prop (user 2026-12-23): does the learned feedback (flip effect + NLMS links,
+relayed layer by layer) train a deep RSNN on a supervised loss?
+
+The modular compiler's synthetic e-prop only exists in its RL mode, so the supervised loss is fed through the RL
+machinery: the policy head is the "generic" head (host-staged PG) and its PG is the output error y - y* of the step
+(the gradient of the squared error w.r.t. the output, staged after step t, consumed at t + 1); every TD error is fixed
+at 1 (compiler tde_fixed), the hidden trace lambda is 0 (the error is not delayed: dW = E e_filtered each step, plain
+online e-prop) and the readout trace lambda is 0 too. The value head is required by RL mode and is frozen.
+
+Tasks
+  sines: 3 outputs, each a sum of 3 sines (2, 3, 5 Hz, random amplitudes / phases) over a 1000-step period; 20
+         Poisson inputs in 5 groups, one group active per 200 steps (the e-prop pattern-generation task).
+  mnist: latency/rate-coded MNIST, one digit per 100 steps (Poisson rates from the pixels), the error is the
+         softmax output minus the one-hot label over the last 50 steps; accuracy from the summed output there.
+
+Rules (--rule)
+  eprop_rand: e-prop, random feedback into the lower layers, symmetric into the top layer (the Snake e-prop setup)
+  synth:      synthetic e-prop: the top layer is the feedback source (e-prop on the readout's symmetric feedback);
+              every lower layer learns from relayed learned links (jacobian r = 4, relay, 4 channels, flip-aligned)
+  top:        only the top layer and the readout learn (the lower layers' input weights frozen) - the control
+
+Usage (from examples/eprop):
+  python supervised/synth_supervised.py --task sines --rule synth --layers 3 --steps 300000 --out OUT.json
+"""
+import argparse
+import json
+import time
+
+import numpy as np
+
+from ml_genn import Connection, Network, Population
+from ml_genn.compilers import PolicyTypes
+from ml_genn.compilers.eprop import EPropCompiler
+from ml_genn.compilers.eprop_compiler import default_params
+from ml_genn.connectivity import Dense, FixedProbability
+from ml_genn.initializers import Normal
+from ml_genn.neurons import AdaptiveLeakyIntegrateFire, LeakyIntegrate, PoissonInput
+from ml_genn.optimisers import Adam
+
+p = argparse.ArgumentParser()
+p.add_argument("--task", choices=("sines", "mnist", "lmnist"), default="sines")
+p.add_argument("--gap", type=int, default=20, help="lmnist: silent steps after each digit")
+p.add_argument("--rule", choices=("eprop_rand", "synth", "top"), default="synth")
+p.add_argument("--layers", type=int, default=3)
+p.add_argument("--hidden", type=int, default=256)
+p.add_argument("--steps", type=int, default=300_000)
+p.add_argument("--lr", type=float, default=1e-3)
+p.add_argument("--log_sigma", type=float, default=-4.0, help="ln of the soma noise scale (synth)")
+p.add_argument("--rate", type=float, default=0.1, help="active input rate per step")
+p.add_argument("--seed", type=int, default=0)
+p.add_argument("--update_every", type=int, default=0,
+               help="apply the optimiser once every this many periods (digits / sine cycles); gradients sum in between. 0: every step")
+p.add_argument("--out", default=None)
+p.add_argument("--log_every", type=int, default=10_000)
+args = p.parse_args()
+rng = np.random.default_rng(args.seed)
+
+# ---------------- task ----------------
+if args.task == "sines":
+    N_IN, N_OUT, PERIOD = 20, 3, 1000
+    t = np.arange(PERIOD)
+    freq = np.array([2.0, 3.0, 5.0]) * 2.0 * np.pi / 1000.0
+    ampl = rng.uniform(0.5, 2.0, (N_OUT, 3))
+    phase = rng.uniform(0, 2 * np.pi, (N_OUT, 3))
+    Y_STAR = np.stack([(ampl[i] * np.sin(np.outer(t, freq) + phase[i])).sum(1) for i in range(N_OUT)], 1)
+    Y_STAR /= np.abs(Y_STAR).max()           # targets in [-1, 1]
+    GROUP = np.arange(N_IN) // 4
+
+    def input_rates(step):
+        return (GROUP == (step % PERIOD) // 200).astype(np.float32) * args.rate
+else:
+    import os
+    import mnist
+    # the package's download URL is gone (404): read a local copy of the idx .gz files
+    mnist.temporary_dir = lambda: os.environ.get("MNIST_DIR", "/mnt/c/Users/norde/Projects/RSNN-eprop/data/MNIST/raw")
+    N_IN, N_OUT, PERIOD, READ = 784, 10, 100, 50
+    XRAW = mnist.train_images().reshape(-1, 784)
+    X = XRAW.astype(np.float32) / 255.0
+    LAB = mnist.train_labels()
+    XT = mnist.test_images().reshape(-1, 784).astype(np.float32) / 255.0
+    LABT = mnist.test_labels()
+    order = rng.permutation(len(X))
+
+    def input_rates(step):
+        return X[order[(step // PERIOD) % len(X)]] * args.rate
+
+    if args.task == "lmnist":
+        # latency_mnist.py's code: one spike per pixel at T = 20 log(x / (x - 51)) ms (x > 51; 4.5-79 ms), then a
+        # silent gap; the cross-entropy error is applied at every step of the presentation (ml_genn e-prop's
+        # sparse_categorical_crossentropy applies softmax(V) - onehot every step of the example)
+        PRES = 80
+        PERIOD, READ = PRES + args.gap, PRES
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xf = XRAW.astype(np.float64)
+            TSPK = np.where(xf > 51, np.floor(20.0 * np.log(xf / (xf - 51.0))), -1).astype(np.int16)
+        ZERO = np.zeros(N_IN, np.float32)
+
+        def input_rates(step):
+            ph = step % PERIOD
+            if ph >= PRES:
+                return ZERO
+            return (TSPK[order[(step // PERIOD) % len(X)]] == ph).astype(np.float32) * 50.0   # p(spike) ~ 1
+
+# ---------------- network ----------------
+network = Network(default_params)
+with network:
+    inp = Population(PoissonInput(), N_IN)
+    layers = [Population(AdaptiveLeakyIntegrateFire(v_thresh=0.61, tau_mem=20.0, tau_refrac=5.0, tau_adapt=300.0,
+                                                    beta=0.0174), args.hidden) for _ in range(args.layers)]
+    policy = Population(LeakyIntegrate(tau_mem=20.0, bias=0.0, readout="var"), N_OUT)
+    value = Population(LeakyIntegrate(tau_mem=20.0, bias=0.0, readout="var"), 1)
+    frozen = []
+    in_conns = []
+    c = Connection(inp, layers[0], FixedProbability(0.5 if N_IN < 100 else 0.1,
+                                                    Normal(sd=1.0 / np.sqrt(N_IN * (0.5 if N_IN < 100 else 0.1)))))
+    in_conns.append(c)
+    if args.rule == "top" and args.layers > 1:
+        frozen.append(c)
+    for k, L in enumerate(layers):
+        rc = Connection(L, L, FixedProbability(0.1, Normal(sd=1.0 / np.sqrt(0.1 * args.hidden))))
+        if args.rule == "top" and k < args.layers - 1:
+            frozen.append(rc)
+        if k + 1 < args.layers:
+            fc = Connection(L, layers[k + 1], FixedProbability(0.2, Normal(sd=1.0 / np.sqrt(0.2 * args.hidden))))
+            in_conns.append(fc)
+            if args.rule == "top" and k + 1 < args.layers - 1:
+                frozen.append(fc)
+    top = layers[-1]
+    ro_conn = Connection(top, policy, Dense(Normal(sd=1.0 / np.sqrt(args.hidden))))
+    Connection(top, value, Dense(Normal(sd=1.0 / np.sqrt(args.hidden))))
+    # RL mode's TD-error transport into the value head (the TD error is fixed at 1 below)
+    Connection(policy, value, Dense(weight=1.0), feedback_name="tde_transport")
+    for L in layers:
+        Connection(L, value, Dense(weight=1.0), feedback_name="tde_transport")
+    # random feedback into the lower layers (e-prop; synthetic e-prop replaces their learning signal by the links)
+    for L in layers[:-1]:
+        for head, name in ((policy, "policy_feedback"), (value, "value_feedback")):
+            Connection(L, head, Dense(Normal(sd=1.0 / np.sqrt(N_OUT))), feedback_name=name, exc_inh_sign=None)
+
+base = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "center_drift": False, "center_gradient": False,
+        "local": None, "eprop": 1.0, "trace_lambda": 0.0, "noise_site": "soma", "log_syn_sigma": args.log_sigma}
+rules = {}
+if args.rule == "synth":
+    rules[top] = {**base, "jacobian": 0, "jacobian_source": True, "jacobian_flip_aligned": True}
+    for L in layers[:-1]:
+        rules[L] = {**base, "jacobian": 4, "jacobian_credit": "back", "jacobian_relay": True,
+                    "jacobian_relay_channels": 4, "jacobian_credit_norm": 0.0, "jacobian_flip_aligned": True}
+
+compiler = EPropCompiler(
+    example_timesteps=1, losses={policy: "mean_square_error", value: "mean_square_error"},
+    optimiser=Adam(args.lr), hidden_rule=base, population_rules=rules, c_reg=0.0, train_output_bias=False,
+    # "top": the lower layers' incoming synapses get a zero-lr optimiser (frozen_connections cannot build these
+    # synapses static, and the kept plastic model would train with the main optimiser)
+    population_optimisers=({L: Adam(0.0) for L in layers[:-1]} if args.rule == "top" else None),
+    feedback_type="symmetric", gamma=0.5, td_lambda=0.8, reward_decay=0.1, reset_time_between_batches=False,
+    readout_lambda=0.0, tde_fixed=1.0, rng_seed=args.seed + 1,
+    policy_heads={policy: PolicyTypes.GENERIC}, value_head=value)
+cnet = compiler.compile(network, name=f"sup_{args.task}_{args.rule}_L{args.layers}_s{args.seed}")
+
+# ---------------- online training ----------------
+log = []
+with cnet:
+    model = cnet.genn_model
+    has_gl = True   # dropped at the first call if the model has no GradientLearn group (fused optimiser)
+    pol = cnet.neuron_populations[policy]
+    hid = [cnet.neuron_populations[L] for L in layers]
+    opt_step, last_in = 0, None
+    def _g(cn):
+        sg = cnet.connection_populations[cn]
+        sg.vars["g"].pull_from_device()
+        sg.pull_connectivity_from_device()   # (sparse connectivity is initialised on the device)
+        return np.array(sg.vars["g"].values, dtype=np.float64)
+    g0 = [_g(cn) for cn in in_conns]
+    sq, n_sq, correct, n_dig, acc_out = 0.0, 0, 0, 0, np.zeros(N_OUT)
+    spikes = np.zeros(args.layers)
+    t0 = time.perf_counter()
+    for step in range(args.steps):
+        r = input_rates(step)
+        if last_in is None or not np.array_equal(r, last_in):
+            cnet.set_input({inp: r})
+            last_in = r
+        cnet.step_time()
+        if args.update_every == 0 or (step + 1) % (args.update_every * PERIOD) == 0:
+            opt_step += 1
+            for o, cus in cnet.optimisers:
+                for cu in cus:
+                    o.set_step(cu, opt_step)
+            if has_gl:
+                try:
+                    model.custom_update("GradientLearn")
+                except Exception:
+                    has_gl = False
+        pol.vars["V"].pull_from_device()
+        y = np.asarray(pol.vars["V"].view, dtype=np.float64).reshape(-1)
+        ph = step % PERIOD
+        if args.task == "sines":
+            err = y - Y_STAR[ph]
+            sq += float(err @ err) / N_OUT; n_sq += 1
+            pg = err
+        else:
+            lab = LAB[order[(step // PERIOD) % len(X)]]
+            in_read = (ph < READ) if args.task == "lmnist" else (ph >= PERIOD - READ)
+            if in_read:
+                pr = np.exp(y - y.max()); pr /= pr.sum()
+                onehot = np.zeros(N_OUT); onehot[lab] = 1.0
+                pg = pr - onehot
+                acc_out += y
+                sq += -np.log(pr[lab] + 1e-9); n_sq += 1
+            else:
+                pg = np.zeros(N_OUT)
+            if ph == (READ - 1 if args.task == "lmnist" else PERIOD - 1):
+                correct += int(np.argmax(acc_out) == lab); n_dig += 1; acc_out[:] = 0
+        pol.vars["pre_PG"].view[:] = pg.astype(np.float32)
+        pol.push_var_to_device("pre_PG")
+        if (step + 1) % args.log_every == 0:
+            ro = cnet.connection_populations[ro_conn]
+            ro.vars["g"].pull_from_device()
+            rec = {"step": step + 1, "loss": sq / max(n_sq, 1), "ymean": float(y.mean()),
+                   "dw_in": [float(np.nanmean(np.abs(_g(cn) - w0)) / (np.nanmean(np.abs(w0)) + 1e-12)) for cn, w0 in zip(in_conns, g0)],
+                   "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0)}
+            if args.task != "sines":
+                rec["acc"] = correct / max(n_dig, 1)
+            log.append(rec)
+            print(json.dumps(rec), flush=True)
+            sq, n_sq, correct, n_dig = 0.0, 0, 0, 0
+if args.out:
+    json.dump({"args": vars(args), "log": log}, open(args.out, "w"), indent=1)
