@@ -54,6 +54,7 @@ p.add_argument("--pools", action="store_true", help="voting head: the top layer'
 p.add_argument("--cue_steps", type=int, default=0, help="csines: the parameters are shown for this many steps only (0: the whole trial)")
 p.add_argument("--pop_code", type=int, default=10, help="csines: input neurons per parameter (Gaussian / circular tuning)")
 p.add_argument("--n_comp", type=int, default=4, help="subsines: number of sine components / input groups")
+p.add_argument("--top_extra", default="{}", help="synth: JSON overrides of the top layer's rule (diagnostics)")
 p.add_argument("--only", type=int, default=-1, help="subsines: train on component k alone (one fixed pattern, no held-out)")
 p.add_argument("--holdout", type=int, default=3, help="subsines: component subsets never trained on (evaluated)")
 p.add_argument("--eval_every", type=int, default=10, help="subsines: every this many trials is a held-out evaluation trial")
@@ -296,7 +297,8 @@ base = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "center_drift": Fal
         "local": None, "eprop": 1.0, "trace_lambda": 0.0, "noise_site": "soma", "log_syn_sigma": args.log_sigma}
 rules = {}
 if args.rule == "synth":
-    rules[top] = {**base, "jacobian": 0, "jacobian_source": True, "jacobian_flip_aligned": True}
+    rules[top] = {**base, "jacobian": 0, "jacobian_source": True, "jacobian_flip_aligned": True,
+                  **json.loads(args.top_extra)}
     for L in layers[:-1]:
         rules[L] = {**base, "jacobian": 4, "jacobian_credit": "back", "jacobian_relay": True,
                     "jacobian_relay_channels": 4, "jacobian_credit_norm": 0.0, "jacobian_flip_aligned": True}
@@ -422,6 +424,7 @@ with cnet:
             rec = {"step": step + 1, "loss": sq / max(n_sq, 1), "ymean": float(y.mean()),
                    "dw_in": [float(np.nanmean(np.abs(_g(cn) - w0)) / (np.nanmean(np.abs(w0)) + 1e-12)) for cn, w0 in zip(in_conns, g0)],
                    "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0),
+                   "nan_in": [int((~np.isfinite(_g(cn))).sum()) for cn in in_conns],
                    "hz": [round(1000.0 * v / max(n_rate, 1), 2) for v in spikes]}
             if args.pools:
                 rec["pool_hz"] = [round(1000.0 * v / max(n_rate, 1), 2) for v in pool_spk]
