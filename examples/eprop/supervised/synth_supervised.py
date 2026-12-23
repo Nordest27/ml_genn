@@ -46,11 +46,13 @@ from ml_genn.neurons import AdaptiveLeakyIntegrateFire, LeakyIntegrate, PoissonI
 from ml_genn.optimisers import Adam
 
 p = argparse.ArgumentParser()
-p.add_argument("--task", choices=("sines", "upsines", "mnist", "lmnist"), default="sines")
+p.add_argument("--task", choices=("sines", "upsines", "csines", "mnist", "lmnist"), default="sines")
 p.add_argument("--dense", action="store_true", help="dense connections, weights sd 1/sqrt(N) (upstream ml_genn's examples)")
 p.add_argument("--beta", type=float, default=0.0174, help="ALIF adaptation strength (0: LIF-like)")
 p.add_argument("--c_reg", type=float, default=0.0, help="firing-rate regulariser (f_target 10 Hz)")
 p.add_argument("--pools", action="store_true", help="voting head: the top layer's neurons are fixed output pools")
+p.add_argument("--cue_steps", type=int, default=0, help="csines: the parameters are shown for this many steps only (0: the whole trial)")
+p.add_argument("--pop_code", type=int, default=10, help="csines: input neurons per parameter (Gaussian / circular tuning)")
 p.add_argument("--gain", type=float, default=2.0, help="pools: vote gain (output = gain x mean filtered pool spikes)")
 p.add_argument("--gap", type=int, default=20, help="lmnist: silent steps after each digit")
 p.add_argument("--rule", choices=("eprop_rand", "synth", "top"), default="synth")
@@ -105,6 +107,47 @@ elif args.task == "upsines":
         if ph >= PRES or ph % 10:
             return ZERO
         return (GROUP == ph // 200).astype(np.float32) * 50.0     # p(spike) ~ 1
+elif args.task == "csines":
+    # conditioned sines (user 2026-12-23: sines that depend on the input): every trial draws amplitudes a_c in
+    # [0.5, 2] and phases phi_c in [0, 2 pi) for 2, 3, 5 Hz; the target is sum_c a_c sin(w_c t + phi_c) / 6 (in
+    # [-1, 1]). Input: the parameters population-coded (pop_code neurons each: Gaussian tuning over the amplitude
+    # range, circular tuning over the phase; Poisson, peak rate --rate per step), shown for the whole trial or the
+    # first cue_steps; plus upstream's clock (5 groups of 4, group g spikes every 10 ms in [200 g, 200 g + 200)).
+    # The output needs a_c cos(phi_c), a_c sin(phi_c) (nonlinear in the code) times time signals; every trial is new
+    # (the running R2 is on unseen parameters). Then a silent gap (no error).
+    N_OUT, PRES, NPC = 1, 1000, args.pop_code
+    N_CLK, N_PAR = 20, 6 * NPC
+    N_IN = N_CLK + N_PAR
+    PERIOD = PRES + args.gap
+    W = np.array([2.0, 3.0, 5.0]) * 2.0 * np.pi / 1000.0
+    TT = np.arange(PRES)
+    GROUP = np.arange(N_CLK) // 4
+    a_cent = np.linspace(0.5, 2.0, NPC); a_w = (2.0 - 0.5) / (NPC - 1)
+    p_cent = np.arange(NPC) * 2.0 * np.pi / NPC
+    ZERO = np.zeros(N_IN, np.float32)
+    TRIAL = {"k": -1}
+
+    def _trial(k):
+        if TRIAL["k"] != k:
+            r = np.random.default_rng(args.seed * 1_000_003 + k)
+            a, phi = r.uniform(0.5, 2.0, 3), r.uniform(0.0, 2.0 * np.pi, 3)
+            code = np.concatenate([np.exp(-0.5 * ((a[c] - a_cent) / a_w) ** 2) for c in range(3)]
+                                  + [np.exp(2.0 * (np.cos(phi[c] - p_cent) - 1.0)) for c in range(3)])
+            TRIAL.update(k=k, code=(code * args.rate).astype(np.float32),
+                         y=(np.sin(np.outer(TT, W) + phi) * a).sum(1)[:, None] / 6.0)
+        return TRIAL
+
+    def input_rates(step):
+        ph = step % PERIOD
+        if ph >= PRES:
+            return ZERO
+        tr = _trial(step // PERIOD)
+        out = np.zeros(N_IN, np.float32)
+        if ph % 10 == 0:
+            out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        if args.cue_steps == 0 or ph < args.cue_steps:
+            out[N_CLK:] = tr["code"]
+        return out
 else:
     import os
     import mnist
@@ -167,7 +210,7 @@ with network:
     top = layers[-1]
     if args.pools:
         # pools: neuron i votes for output pool_out[i] with sign pool_sign[i] (regression: two pools per output, + / -)
-        n_pool = 2 * N_OUT if args.task in ("sines", "upsines") else N_OUT
+        n_pool = 2 * N_OUT if args.task in ("sines", "upsines", "csines") else N_OUT
         pool = np.arange(args.hidden) * n_pool // args.hidden            # contiguous pools of (almost) equal size
         size = np.bincount(pool, minlength=n_pool).astype(np.float64)
         if n_pool == 2 * N_OUT:
@@ -228,6 +271,7 @@ with cnet:
         return np.array(sg.vars["g"].values, dtype=np.float64)
     g0 = [_g(cn) for cn in in_conns]
     sq, n_sq, correct, n_dig, acc_out = 0.0, 0, 0, 0, np.zeros(N_OUT)
+    sy = syy = 0.0
     spikes = np.zeros(args.layers)
     t0 = time.perf_counter()
     for step in range(args.steps):
@@ -260,6 +304,15 @@ with cnet:
                 pg = err
             else:
                 pg = np.zeros(N_OUT)
+        elif args.task == "csines":
+            if ph < PRES:
+                ys = _trial(step // PERIOD)["y"][ph]
+                err = y - ys
+                sq += float(err @ err) / N_OUT; n_sq += 1
+                sy += float(ys.sum()); syy += float(ys @ ys)
+                pg = err
+            else:
+                pg = np.zeros(N_OUT)
         else:
             lab = LAB[order[(step // PERIOD) % len(X)]]
             in_read = (ph < READ) if args.task == "lmnist" else (ph >= PERIOD - READ)
@@ -283,7 +336,11 @@ with cnet:
                    "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0)}
             if args.task == "upsines":
                 rec["r2"] = 1.0 - rec["loss"] / float(Y_STAR.var(0).mean())
-            if args.task not in ("sines", "upsines"):
+            if args.task == "csines":     # R2 against the targets' variance over the window's (new) trials
+                vy = syy / max(n_sq, 1) - (sy / max(n_sq, 1)) ** 2
+                rec["r2"] = 1.0 - rec["loss"] / max(vy, 1e-12)
+                sy, syy = 0.0, 0.0
+            if args.task not in ("sines", "upsines", "csines"):
                 rec["acc"] = correct / max(n_dig, 1)
             log.append(rec)
             print(json.dumps(rec), flush=True)
