@@ -223,6 +223,11 @@ class FieldSpec:
                                            # kappa_range, theta_p, s, tau_p, learn): a held reward expectation. The
                                            # policy field stays standard. Put the latch_* rule keys in value_rule
     value_rule: Optional[Union[str, dict]] = None   # the value field's own rule (None: the fields' rule)
+    value_from_input: Optional[Union[bool, dict]] = None   # (2026-12-23, user) input -> value field connections (E,
+                                           # plastic under the value field's rule): the critic reads the observation
+                                           # directly, a shallow pathway beside the deep one (the egocentric oracle
+                                           # critic nearly matched the full-state one). True: the network's input
+                                           # projection (spec.input, the first layer's fan-in / sigma); a dict: overrides
     skip_from: Optional[list] = None       # skip connections: earlier layers (1-based, not the last) that also project
                                            # to the fields, E (and slow) and I populations, as the last layer does. With
                                            # [1] the fields read L1 exactly as in the 1-layer network (same conn), so a
@@ -1068,6 +1073,12 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                         Connection(src, fld, connectivity(conn, src_shape, sign, fan, ks.sigma, tgt_shape=fld.shape,
                                                           src_sheet=ks.e_shape, tgt_sheet=fs.shape),
                                    exc_inh_sign=sign)
+            if fs.value_from_input:                             # input -> value field (the shallow critic pathway)
+                first = spec.layers[0]
+                vfi = spec.input if fs.value_from_input is True else _merge(spec.input, fs.value_from_input)
+                Connection(inp, fields[1], connectivity(vfi, spec.input_shape, +1, first.fan_in_e,
+                                                        first.sigma, tgt_shape=fields[1].shape, tgt_sheet=fs.shape),
+                           exc_inh_sign=+1)
             for fld, head, name in ((fields[0], policy, "policy_feedback"), (fields[1], value, "value_feedback")):
                 if (spec.boolean_head is not None and not logic_first
                         and (spec.boolean_head.heads == "both" or head is policy)):
