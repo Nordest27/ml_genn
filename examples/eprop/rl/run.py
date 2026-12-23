@@ -1120,7 +1120,8 @@ if HP["cnn_head"] is not None:
                            seed=int(HP["cnn_head"].get("seed", 0)))
 
 
-# oracle_critic {"lr", "channels", "seed", "view": "full" | "ego"} (2026-12-23, user: "the best possible TD error at any time", online, the
+# oracle_critic {"lr", "channels", "seed", "view": "full" | "ego", "gamma" (per move; default gamma_env), "average"
+# (rate: average-reward TD, delta = R - rho + V' - V, rho += rate delta)} (2026-12-23, user: "the best possible TD error at any time", online, the
 # network's eligibility traces unchanged): a NumPy CNN critic on the FULL Snake state (body, head, neck, apples, walls,
 # hunger), trained online by TD(0) per move. Its per-move TD error R + gamma_env Phi(s') - Phi(s) is written to the
 # value head's ExtTd on the first step of the next move (0 on the others): with eprop_window the move's sum is what
@@ -1172,8 +1173,18 @@ def oracle_move(env, obs, move_reward, done):
     delta = 0.0
     prev = oracle_state["prev"]
     if prev is not None:
-        delta = move_reward + HP["gamma_env"] * v_next - prev[1]
+        avg = HP["oracle_critic"].get("average")      # average-reward (differential) TD: rate of the reward-per-move
+        if avg:                                         # estimate rho (no discount: delta = R - rho + V' - V)
+            # continuing view: a death leads to a fresh random start, so its successor value is the running mean of
+            # the start states' values (no terminal cut)
+            boot = oracle_state.get("v0", 0.0) if done else v_next
+            delta = move_reward - oracle_state.get("rho", 0.0) + boot - prev[1]
+            oracle_state["rho"] = oracle_state.get("rho", 0.0) + float(avg) * delta
+        else:
+            delta = move_reward + float(HP["oracle_critic"].get("gamma", HP["gamma_env"])) * v_next - prev[1]
         ORACLE.adam(ORACLE.backward(prev[0], np.zeros(NUM_OUTPUT), -delta))   # critic only: 0.5 delta^2
+    if nxt is not None and prev is None and HP["oracle_critic"].get("average"):   # an episode's first state
+        oracle_state["v0"] = 0.99 * oracle_state.get("v0", v_next) + 0.01 * v_next
     oracle_state["prev"] = nxt
     return delta
 
