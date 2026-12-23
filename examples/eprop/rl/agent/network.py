@@ -223,6 +223,11 @@ class FieldSpec:
                                            # kappa_range, theta_p, s, tau_p, learn): a held reward expectation. The
                                            # policy field stays standard. Put the latch_* rule keys in value_rule
     value_rule: Optional[Union[str, dict]] = None   # the value field's own rule (None: the fields' rule)
+    value_pools: Optional[dict] = None     # (2026-12-23, user: the composed-sines voting head for the critic) {"gain": g,
+                                           # "seed": s}: the value field's neurons are split at random into a + and a -
+                                           # pool of equal size, V = g (mean rate+ - mean rate-) through fixed votes
+                                           # +-g / size (set train_readout false: the votes never learn); with symmetric
+                                           # feedback each neuron's VE is exactly its vote
     value_from_input: Optional[Union[bool, dict]] = None   # (2026-12-23, user) input -> value field connections (E,
                                            # plastic under the value field's rule): the critic reads the observation
                                            # directly, a shallow pathway beside the deep one (the egocentric oracle
@@ -1108,9 +1113,19 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                     if spec.motor_feedback_fixed:
                         fb.frozen_feedback = True          # the compiler leaves it out of the optimiser
                     continue
-                Connection(readout_src, head, connectivity(ConnSpec(type="fixed", p=fs.readout_p), fs.shape, None),
-                           exc_inh_sign=None)
-                if spec.explicit_feedback:
+                if head is value and fs.value_pools:      # the voting critic: fixed +- pools
+                    n_field = int(np.prod(fs.shape))
+                    vp = dict(fs.value_pools)
+                    sign = np.where(np.random.default_rng(int(vp.get("seed", 0))).permutation(n_field) < n_field // 2,
+                                    1.0, -1.0)
+                    size = np.where(sign > 0, (sign > 0).sum(), (sign < 0).sum()).astype(np.float64)
+                    Connection(readout_src, head, Explicit(pre_ind=np.arange(n_field), post_ind=np.zeros(n_field, int),
+                                                           weight=sign * float(vp.get("gain", 2.0)) / size),
+                               exc_inh_sign=None)
+                else:
+                    Connection(readout_src, head, connectivity(ConnSpec(type="fixed", p=fs.readout_p), fs.shape, None),
+                               exc_inh_sign=None)
+                if spec.explicit_feedback and not (head is value and fs.value_pools):   # voting critic: VE = its vote
                     Connection(fld, head, FixedProbability(fs.readout_p, Normal(sd=1.0 / np.sqrt(spec.num_actions))),
                                feedback_name=name, exc_inh_sign=None)
         else:                                                    # heads read the last layer directly
