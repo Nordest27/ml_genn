@@ -618,6 +618,8 @@ def build_compiled_network(connectivity_type="fixed"):
             rule_kwargs["value_transform"] = HP["value_transform"]
         if HP["reward_centring"] is not None:
             rule_kwargs["value_centring"] = HP["reward_centring"]
+        if HP["oracle_critic"] is not None:     # the TD error comes from the host's oracle critic (ExtTd)
+            rule_kwargs["external_td"] = True
         if HP["value_reward_feature"] is not None:
             vrf = dict(HP["value_reward_feature"])
             vrf["decays"] = [float(d) ** (1/WAIT_INC) for d in vrf.pop("decays_env")]
@@ -1116,6 +1118,62 @@ if HP["cnn_head"] is not None:
                            channels=tuple(HP["cnn_head"].get("channels", (16, 16))),
                            lr=float(HP["cnn_head"].get("lr", 1e-4)), entropy=float(HP["cnn_head"].get("entropy", 0.01)),
                            seed=int(HP["cnn_head"].get("seed", 0)))
+
+
+# oracle_critic {"lr", "channels", "seed"} (2026-12-23, user: "the best possible TD error at any time", online, the
+# network's eligibility traces unchanged): a NumPy CNN critic on the FULL Snake state (body, head, neck, apples, walls,
+# hunger), trained online by TD(0) per move. Its per-move TD error R + gamma_env Phi(s') - Phi(s) is written to the
+# value head's ExtTd on the first step of the next move (0 on the others): with eprop_window the move's sum is what
+# meets the decision's eligibility. A diagnostic ceiling for the critic, not part of the method.
+ORACLE = None
+oracle_state = {"prev": None}
+if HP["oracle_critic"] is not None:
+    ORACLE = "pending"          # built at the first state (the board size comes from the env)
+
+
+def oracle_image(env):
+    n = env.size + 2
+    img = np.zeros((n, n, 6))
+    img[0, :, 4] = img[-1, :, 4] = img[:, 0, 4] = img[:, -1, 4] = 1.0
+    for (y, x) in env.snake:
+        img[y + 1, x + 1, 0] = 1.0
+    hy, hx = env.snake[0]
+    img[hy + 1, hx + 1, 1] = 1.0
+    if len(env.snake) > 1:
+        ny, nx = env.snake[1]
+        img[ny + 1, nx + 1, 2] = 1.0
+    for (y, x) in env.apples:
+        img[y + 1, x + 1, 3] = 1.0
+    img[..., 5] = env.steps_since_last_apple / float(env.size ** 2)
+    return img
+
+
+def oracle_move(env, move_reward, done):
+    """At a move boundary (the new state is in env): learn the finished move and return its TD error."""
+    global ORACLE
+    if ORACLE == "pending":
+        oc = HP["oracle_critic"]
+        ORACLE = cnn_head.CNNHead((env.size + 2, env.size + 2, 6), NUM_OUTPUT,
+                                  channels=tuple(oc.get("channels", (16, 16))), lr=float(oc.get("lr", 3e-4)),
+                                  entropy=0.0, seed=int(oc.get("seed", 0)))
+    nxt = None
+    v_next = 0.0
+    if not done:
+        _, v_next, cache = ORACLE.forward(oracle_image(env))
+        nxt = (cache, v_next)
+    delta = 0.0
+    prev = oracle_state["prev"]
+    if prev is not None:
+        delta = move_reward + HP["gamma_env"] * v_next - prev[1]
+        ORACLE.adam(ORACLE.backward(prev[0], np.zeros(NUM_OUTPUT), -delta))   # critic only: 0.5 delta^2
+    oracle_state["prev"] = nxt
+    return delta
+
+
+def set_ext_td(x):
+    vpop = compiled_net.neuron_populations[value]
+    vpop.vars["ExtTd"].view[:] = x
+    vpop.vars["ExtTd"].push_to_device()
 
 
 BOOLEAN_CSV = None
@@ -2882,6 +2940,13 @@ def train_agent(episodes=10000,
                                              else probs)
 
                 obs, reward, done = env.step(action_label)
+                if ORACLE is not None:
+                    if env.wait_count == env.wait_inc or done:     # a move resolved: its TD error, on this step only
+                        set_ext_td(oracle_move(env, reward, done))
+                        oracle_state["set"] = True
+                    elif oracle_state.get("set"):
+                        set_ext_td(0.0)
+                        oracle_state["set"] = False
                 if done and HP["episodic_traces"]:
                     set_episode_mode(1)            # this step's TD error and the drain: the terminal value is 0
                 total_reward += reward
@@ -3138,6 +3203,9 @@ def train_agent(episodes=10000,
                     current_rf.append(vrf_state.copy())
 
                 reward_trace = reward_trace * reward_decay
+                if ORACLE is not None and oracle_state.get("set"):   # the terminal TD error on one step only
+                    set_ext_td(0.0)
+                    oracle_state["set"] = False
                 relay_reward_context()
                 compiled_net.step_time(train_callback_list)
                 if CNN is not None:

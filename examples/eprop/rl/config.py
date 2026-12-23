@@ -212,7 +212,7 @@ EXTRA_DEFAULTS = {"reward_decay_normalise": False, "value_afterglow": None, "int
                         "black_box": None, "integrate_during_refrac": True,
                         "resonator": None, "plateau": None, "replay": None, "cued_foraging": None, "situation_code": None, "state_code": None, "table_teacher": None, "teacher": None, "value_tde_fixed": None,
                         "episodic_traces": False, "episodic_debug": 0, "readout_lambda_env": None,
-                        "policy_head": None, "code": None, "boolean_head": None, "cnn_head": None,
+                        "policy_head": None, "code": None, "boolean_head": None, "cnn_head": None, "oracle_critic": None,
                         "headless": None, "selection": None, "sequence": None, "delayed_cue": None, "pattern_memory": None, "diagnose_parts_every": None,
                         "move_log": None, "field_ei": None, "reach": None, "arm": None,
                         "arm_readout": None,
