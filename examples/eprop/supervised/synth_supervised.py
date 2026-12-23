@@ -54,6 +54,7 @@ p.add_argument("--pools", action="store_true", help="voting head: the top layer'
 p.add_argument("--cue_steps", type=int, default=0, help="csines: the parameters are shown for this many steps only (0: the whole trial)")
 p.add_argument("--pop_code", type=int, default=10, help="csines: input neurons per parameter (Gaussian / circular tuning)")
 p.add_argument("--n_comp", type=int, default=4, help="subsines: number of sine components / input groups")
+p.add_argument("--only", type=int, default=-1, help="subsines: train on component k alone (one fixed pattern, no held-out)")
 p.add_argument("--holdout", type=int, default=3, help="subsines: component subsets never trained on (evaluated)")
 p.add_argument("--eval_every", type=int, default=10, help="subsines: every this many trials is a held-out evaluation trial")
 p.add_argument("--gain", type=float, default=2.0, help="pools: vote gain (output = gain x mean filtered pool spikes)")
@@ -176,6 +177,9 @@ elif args.task == "subsines":
     SUBSETS = [np.array([(m >> k) & 1 for k in range(K)], bool) for m in range(1, 2 ** K)]
     _r.shuffle(SUBSETS)
     HOLD, TRAIN_SUBS = SUBSETS[:args.holdout], SUBSETS[args.holdout:]
+    if args.only >= 0:          # one pattern alone (= upstream's task with a constant cue)
+        args.holdout = 0
+        HOLD, TRAIN_SUBS = [], [np.arange(K) == args.only]
     GROUP = np.arange(N_CLK) // 4
     ZERO = np.zeros(N_IN, np.float32)
     TRIAL = {"k": -1}
@@ -329,6 +333,11 @@ with cnet:
     # subsines: the latest trial's output / target per subset (saved next to --out at every log)
     TRACES, ybuf = {}, np.zeros(PRES) if args.task == "subsines" else None
     spikes = np.zeros(args.layers)
+    n_rate = 0
+    if args.pools:
+        n_pools = int(pool.max()) + 1
+        pool_n = np.bincount(pool, minlength=n_pools)
+        pool_spk = np.zeros(n_pools)
     t0 = time.perf_counter()
     for step in range(args.steps):
         r = input_rates(step)
@@ -400,12 +409,25 @@ with cnet:
                 correct += int(np.argmax(acc_out) == lab); n_dig += 1; acc_out[:] = 0
         pol.vars["pre_PG"].view[:] = pg.astype(np.float32)
         pol.push_var_to_device("pre_PG")
+        if step % 5 == 0:
+            for li, hp in enumerate(hid):
+                hp.vars["RefracTime"].pull_from_device()
+                zz = np.asarray(hp.vars["RefracTime"].view).reshape(-1) > 4.5
+                spikes[li] += zz.mean()
+                if li == args.layers - 1 and args.pools:
+                    pool_spk[:] += np.bincount(pool, weights=zz, minlength=n_pools) / np.maximum(pool_n, 1)
+            n_rate += 1
         if (step + 1) % args.log_every == 0:
             ro = cnet.connection_populations[ro_conn]
             ro.vars["g"].pull_from_device()
             rec = {"step": step + 1, "loss": sq / max(n_sq, 1), "ymean": float(y.mean()),
                    "dw_in": [float(np.nanmean(np.abs(_g(cn) - w0)) / (np.nanmean(np.abs(w0)) + 1e-12)) for cn, w0 in zip(in_conns, g0)],
-                   "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0)}
+                   "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0),
+                   "hz": [round(1000.0 * v / max(n_rate, 1), 2) for v in spikes]}
+            if args.pools:
+                rec["pool_hz"] = [round(1000.0 * v / max(n_rate, 1), 2) for v in pool_spk]
+                pool_spk[:] = 0.0
+            spikes[:] = 0.0; n_rate = 0
             if args.task == "upsines":
                 rec["r2"] = 1.0 - rec["loss"] / float(Y_STAR.var(0).mean())
             if args.task == "subsines":
