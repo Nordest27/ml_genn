@@ -319,6 +319,8 @@ with cnet:
     sq, n_sq, correct, n_dig, acc_out = 0.0, 0, 0, 0, np.zeros(N_OUT)
     sy = syy = 0.0
     hsq = hsy = hsyy = 0.0; hn = 0
+    # subsines: the latest trial's output / target per subset (saved next to --out at every log)
+    TRACES, ybuf = {}, np.zeros(PRES) if args.task == "subsines" else None
     spikes = np.zeros(args.layers)
     t0 = time.perf_counter()
     for step in range(args.steps):
@@ -357,6 +359,10 @@ with cnet:
                 tr = _trial(step // PERIOD)
                 ys = tr["y"][ph]
                 err = y - ys
+                ybuf[ph] = y[0]
+                if ph == PRES - 1:
+                    key = "".join("1" if tr["code"][k * NPC] > 0 else "0" for k in range(K))
+                    TRACES[key] = (ybuf.copy(), tr["y"][:, 0].copy(), tr["eval"])
                 if tr["eval"]:          # held-out subset: scored, never trained on
                     hsq += float(err @ err); hsy += float(ys.sum()); hsyy += float(ys @ ys); hn += 1
                 else:
@@ -401,6 +407,11 @@ with cnet:
                 hv = hsyy / max(hn, 1) - (hsy / max(hn, 1)) ** 2
                 rec["r2_heldout"] = (1.0 - (hsq / max(hn, 1)) / max(hv, 1e-12)) if hn else None
                 sy = syy = hsq = hsy = hsyy = 0.0; hn = 0
+                if args.out and TRACES:
+                    np.savez(args.out.replace(".json", "") + "_traces.npz", step=step + 1, comp=COMP,
+                             **{f"y_{k}": v[0] for k, v in TRACES.items()},
+                             **{f"t_{k}": v[1] for k, v in TRACES.items()},
+                             **{f"e_{k}": np.array(v[2]) for k, v in TRACES.items()})
             if args.task == "csines":     # R2 against the targets' variance over the window's (new) trials
                 vy = syy / max(n_sq, 1) - (sy / max(n_sq, 1)) ** 2
                 rec["r2"] = 1.0 - rec["loss"] / max(vy, 1e-12)
