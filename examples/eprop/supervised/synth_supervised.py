@@ -163,9 +163,16 @@ elif args.task == "subsines":
     N_IN = N_CLK + K * NPC
     PERIOD = PRES + args.gap
     _r = np.random.RandomState(0)
-    FREQ = np.array([1.0, 2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0][:K])
-    AMP, PHI = _r.uniform(0.5, 2.0, K), _r.uniform(0.0, 2.0 * np.pi, K)
-    COMP = np.sin(np.outer(np.arange(PRES), FREQ * 2.0 * np.pi / 1000.0) + PHI) * AMP / AMP.sum()   # (T, K)
+    # components = upstream pattern_recognition's fixed patterns (user 2026-12-23: compose the same patterns): each
+    # a sum of 2, 3, 5 x pi / 1000 per step sines with RandomState(0) amplitudes in [0.5, 2] (phases drawn first,
+    # an offset there, removed with the mean); n_comp 3 = upstream's three targets exactly. Scaled so the full
+    # composition (any subset) stays in [-1, 1]
+    _ph = _r.random_sample((K, 3)) * 2.0 * np.pi
+    _am = 0.5 + _r.random_sample((K, 3)) * 1.5
+    _sins = np.sin(np.outer(np.arange(PRES), np.multiply([2.0, 3.0, 5.0], np.pi / 1000.0)))
+    COMP = _sins @ _am.T                       # (T, K)
+    COMP -= COMP.mean(0)
+    COMP /= max(np.abs(COMP[:, [(m >> k) & 1 == 1 for k in range(K)]].sum(1)).max() for m in range(1, 2 ** K))
     SUBSETS = [np.array([(m >> k) & 1 for k in range(K)], bool) for m in range(1, 2 ** K)]
     _r.shuffle(SUBSETS)
     HOLD, TRAIN_SUBS = SUBSETS[:args.holdout], SUBSETS[args.holdout:]
