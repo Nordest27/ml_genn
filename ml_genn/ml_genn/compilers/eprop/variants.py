@@ -385,6 +385,12 @@ class HiddenRuleConfig:
                                      # group targeting the neuron agrees); neurons settle at different sparseness
     eprop: float = 0.0               # e-prop learning signal: lambda-trace of eFiltered * (PG - eprop_value * VE)
     eprop_value: float = 0.0
+    eprop_window: bool = False       # per-move TD(0) (2026-12-23, user: RL as regression, timing left to the value
+                                     # prediction): e-prop's eligibility is summed over a move (RLAcc) and latched at each
+                                     # decision by the host's "MoveLatch" custom update (RLHeld = RLAcc; RLAcc = 0); during
+                                     # the next move DeltaG += reward x RLHeld x (PG - eprop_value VE), so the move's
+                                     # summed per-step credit (telescoping to the move's TD error) meets the eligibility
+                                     # of the activity that made the decision. Replaces RLTrace (trace_lambda unused)
     eprop_broadcast: bool = False    # e-prop without feedback: the learning signal is the broadcast TD error for every
                                      # neuron, i.e. reward x lambda-trace of eFiltered (a three-factor rule, no noise)
     spike_cost_det: float = 0.0      # deterministic spike cost: w -= lr * c * (z - zbar) * e every step, with z this
@@ -1063,6 +1069,9 @@ class HiddenRuleConfig:
             raise ValueError("eprop_mod 'surprise' is a broadcast learning signal: set eprop_broadcast")
         if self.eprop_broadcast and (self.eprop == 0 or self.eprop_center_value):
             raise ValueError("eprop_broadcast needs eprop != 0 and no eprop_center_value (there is no critic part)")
+        if self.eprop_window and (self.eprop == 0 or self.eprop_broadcast or self.eprop_center_td
+                                  or self.eprop_center_value):
+            raise ValueError("eprop_window needs eprop != 0, no eprop_broadcast and no eprop centring")
         if self.score_adaptation not in (True, False, "drift", "gradient"):
             raise ValueError("score_adaptation must be true, false, 'drift' or 'gradient'")
         if self.noise_site not in ("synapse", "soma"):

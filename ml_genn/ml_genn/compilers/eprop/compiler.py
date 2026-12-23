@@ -1946,6 +1946,7 @@ StepRec[srI + 2] = PrevVal;
         compile_state.create_reset_custom_updates(self, genn_model, neuron_populations)
         if self.episodic:
             self._add_trace_reset(genn_model, connection_populations)
+        self._add_move_latch(genn_model, connection_populations)
 
         base_train_callbacks, base_validate_callbacks = self._build_callbacks(
             compile_state, optimiser_custom_updates + readout_custom_updates + population_updates,
@@ -2207,7 +2208,7 @@ StepRec[srI + 2] = PrevVal;
 
     # the lambda-traces that carry credit over time (hidden rule and readout); short filters such as ZFilter,
     # epsilonA, NoiseTrace and eFiltered follow the neuron's own state and are not reset
-    TRACE_RESET_VARS = ("RLRouteTrace", "RLTrace", "RLValueTrace", "RLBackTrace", "RLEventBackTrace", "RLNoiseTrace", "RLNoisePtrace", "RLNoiseGtrace", "RLHebbTrace", "RLContrTrace",
+    TRACE_RESET_VARS = ("RLRouteTrace", "RLTrace", "RLAcc", "RLHeld", "RLValueTrace", "RLBackTrace", "RLEventBackTrace", "RLNoiseTrace", "RLNoisePtrace", "RLNoiseGtrace", "RLHebbTrace", "RLContrTrace",
                         "ReviveTrace", "DiagGtrace", "DiagG1trace", "PartPtrace", "PartGtrace")
 
     def _add_trace_reset(self, genn_model, connection_populations):
@@ -2217,6 +2218,15 @@ StepRec[srI + 2] = PrevVal;
                 model = create_reset_custom_update([(n, "scalar", 0.0) for n in names],
                                                    lambda name, g=genn_pop: create_wu_var_ref(g, name))
                 self.add_custom_update(genn_model, model, "TraceReset", f"CUTraceReset{i}")
+
+    def _add_move_latch(self, genn_model, connection_populations):
+        """eprop_window (per-move TD(0)): the "MoveLatch" custom update the host runs at each decision -
+        RLHeld = RLAcc (the move's summed eligibility), then RLAcc = 0."""
+        for i, genn_pop in enumerate(connection_populations.values()):
+            if "RLAcc" in genn_pop.vars and "RLHeld" in genn_pop.vars:
+                model = create_reset_custom_update([("RLHeld", "scalar", "RLAcc"), ("RLAcc", "scalar", 0.0)],
+                                                   lambda name, g=genn_pop: create_wu_var_ref(g, name))
+                self.add_custom_update(genn_model, model, "MoveLatch", f"CUMoveLatch{i}")
 
     def _add_bias_optimisers(self, genn_model, neuron_populations, compile_state,
                              optimiser_custom_updates, readout_custom_updates):

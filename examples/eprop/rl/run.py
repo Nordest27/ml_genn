@@ -861,6 +861,8 @@ def build_compiled_network(connectivity_type="fixed"):
     # on the GPU) no longer overwrite each other's generated code
     import re as _re
     compiled_net = compiler.compile(network, name=model_name(HP))
+    # eprop_window (per-move TD(0)): the "MoveLatch" custom update latches each move's summed eligibility at a decision
+    compiled_net.move_latch = any("RLAcc" in g.vars for g in compiled_net.connection_populations.values())
     from rl.tools.jac_timing_check import install as _jac_timing   # RL_JAC_TIMING: device check of the flip timing
     _jac_timing(compiled_net)
     from rl.tools.rule_reference_check import install as _ref_check   # RL_REF_CHECK: NumPy reference of the rules
@@ -2826,6 +2828,8 @@ def train_agent(episodes=10000,
                             PG = (probs - y_true)
                         if CNN is not None:
                             cnn_state["prev"][2] = action_label
+                        if getattr(compiled_net, "move_latch", False) and boundary:      # the move that made this decision: its eligibility is held
+                            compiled_net.genn_model.custom_update("MoveLatch")
                         if MOVE_LOG is not None and boundary:
                             MOVE_LOG.decide(env, ep, action_label, logits)
                         if probe is not None and boundary:
