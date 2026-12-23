@@ -59,6 +59,13 @@ p.add_argument("--clock", choices=("pulse", "frozen", "poisson"), default="pulse
                help="subsines clock: upstream's synchronous pulses every 10 ms, a frozen Poisson pattern (drawn once, "
                     "replayed every trial) or fresh Poisson; all at 0.1 per ms in the group's 200 ms window")
 p.add_argument("--clock_n", type=int, default=0, help="subsines: clock neurons per group (0: 20 for poisson, else 4)")
+p.add_argument("--w_scale", type=float, default=1.0, help="scale of every hidden / input weight's initial s.d.")
+p.add_argument("--rec_scale", type=float, default=1.0, help="extra scale of the recurrent weights' initial s.d.")
+p.add_argument("--spike_cost", type=float, default=0.0, help="spike_cost_det of every hidden rule (0: off)")
+p.add_argument("--spike_band", type=float, nargs=2, default=None, help="spike_cost_band lo hi, spikes per step")
+p.add_argument("--clock_groups", type=int, default=5, help="subsines: clock groups (windows of 1000 / G ms)")
+p.add_argument("--clock_shape", choices=("box", "gauss"), default="box",
+               help="subsines clock rate profile: on in the group's window, or a Gaussian bump (s.d. = window) at its centre")
 p.add_argument("--only", type=int, default=-1, help="subsines: train on component k alone (one fixed pattern, no held-out)")
 p.add_argument("--holdout", type=int, default=3, help="subsines: component subsets never trained on (evaluated)")
 p.add_argument("--eval_every", type=int, default=10, help="subsines: every this many trials is a held-out evaluation trial")
@@ -154,11 +161,11 @@ elif args.task == "csines":
         out = np.zeros(N_IN, np.float32)
         if args.clock == "pulse":
             if ph % 10 == 0:
-                out[:N_CLK] = (GROUP == ph // 200) * 50.0
+                out[:N_CLK] = (RATE[ph] > 0.05) * 50.0
         elif args.clock == "frozen":
             out[:N_CLK] = FROZEN[ph] * 50.0           # p(spike) ~ 1 where the frozen pattern spikes
         else:
-            out[:N_CLK] = WIN[ph] * 0.1
+            out[:N_CLK] = RATE[ph]
         if args.cue_steps == 0 or ph < args.cue_steps:
             out[N_CLK:] = tr["code"]
         return out
@@ -170,7 +177,8 @@ elif args.task == "subsines":
     # The output needs (input group on) x (time signal) per component: an AND of the code and the clock.
     # --holdout subsets never appear in training; every eval_every-th trial is one of them, with no error signal.
     N_OUT, PRES, NPC, K = 1, 1000, args.pop_code, args.n_comp
-    N_CLK = 5 * (args.clock_n or (20 if args.clock == "poisson" else 4))
+    G_CLK = args.clock_groups
+    N_CLK = G_CLK * (args.clock_n or (20 if args.clock == "poisson" else 4))
     N_IN = N_CLK + K * NPC
     PERIOD = PRES + args.gap
     _r = np.random.RandomState(0)
@@ -189,12 +197,16 @@ elif args.task == "subsines":
     if args.only >= 0:          # one pattern alone (= upstream's task with a constant cue)
         args.holdout = 0
         HOLD, TRAIN_SUBS = [], [np.arange(K) == args.only]
-    GROUP = np.arange(N_CLK) // (N_CLK // 5)
+    GROUP = np.arange(N_CLK) // (N_CLK // G_CLK)
     ZERO = np.zeros(N_IN, np.float32)
     TRIAL = {"k": -1}
+    _wl = PRES / G_CLK
+    if args.clock_shape == "gauss":   # rate profile per (ms, clock neuron), peak 0.1 per ms
+        RATE = 0.1 * np.exp(-0.5 * ((np.arange(PRES)[:, None] - (GROUP[None, :] + 0.5) * _wl) / _wl) ** 2)
+    else:
+        RATE = 0.1 * (GROUP[None, :] == (np.arange(PRES) // _wl)[:, None].astype(int))
     # frozen clock: one Bernoulli(1 - exp(-0.1)) draw per (ms, neuron) inside the group's window, fixed (seed 12345)
-    WIN = GROUP[None, :] == (np.arange(PRES) // 200)[:, None]                     # (T, N_CLK)
-    FROZEN = (np.random.RandomState(12345).random_sample(WIN.shape) < 1.0 - np.exp(-0.1)) & WIN
+    FROZEN = np.random.RandomState(12345).random_sample(RATE.shape) < 1.0 - np.exp(-RATE)
     print("subsines: held-out subsets", [np.flatnonzero(m).tolist() for m in HOLD], flush=True)
 
     def _trial(k):
@@ -214,11 +226,11 @@ elif args.task == "subsines":
         out = np.zeros(N_IN, np.float32)
         if args.clock == "pulse":
             if ph % 10 == 0:
-                out[:N_CLK] = (GROUP == ph // 200) * 50.0
+                out[:N_CLK] = (RATE[ph] > 0.05) * 50.0
         elif args.clock == "frozen":
             out[:N_CLK] = FROZEN[ph] * 50.0           # p(spike) ~ 1 where the frozen pattern spikes
         else:
-            out[:N_CLK] = WIN[ph] * 0.1
+            out[:N_CLK] = RATE[ph]
         if args.cue_steps == 0 or ph < args.cue_steps:
             out[N_CLK:] = tr["code"]
         return out
@@ -265,15 +277,16 @@ with network:
     value = Population(LeakyIntegrate(tau_mem=20.0, bias=0.0, readout="var"), 1)
     frozen = []
     in_conns = []
-    def conn(n_pre, p):
-        return (Dense(Normal(sd=1.0 / np.sqrt(n_pre))) if args.dense
-                else FixedProbability(p, Normal(sd=1.0 / np.sqrt(n_pre * p))))
+    def conn(n_pre, p, sc=1.0):
+        sc = sc * args.w_scale
+        return (Dense(Normal(sd=sc / np.sqrt(n_pre))) if args.dense
+                else FixedProbability(p, Normal(sd=sc / np.sqrt(n_pre * p))))
     c = Connection(inp, layers[0], conn(N_IN, 0.5 if N_IN < 100 else 0.1))
     in_conns.append(c)
     if args.rule == "top" and args.layers > 1:
         frozen.append(c)
     for k, L in enumerate(layers):
-        rc = Connection(L, L, conn(args.hidden, 0.1))
+        rc = Connection(L, L, conn(args.hidden, 0.1, args.rec_scale))
         if args.rule == "top" and k < args.layers - 1:
             frozen.append(rc)
         if k + 1 < args.layers:
@@ -312,6 +325,10 @@ with network:
 
 base = {"preset": "proposed", "drift": 0.0, "gradient": 0.0, "center_drift": False, "center_gradient": False,
         "local": None, "eprop": 1.0, "trace_lambda": 0.0, "noise_site": "soma", "log_syn_sigma": args.log_sigma}
+if args.spike_cost:
+    base["spike_cost_det"] = args.spike_cost
+    if args.spike_band:
+        base["spike_cost_band"] = tuple(args.spike_band)
 rules = {}
 if args.rule == "synth":
     rules[top] = {**base, "jacobian": 0, "jacobian_source": True, "jacobian_flip_aligned": True,
@@ -352,6 +369,7 @@ with cnet:
     TRACES, ybuf = {}, np.zeros(PRES) if args.task == "subsines" else None
     spikes = np.zeros(args.layers)
     n_rate = 0
+    top_cnt = np.zeros(args.hidden)
     if args.pools:
         n_pools = int(pool.max()) + 1
         pool_n = np.bincount(pool, minlength=n_pools)
@@ -432,6 +450,8 @@ with cnet:
                 hp.vars["RefracTime"].pull_from_device()
                 zz = np.asarray(hp.vars["RefracTime"].view).reshape(-1) > 4.5
                 spikes[li] += zz.mean()
+                if li == args.layers - 1:
+                    top_cnt[:] += zz
                 if li == args.layers - 1 and args.pools:
                     pool_spk[:] += np.bincount(pool, weights=zz, minlength=n_pools) / np.maximum(pool_n, 1)
             n_rate += 1
@@ -446,6 +466,10 @@ with cnet:
             if args.pools:
                 rec["pool_hz"] = [round(1000.0 * v / max(n_rate, 1), 2) for v in pool_spk]
                 pool_spk[:] = 0.0
+            tr_ = top_cnt / max(n_rate, 1)          # per-neuron spikes per step, top layer
+            rec["top_sat"] = float((tr_ > 0.15).mean())     # > 150 Hz: pinned near the refractory limit
+            rec["top_silent"] = float((tr_ < 0.002).mean())  # < 2 Hz
+            top_cnt[:] = 0.0
             spikes[:] = 0.0; n_rate = 0
             if args.task == "upsines":
                 rec["r2"] = 1.0 - rec["loss"] / float(Y_STAR.var(0).mean())
