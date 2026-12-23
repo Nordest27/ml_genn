@@ -19,6 +19,14 @@ Rules (--rule)
               every lower layer learns from relayed learned links (jacobian r = 4, relay, 4 channels, flip-aligned)
   top:        only the top layer and the readout learn (the lower layers' input weights frozen) - the control
 
+Voting head (--pools, user 2026-12-23: the Snake motor-pool setup, so there is no symmetric e-prop): the top layer's
+neurons are split into fixed pools whose votes are the outputs, through fixed weights (train_readout off): regression
+(sines) uses two pools per output, y_k = gain (r_k+ - r_k-); classification (MNIST) one pool per class, softmax over
+the votes. The output's error reaches each pool neuron through a fixed feedback connection along the same membership
+(weight = its vote weight): the exact gradient w.r.t. its filtered spikes, the regression / classification surrogate.
+With pools, eprop_rand = the pools learn from that signal and the lower layers from random feedback; synth = the
+pools are the feedback sources; top = only the pools learn.
+
 Usage (from examples/eprop):
   python supervised/synth_supervised.py --task sines --rule synth --layers 3 --steps 300000 --out OUT.json
 """
@@ -32,13 +40,18 @@ from ml_genn import Connection, Network, Population
 from ml_genn.compilers import PolicyTypes
 from ml_genn.compilers.eprop import EPropCompiler
 from ml_genn.compilers.eprop_compiler import default_params
-from ml_genn.connectivity import Dense, FixedProbability
+from ml_genn.connectivity import Dense, Explicit, FixedProbability
 from ml_genn.initializers import Normal
 from ml_genn.neurons import AdaptiveLeakyIntegrateFire, LeakyIntegrate, PoissonInput
 from ml_genn.optimisers import Adam
 
 p = argparse.ArgumentParser()
-p.add_argument("--task", choices=("sines", "mnist", "lmnist"), default="sines")
+p.add_argument("--task", choices=("sines", "upsines", "mnist", "lmnist"), default="sines")
+p.add_argument("--dense", action="store_true", help="dense connections, weights sd 1/sqrt(N) (upstream ml_genn's examples)")
+p.add_argument("--beta", type=float, default=0.0174, help="ALIF adaptation strength (0: LIF-like)")
+p.add_argument("--c_reg", type=float, default=0.0, help="firing-rate regulariser (f_target 10 Hz)")
+p.add_argument("--pools", action="store_true", help="voting head: the top layer's neurons are fixed output pools")
+p.add_argument("--gain", type=float, default=2.0, help="pools: vote gain (output = gain x mean filtered pool spikes)")
 p.add_argument("--gap", type=int, default=20, help="lmnist: silent steps after each digit")
 p.add_argument("--rule", choices=("eprop_rand", "synth", "top"), default="synth")
 p.add_argument("--layers", type=int, default=3)
@@ -68,6 +81,30 @@ if args.task == "sines":
 
     def input_rates(step):
         return (GROUP == (step % PERIOD) // 200).astype(np.float32) * args.rate
+elif args.task == "upsines":
+    # upstream ml_genn examples/eprop/pattern_recognition.py, exactly: np.random.seed(0) phases then amplitudes,
+    # frequencies 2, 3, 5 x pi / 1000 per step, target sum_c ampl sin(w t) + phase (the phase is an offset there);
+    # here each target's mean is removed (RL mode's head trains no output bias; R2 is measured around the mean).
+    # Deterministic input: 5 groups of 4, group g spikes every 10 ms in [200 g, 200 g + 200); then a silent gap
+    # (no error) standing in for upstream's reset between trials
+    N_IN, N_OUT, PRES = 20, 3, 1000
+    PERIOD = PRES + args.gap
+    _r = np.random.RandomState(0)
+    ophase = _r.random_sample((N_OUT, 3)) * 2.0 * np.pi
+    oampl = 0.5 + _r.random_sample((N_OUT, 3)) * 1.5
+    sins = np.sin(np.outer(np.arange(PRES), np.multiply([2.0, 3.0, 5.0], np.pi / 1000.0)))
+    Y_STAR = np.stack([(oampl[i] * sins).sum(1) + ophase[i].sum() for i in range(N_OUT)], 1)
+    Y_STAR -= Y_STAR.mean(0)
+    if args.pools:              # pool rates cover a bounded range: targets in [-1, 1] (R2 is scale-free)
+        Y_STAR /= np.abs(Y_STAR).max()
+    GROUP = np.arange(N_IN) // 4
+    ZERO = np.zeros(N_IN, np.float32)
+
+    def input_rates(step):
+        ph = step % PERIOD
+        if ph >= PRES or ph % 10:
+            return ZERO
+        return (GROUP == ph // 200).astype(np.float32) * 50.0     # p(spike) ~ 1
 else:
     import os
     import mnist
@@ -106,27 +143,46 @@ network = Network(default_params)
 with network:
     inp = Population(PoissonInput(), N_IN)
     layers = [Population(AdaptiveLeakyIntegrateFire(v_thresh=0.61, tau_mem=20.0, tau_refrac=5.0, tau_adapt=300.0,
-                                                    beta=0.0174), args.hidden) for _ in range(args.layers)]
+                                                    beta=args.beta), args.hidden) for _ in range(args.layers)]
     policy = Population(LeakyIntegrate(tau_mem=20.0, bias=0.0, readout="var"), N_OUT)
     value = Population(LeakyIntegrate(tau_mem=20.0, bias=0.0, readout="var"), 1)
     frozen = []
     in_conns = []
-    c = Connection(inp, layers[0], FixedProbability(0.5 if N_IN < 100 else 0.1,
-                                                    Normal(sd=1.0 / np.sqrt(N_IN * (0.5 if N_IN < 100 else 0.1)))))
+    def conn(n_pre, p):
+        return (Dense(Normal(sd=1.0 / np.sqrt(n_pre))) if args.dense
+                else FixedProbability(p, Normal(sd=1.0 / np.sqrt(n_pre * p))))
+    c = Connection(inp, layers[0], conn(N_IN, 0.5 if N_IN < 100 else 0.1))
     in_conns.append(c)
     if args.rule == "top" and args.layers > 1:
         frozen.append(c)
     for k, L in enumerate(layers):
-        rc = Connection(L, L, FixedProbability(0.1, Normal(sd=1.0 / np.sqrt(0.1 * args.hidden))))
+        rc = Connection(L, L, conn(args.hidden, 0.1))
         if args.rule == "top" and k < args.layers - 1:
             frozen.append(rc)
         if k + 1 < args.layers:
-            fc = Connection(L, layers[k + 1], FixedProbability(0.2, Normal(sd=1.0 / np.sqrt(0.2 * args.hidden))))
+            fc = Connection(L, layers[k + 1], conn(args.hidden, 0.2))
             in_conns.append(fc)
             if args.rule == "top" and k + 1 < args.layers - 1:
                 frozen.append(fc)
     top = layers[-1]
-    ro_conn = Connection(top, policy, Dense(Normal(sd=1.0 / np.sqrt(args.hidden))))
+    if args.pools:
+        # pools: neuron i votes for output pool_out[i] with sign pool_sign[i] (regression: two pools per output, + / -)
+        n_pool = 2 * N_OUT if args.task in ("sines", "upsines") else N_OUT
+        pool = np.arange(args.hidden) * n_pool // args.hidden            # contiguous pools of (almost) equal size
+        size = np.bincount(pool, minlength=n_pool).astype(np.float64)
+        if n_pool == 2 * N_OUT:
+            pool_out, pool_sign = pool // 2, np.where(pool % 2 == 0, 1.0, -1.0)
+        else:
+            pool_out, pool_sign = pool, np.ones(args.hidden)
+        vote = pool_sign * args.gain / size[pool]
+        ro_conn = Connection(top, policy, Explicit(pre_ind=np.arange(args.hidden), post_ind=pool_out, weight=vote),
+                             exc_inh_sign=None)
+        # the output error back to each pool member along its membership: dL/d(its filtered spikes)
+        fb = Connection(top, policy, Explicit(pre_ind=np.arange(args.hidden), post_ind=pool_out, weight=vote),
+                        feedback_name="policy_feedback", exc_inh_sign=None)
+        fb.frozen_feedback = True
+    else:
+        ro_conn = Connection(top, policy, Dense(Normal(sd=1.0 / np.sqrt(args.hidden))))
     Connection(top, value, Dense(Normal(sd=1.0 / np.sqrt(args.hidden))))
     # RL mode's TD-error transport into the value head (the TD error is fixed at 1 below)
     Connection(policy, value, Dense(weight=1.0), feedback_name="tde_transport")
@@ -148,11 +204,11 @@ if args.rule == "synth":
 
 compiler = EPropCompiler(
     example_timesteps=1, losses={policy: "mean_square_error", value: "mean_square_error"},
-    optimiser=Adam(args.lr), hidden_rule=base, population_rules=rules, c_reg=0.0, train_output_bias=False,
+    optimiser=Adam(args.lr), hidden_rule=base, population_rules=rules, c_reg=args.c_reg, train_output_bias=False,
     # "top": the lower layers' incoming synapses get a zero-lr optimiser (frozen_connections cannot build these
     # synapses static, and the kept plastic model would train with the main optimiser)
     population_optimisers=({L: Adam(0.0) for L in layers[:-1]} if args.rule == "top" else None),
-    feedback_type="symmetric", gamma=0.5, td_lambda=0.8, reward_decay=0.1, reset_time_between_batches=False,
+    feedback_type=("random" if args.pools else "symmetric"), train_readout=not args.pools, gamma=0.5, td_lambda=0.8, reward_decay=0.1, reset_time_between_batches=False,
     readout_lambda=0.0, tde_fixed=1.0, rng_seed=args.seed + 1,
     policy_heads={policy: PolicyTypes.GENERIC}, value_head=value)
 cnet = compiler.compile(network, name=f"sup_{args.task}_{args.rule}_L{args.layers}_s{args.seed}")
@@ -197,6 +253,13 @@ with cnet:
             err = y - Y_STAR[ph]
             sq += float(err @ err) / N_OUT; n_sq += 1
             pg = err
+        elif args.task == "upsines":
+            if ph < PRES:
+                err = y - Y_STAR[ph]
+                sq += float(err @ err) / N_OUT; n_sq += 1
+                pg = err
+            else:
+                pg = np.zeros(N_OUT)
         else:
             lab = LAB[order[(step // PERIOD) % len(X)]]
             in_read = (ph < READ) if args.task == "lmnist" else (ph >= PERIOD - READ)
@@ -218,7 +281,9 @@ with cnet:
             rec = {"step": step + 1, "loss": sq / max(n_sq, 1), "ymean": float(y.mean()),
                    "dw_in": [float(np.nanmean(np.abs(_g(cn) - w0)) / (np.nanmean(np.abs(w0)) + 1e-12)) for cn, w0 in zip(in_conns, g0)],
                    "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0)}
-            if args.task != "sines":
+            if args.task == "upsines":
+                rec["r2"] = 1.0 - rec["loss"] / float(Y_STAR.var(0).mean())
+            if args.task not in ("sines", "upsines"):
                 rec["acc"] = correct / max(n_dig, 1)
             log.append(rec)
             print(json.dumps(rec), flush=True)
