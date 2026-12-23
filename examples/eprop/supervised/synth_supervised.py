@@ -55,6 +55,10 @@ p.add_argument("--cue_steps", type=int, default=0, help="csines: the parameters 
 p.add_argument("--pop_code", type=int, default=10, help="csines: input neurons per parameter (Gaussian / circular tuning)")
 p.add_argument("--n_comp", type=int, default=4, help="subsines: number of sine components / input groups")
 p.add_argument("--top_extra", default="{}", help="synth: JSON overrides of the top layer's rule (diagnostics)")
+p.add_argument("--clock", choices=("pulse", "frozen", "poisson"), default="pulse",
+               help="subsines clock: upstream's synchronous pulses every 10 ms, a frozen Poisson pattern (drawn once, "
+                    "replayed every trial) or fresh Poisson; all at 0.1 per ms in the group's 200 ms window")
+p.add_argument("--clock_n", type=int, default=0, help="subsines: clock neurons per group (0: 20 for poisson, else 4)")
 p.add_argument("--only", type=int, default=-1, help="subsines: train on component k alone (one fixed pattern, no held-out)")
 p.add_argument("--holdout", type=int, default=3, help="subsines: component subsets never trained on (evaluated)")
 p.add_argument("--eval_every", type=int, default=10, help="subsines: every this many trials is a held-out evaluation trial")
@@ -148,8 +152,13 @@ elif args.task == "csines":
             return ZERO
         tr = _trial(step // PERIOD)
         out = np.zeros(N_IN, np.float32)
-        if ph % 10 == 0:
-            out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        if args.clock == "pulse":
+            if ph % 10 == 0:
+                out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        elif args.clock == "frozen":
+            out[:N_CLK] = FROZEN[ph] * 50.0           # p(spike) ~ 1 where the frozen pattern spikes
+        else:
+            out[:N_CLK] = WIN[ph] * 0.1
         if args.cue_steps == 0 or ph < args.cue_steps:
             out[N_CLK:] = tr["code"]
         return out
@@ -161,7 +170,7 @@ elif args.task == "subsines":
     # The output needs (input group on) x (time signal) per component: an AND of the code and the clock.
     # --holdout subsets never appear in training; every eval_every-th trial is one of them, with no error signal.
     N_OUT, PRES, NPC, K = 1, 1000, args.pop_code, args.n_comp
-    N_CLK = 20
+    N_CLK = 5 * (args.clock_n or (20 if args.clock == "poisson" else 4))
     N_IN = N_CLK + K * NPC
     PERIOD = PRES + args.gap
     _r = np.random.RandomState(0)
@@ -180,9 +189,12 @@ elif args.task == "subsines":
     if args.only >= 0:          # one pattern alone (= upstream's task with a constant cue)
         args.holdout = 0
         HOLD, TRAIN_SUBS = [], [np.arange(K) == args.only]
-    GROUP = np.arange(N_CLK) // 4
+    GROUP = np.arange(N_CLK) // (N_CLK // 5)
     ZERO = np.zeros(N_IN, np.float32)
     TRIAL = {"k": -1}
+    # frozen clock: one Bernoulli(1 - exp(-0.1)) draw per (ms, neuron) inside the group's window, fixed (seed 12345)
+    WIN = GROUP[None, :] == (np.arange(PRES) // 200)[:, None]                     # (T, N_CLK)
+    FROZEN = (np.random.RandomState(12345).random_sample(WIN.shape) < 1.0 - np.exp(-0.1)) & WIN
     print("subsines: held-out subsets", [np.flatnonzero(m).tolist() for m in HOLD], flush=True)
 
     def _trial(k):
@@ -200,8 +212,13 @@ elif args.task == "subsines":
             return ZERO
         tr = _trial(step // PERIOD)
         out = np.zeros(N_IN, np.float32)
-        if ph % 10 == 0:
-            out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        if args.clock == "pulse":
+            if ph % 10 == 0:
+                out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        elif args.clock == "frozen":
+            out[:N_CLK] = FROZEN[ph] * 50.0           # p(spike) ~ 1 where the frozen pattern spikes
+        else:
+            out[:N_CLK] = WIN[ph] * 0.1
         if args.cue_steps == 0 or ph < args.cue_steps:
             out[N_CLK:] = tr["code"]
         return out
