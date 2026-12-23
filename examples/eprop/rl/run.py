@@ -1120,7 +1120,7 @@ if HP["cnn_head"] is not None:
                            seed=int(HP["cnn_head"].get("seed", 0)))
 
 
-# oracle_critic {"lr", "channels", "seed"} (2026-12-23, user: "the best possible TD error at any time", online, the
+# oracle_critic {"lr", "channels", "seed", "view": "full" | "ego"} (2026-12-23, user: "the best possible TD error at any time", online, the
 # network's eligibility traces unchanged): a NumPy CNN critic on the FULL Snake state (body, head, neck, apples, walls,
 # hunger), trained online by TD(0) per move. Its per-move TD error R + gamma_env Phi(s') - Phi(s) is written to the
 # value head's ExtTd on the first step of the next move (0 on the others): with eprop_window the move's sum is what
@@ -1148,18 +1148,26 @@ def oracle_image(env):
     return img
 
 
-def oracle_move(env, move_reward, done):
+def oracle_input(env, obs):
+    """view "full": the full board image (oracle_image); "ego": the network's own egocentric observation."""
+    if HP["oracle_critic"].get("view", "full") == "ego":
+        x = np.asarray(obs, dtype=np.float64)
+        return x if x.ndim == 3 else x.reshape(tuple(env.inp_shape[:2]) + (-1,))
+    return oracle_image(env)
+
+
+def oracle_move(env, obs, move_reward, done):
     """At a move boundary (the new state is in env): learn the finished move and return its TD error."""
     global ORACLE
     if ORACLE == "pending":
         oc = HP["oracle_critic"]
-        ORACLE = cnn_head.CNNHead((env.size + 2, env.size + 2, 6), NUM_OUTPUT,
+        ORACLE = cnn_head.CNNHead(oracle_input(env, obs).shape, NUM_OUTPUT,
                                   channels=tuple(oc.get("channels", (16, 16))), lr=float(oc.get("lr", 3e-4)),
                                   entropy=0.0, seed=int(oc.get("seed", 0)))
     nxt = None
     v_next = 0.0
     if not done:
-        _, v_next, cache = ORACLE.forward(oracle_image(env))
+        _, v_next, cache = ORACLE.forward(oracle_input(env, obs))
         nxt = (cache, v_next)
     delta = 0.0
     prev = oracle_state["prev"]
@@ -2942,7 +2950,7 @@ def train_agent(episodes=10000,
                 obs, reward, done = env.step(action_label)
                 if ORACLE is not None:
                     if env.wait_count == env.wait_inc or done:     # a move resolved: its TD error, on this step only
-                        set_ext_td(oracle_move(env, reward, done))
+                        set_ext_td(oracle_move(env, obs, reward, done))
                         oracle_state["set"] = True
                     elif oracle_state.get("set"):
                         set_ext_td(0.0)
