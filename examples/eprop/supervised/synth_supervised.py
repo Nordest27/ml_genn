@@ -164,14 +164,13 @@ elif args.task == "subsines":
     N_IN = N_CLK + K * NPC
     PERIOD = PRES + args.gap
     _r = np.random.RandomState(0)
-    # components = upstream pattern_recognition's fixed patterns (user 2026-12-23: compose the same patterns): each
-    # a sum of 2, 3, 5 x pi / 1000 per step sines with RandomState(0) amplitudes in [0.5, 2] (phases drawn first,
-    # an offset there, removed with the mean); n_comp 3 = upstream's three targets exactly. Scaled so the full
-    # composition (any subset) stays in [-1, 1]
-    _ph = _r.random_sample((K, 3)) * 2.0 * np.pi
-    _am = 0.5 + _r.random_sample((K, 3)) * 1.5
-    _sins = np.sin(np.outer(np.arange(PRES), np.multiply([2.0, 3.0, 5.0], np.pi / 1000.0)))
-    COMP = _sins @ _am.T                       # (T, K)
+    # components = single sines (user 2026-12-23): component k is a_k sin(w_k t + phi_k) at upstream
+    # pattern_recognition's frequencies 2, 3, 5 (then 7, 11, ...) x pi / 1000 per step, RandomState(0) amplitudes
+    # in [0.5, 2] and phases; a subset's target is the sum of its sines. Scaled so any composition stays in [-1, 1]
+    _w = np.multiply([2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0][:K], np.pi / 1000.0)
+    _ph = _r.random_sample(K) * 2.0 * np.pi
+    _am = 0.5 + _r.random_sample(K) * 1.5
+    COMP = np.sin(np.outer(np.arange(PRES), _w) + _ph) * _am        # (T, K)
     COMP -= COMP.mean(0)
     COMP /= max(np.abs(COMP[:, [(m >> k) & 1 == 1 for k in range(K)]].sum(1)).max() for m in range(1, 2 ** K))
     SUBSETS = [np.array([(m >> k) & 1 for k in range(K)], bool) for m in range(1, 2 ** K)]
