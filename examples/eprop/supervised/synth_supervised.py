@@ -46,13 +46,16 @@ from ml_genn.neurons import AdaptiveLeakyIntegrateFire, LeakyIntegrate, PoissonI
 from ml_genn.optimisers import Adam
 
 p = argparse.ArgumentParser()
-p.add_argument("--task", choices=("sines", "upsines", "csines", "mnist", "lmnist"), default="sines")
+p.add_argument("--task", choices=("sines", "upsines", "csines", "subsines", "mnist", "lmnist"), default="sines")
 p.add_argument("--dense", action="store_true", help="dense connections, weights sd 1/sqrt(N) (upstream ml_genn's examples)")
 p.add_argument("--beta", type=float, default=0.0174, help="ALIF adaptation strength (0: LIF-like)")
 p.add_argument("--c_reg", type=float, default=0.0, help="firing-rate regulariser (f_target 10 Hz)")
 p.add_argument("--pools", action="store_true", help="voting head: the top layer's neurons are fixed output pools")
 p.add_argument("--cue_steps", type=int, default=0, help="csines: the parameters are shown for this many steps only (0: the whole trial)")
 p.add_argument("--pop_code", type=int, default=10, help="csines: input neurons per parameter (Gaussian / circular tuning)")
+p.add_argument("--n_comp", type=int, default=4, help="subsines: number of sine components / input groups")
+p.add_argument("--holdout", type=int, default=3, help="subsines: component subsets never trained on (evaluated)")
+p.add_argument("--eval_every", type=int, default=10, help="subsines: every this many trials is a held-out evaluation trial")
 p.add_argument("--gain", type=float, default=2.0, help="pools: vote gain (output = gain x mean filtered pool spikes)")
 p.add_argument("--gap", type=int, default=20, help="lmnist: silent steps after each digit")
 p.add_argument("--rule", choices=("eprop_rand", "synth", "top"), default="synth")
@@ -148,6 +151,49 @@ elif args.task == "csines":
         if args.cue_steps == 0 or ph < args.cue_steps:
             out[N_CLK:] = tr["code"]
         return out
+elif args.task == "subsines":
+    # composed sines (user 2026-12-23): K fixed components c_k(t) = a_k sin(w_k t + phi_k) (1, 2, 3, 5, 7, ... Hz,
+    # random phases / amplitudes in [0.5, 2], seed 0); each trial switches a random subset on (each component with
+    # p 0.5, never the empty set) and its input groups fire (pop_code Poisson neurons per component at --rate,
+    # whole trial or the first cue_steps) with upstream's clock; the target is sum_{k on} c_k(t) / sum_k a_k.
+    # The output needs (input group on) x (time signal) per component: an AND of the code and the clock.
+    # --holdout subsets never appear in training; every eval_every-th trial is one of them, with no error signal.
+    N_OUT, PRES, NPC, K = 1, 1000, args.pop_code, args.n_comp
+    N_CLK = 20
+    N_IN = N_CLK + K * NPC
+    PERIOD = PRES + args.gap
+    _r = np.random.RandomState(0)
+    FREQ = np.array([1.0, 2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0][:K])
+    AMP, PHI = _r.uniform(0.5, 2.0, K), _r.uniform(0.0, 2.0 * np.pi, K)
+    COMP = np.sin(np.outer(np.arange(PRES), FREQ * 2.0 * np.pi / 1000.0) + PHI) * AMP / AMP.sum()   # (T, K)
+    SUBSETS = [np.array([(m >> k) & 1 for k in range(K)], bool) for m in range(1, 2 ** K)]
+    _r.shuffle(SUBSETS)
+    HOLD, TRAIN_SUBS = SUBSETS[:args.holdout], SUBSETS[args.holdout:]
+    GROUP = np.arange(N_CLK) // 4
+    ZERO = np.zeros(N_IN, np.float32)
+    TRIAL = {"k": -1}
+    print("subsines: held-out subsets", [np.flatnonzero(m).tolist() for m in HOLD], flush=True)
+
+    def _trial(k):
+        if TRIAL["k"] != k:
+            r = np.random.default_rng(args.seed * 1_000_003 + k)
+            ev = args.holdout > 0 and (k + 1) % args.eval_every == 0
+            m = (HOLD if ev else TRAIN_SUBS)[r.integers(len(HOLD) if ev else len(TRAIN_SUBS))]
+            TRIAL.update(k=k, eval=ev, code=(np.repeat(m, NPC) * args.rate).astype(np.float32),
+                         y=COMP[:, m].sum(1)[:, None])
+        return TRIAL
+
+    def input_rates(step):
+        ph = step % PERIOD
+        if ph >= PRES:
+            return ZERO
+        tr = _trial(step // PERIOD)
+        out = np.zeros(N_IN, np.float32)
+        if ph % 10 == 0:
+            out[:N_CLK] = (GROUP == ph // 200) * 50.0
+        if args.cue_steps == 0 or ph < args.cue_steps:
+            out[N_CLK:] = tr["code"]
+        return out
 else:
     import os
     import mnist
@@ -210,7 +256,7 @@ with network:
     top = layers[-1]
     if args.pools:
         # pools: neuron i votes for output pool_out[i] with sign pool_sign[i] (regression: two pools per output, + / -)
-        n_pool = 2 * N_OUT if args.task in ("sines", "upsines", "csines") else N_OUT
+        n_pool = 2 * N_OUT if args.task in ("sines", "upsines", "csines", "subsines") else N_OUT
         pool = np.arange(args.hidden) * n_pool // args.hidden            # contiguous pools of (almost) equal size
         size = np.bincount(pool, minlength=n_pool).astype(np.float64)
         if n_pool == 2 * N_OUT:
@@ -272,6 +318,7 @@ with cnet:
     g0 = [_g(cn) for cn in in_conns]
     sq, n_sq, correct, n_dig, acc_out = 0.0, 0, 0, 0, np.zeros(N_OUT)
     sy = syy = 0.0
+    hsq = hsy = hsyy = 0.0; hn = 0
     spikes = np.zeros(args.layers)
     t0 = time.perf_counter()
     for step in range(args.steps):
@@ -304,6 +351,18 @@ with cnet:
                 pg = err
             else:
                 pg = np.zeros(N_OUT)
+        elif args.task == "subsines":
+            pg = np.zeros(N_OUT)
+            if ph < PRES:
+                tr = _trial(step // PERIOD)
+                ys = tr["y"][ph]
+                err = y - ys
+                if tr["eval"]:          # held-out subset: scored, never trained on
+                    hsq += float(err @ err); hsy += float(ys.sum()); hsyy += float(ys @ ys); hn += 1
+                else:
+                    sq += float(err @ err) / N_OUT; n_sq += 1
+                    sy += float(ys.sum()); syy += float(ys @ ys)
+                    pg = err
         elif args.task == "csines":
             if ph < PRES:
                 ys = _trial(step // PERIOD)["y"][ph]
@@ -336,11 +395,17 @@ with cnet:
                    "w_ro": float(np.abs(ro.vars["g"].values).mean()), "sps": (step + 1) / (time.perf_counter() - t0)}
             if args.task == "upsines":
                 rec["r2"] = 1.0 - rec["loss"] / float(Y_STAR.var(0).mean())
+            if args.task == "subsines":
+                vy = syy / max(n_sq, 1) - (sy / max(n_sq, 1)) ** 2
+                rec["r2"] = 1.0 - rec["loss"] / max(vy, 1e-12)
+                hv = hsyy / max(hn, 1) - (hsy / max(hn, 1)) ** 2
+                rec["r2_heldout"] = (1.0 - (hsq / max(hn, 1)) / max(hv, 1e-12)) if hn else None
+                sy = syy = hsq = hsy = hsyy = 0.0; hn = 0
             if args.task == "csines":     # R2 against the targets' variance over the window's (new) trials
                 vy = syy / max(n_sq, 1) - (sy / max(n_sq, 1)) ** 2
                 rec["r2"] = 1.0 - rec["loss"] / max(vy, 1e-12)
                 sy, syy = 0.0, 0.0
-            if args.task not in ("sines", "upsines", "csines"):
+            if args.task not in ("sines", "upsines", "csines", "subsines"):
                 rec["acc"] = correct / max(n_dig, 1)
             log.append(rec)
             print(json.dumps(rec), flush=True)
