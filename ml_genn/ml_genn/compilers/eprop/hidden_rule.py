@@ -403,7 +403,7 @@ def build_td_hidden_model(cfg: HiddenRuleConfig, *, c_reg: float, alpha: float, 
         if cfg.spike_write_lambda is not None:
             params.append(("SWLambda", "scalar")); param_vals["SWLambda"] = float(cfg.spike_write_lambda)
     for name, used in (("RLNoiseTrace", use_combined), ("RLNoisePtrace", use_P),
-                       ("RLNoiseGtrace", use_G), ("RLTrace", use_eprop and not cfg.eprop_window), ("RLAcc", use_eprop and cfg.eprop_window), ("RLHeld", use_eprop and cfg.eprop_window), ("RLBackTrace", use_backprop),
+                       ("RLNoiseGtrace", use_G), ("RLTrace", use_eprop and not (cfg.eprop_window or cfg.eprop_etrace)), ("RLAcc", use_eprop and (cfg.eprop_window or cfg.eprop_etrace)), ("RLHeld", use_eprop and cfg.eprop_window), ("RLBackTrace", use_backprop),
                        ("RLValueTrace", use_eprop and cfg.eprop_center_value),
                        ("DiagGtrace", diag), ("DiagG1trace", diag), ("AccE", diag), ("AccG", diag), ("AccG1", diag),
                        ("PartPtrace", parts), ("PartGtrace", parts), ("AccP", parts), ("AccGp", parts), ("AccPx", parts),
@@ -895,6 +895,9 @@ else {
     elif use_eprop and cfg.eprop_window:          # per-move TD(0): the latched decision-time eligibility
         _sig = "PG_post" if cfg.eprop_value == 0 else f"(PG_post - {_f(cfg.eprop_value)} * VE_post)"
         dg.append(_scaled(cfg.eprop, f"reward * RLHeld * {_sig}"))
+    elif use_eprop and cfg.eprop_etrace:          # TD(lambda), error outside: the current credit x the e-trace
+        _sig = "PG_post" if cfg.eprop_value == 0 else f"(PG_post - {_f(cfg.eprop_value)} * VE_post)"
+        dg.append(_scaled(cfg.eprop, f"reward * RLAcc * {_sig}"))
     elif use_eprop:
         dg.append(_scaled(cfg.eprop, "reward * RLTrace"))
     if use_backprop and (cfg.backprop_signal == "activity" or back_links):   # w -= lr * DeltaG: a positive TD error raises the drive
@@ -1106,6 +1109,8 @@ else {
             syn.append(f"RLNoiseGRtrace = Lambda * RLNoiseGRtrace - {c_grad} * {pre} * normXiR{rgG};")
     if use_eprop and cfg.eprop_window:
         syn.append("RLAcc += eFiltered;")
+    elif use_eprop and cfg.eprop_etrace:
+        syn.append("RLAcc = Lambda * RLAcc + eFiltered;")
     elif use_eprop:
         if cfg.eprop_broadcast:   # no feedback: every neuron's learning signal is the broadcast TD error itself
             syn.append("RLTrace = Lambda * RLTrace + eFiltered;")

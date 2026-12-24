@@ -385,6 +385,11 @@ class HiddenRuleConfig:
                                      # group targeting the neuron agrees); neurons settle at different sparseness
     eprop: float = 0.0               # e-prop learning signal: lambda-trace of eFiltered * (PG - eprop_value * VE)
     eprop_value: float = 0.0
+    eprop_etrace: bool = False       # (2026-12-24, user) TD(lambda) with the error outside the trace: RLAcc is a
+                                     # lambda-trace (trace_lambda) of e-prop's eligibility ALONE, and DeltaG += reward x
+                                     # RLAcc x (PG - eprop_value VE) - the current credit (direct scheme: delta_t x the
+                                     # learned mean Jacobian) meets the smeared past activity, n x E[dR/dn]. The smooth
+                                     # counterpart of eprop_window's box
     eprop_window: bool = False       # per-move TD(0) (2026-12-23, user: RL as regression, timing left to the value
                                      # prediction): e-prop's eligibility is summed over a move (RLAcc) and latched at each
                                      # decision by the host's "MoveLatch" custom update (RLHeld = RLAcc; RLAcc = 0); during
@@ -1069,6 +1074,11 @@ class HiddenRuleConfig:
             raise ValueError("eprop_mod 'surprise' is a broadcast learning signal: set eprop_broadcast")
         if self.eprop_broadcast and (self.eprop == 0 or self.eprop_center_value):
             raise ValueError("eprop_broadcast needs eprop != 0 and no eprop_center_value (there is no critic part)")
+        if self.eprop_window and self.eprop_etrace:
+            raise ValueError("eprop_window and eprop_etrace: choose one (box or exponential eligibility)")
+        if self.eprop_etrace and (self.eprop == 0 or self.eprop_broadcast or self.eprop_center_td
+                                  or self.eprop_center_value):
+            raise ValueError("eprop_etrace needs eprop != 0, no eprop_broadcast and no eprop centring")
         if self.eprop_window and (self.eprop == 0 or self.eprop_broadcast or self.eprop_center_td
                                   or self.eprop_center_value):
             raise ValueError("eprop_window needs eprop != 0, no eprop_broadcast and no eprop centring")
