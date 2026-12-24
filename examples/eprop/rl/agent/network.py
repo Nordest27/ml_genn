@@ -233,6 +233,15 @@ class FieldSpec:
                                            # directly, a shallow pathway beside the deep one (the egocentric oracle
                                            # critic nearly matched the full-state one). True: the network's input
                                            # projection (spec.input, the first layer's fan-in / sigma); a dict: overrides
+    value_branch: Optional[dict] = None    # (2026-12-24, user: a better critic) the critic's own tower: {"layers": [layer
+                                           # dicts as in network.layers], "input": ConnSpec overrides of the input
+                                           # projection into its first layer (None: the network's), "detach": true}.
+                                           # input -> V1 -> ... -> Vn -> value field, plain E/I layers (internal, to_next,
+                                           # neuron, rule, optimiser, ip; no slow / volume / latch / dual / skip / to_prev)
+                                           # under the hidden rule unless their own rule is set. detach (default true):
+                                           # the value field no longer reads the policy tower (last layer, skip_from),
+                                           # so the policy layers' links see only the motor pools and the branch's links
+                                           # only the value field - the branch learns only to regress V
     skip_from: Optional[list] = None       # skip connections: earlier layers (1-based, not the last) that also project
                                            # to the fields, E (and slow) and I populations, as the last layer does. With
                                            # [1] the fields read L1 exactly as in the 1-layer network (same conn), so a
@@ -754,6 +763,7 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
     booleans = []
     slows = []
     field_inh = []
+    value_layers = []                    # fields.value_branch: the critic's own E/I layers
     motor_pop = None
     with network:
         inp = Population(PoissonInput(), spec.input_shape)
@@ -1045,7 +1055,9 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                     booleans.append(bpop)
                     logic_sources.append((bpop, src_shape, fan, None, conn))
                 field_sources = logic_sources
-            for fld in fields:                                   # last layer (or its logic units) -> fields
+            vb = fs.value_branch
+            detach = vb is not None and vb.get("detach", True)
+            for fld in (fields[:1] if detach else fields):       # last layer (or its logic units) -> fields
                 for src, src_shape, fan, sign, conn in field_sources:
                     if conn.type == "none":
                         continue
@@ -1071,7 +1083,7 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                 si = fs.skip_conn_i or fs.conn_i or se
                 srcs = ([(p_, sh, f, sg, se) for p_, sh, f, sg in src_pops(kk - 1)]
                         + [(layers[kk - 1][1], ks.i_shape, ks.fan_in_i, -1, si)])
-                for fld in fields:
+                for fld in (fields[:1] if detach else fields):
                     for src, src_shape, fan, sign, conn in srcs:
                         if conn.type == "none":
                             continue
@@ -1084,6 +1096,63 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                 Connection(inp, fields[1], connectivity(vfi, spec.input_shape, +1, first.fan_in_e,
                                                         first.sigma, tgt_shape=fields[1].shape, tgt_sheet=fs.shape),
                            exc_inh_sign=+1)
+            if vb is not None:                                  # the critic's own tower: input -> V1 .. Vn -> value
+                bls = vb["layers"]
+                for k, ls in enumerate(bls):
+                    if any(getattr(ls, a) is not None for a in ("slow", "volume", "latch", "dual")) or \
+                            ls.to_prev.type != "none" or ls.to_skip.type != "none" or ls.from_input:
+                        raise ValueError("value_branch layers: plain E/I layers only (no slow / volume / latch / dual /"
+                                         " to_prev / to_skip / from_input)")
+                    e = Population(_alif(ls.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac,
+                                         spec.resonator, spec.plateau), ls.e_shape)
+                    i = Population(_alif(ls.neuron, spec.node_sigma, spec.black_box, spec.integrate_during_refrac,
+                                         spec.resonator, spec.plateau), ls.i_shape)
+                    for pre, post, src_shape, fan, sign in ((e, e, ls.e_shape, ls.fan_in_e, +1),
+                                                            (e, i, ls.e_shape, ls.fan_in_e, +1),
+                                                            (i, e, ls.i_shape, ls.fan_in_i, -1),
+                                                            (i, i, ls.i_shape, ls.fan_in_i, -1)):
+                        spec_c = ls.internal_i if (sign < 0 and ls.internal_i is not None) else ls.internal
+                        if spec_c.type == "none":
+                            continue
+                        c = Connection(pre, post, connectivity(spec_c, src_shape, sign, fan, ls.sigma,
+                                                               tgt_shape=post.shape, same=pre is post,
+                                                               src_sheet=ls.e_shape, tgt_sheet=ls.e_shape),
+                                       exc_inh_sign=sign)
+                        if pre is i and post is e:
+                            i_to_e.append(c)
+                        elif pre is i and post is i:
+                            i_to_i.append(c)
+                    labels[e], labels[i] = f"V{k + 1}_E", f"V{k + 1}_I"
+                    if ls.rule is not None:
+                        rules[e] = rules[i] = ls.rule
+                    if ls.optimiser is not None:
+                        optimisers[e] = optimisers[i] = (f"V{k + 1}", ls.optimiser)
+                    if k == 0:                                  # input -> V1 (E and I)
+                        vin = vb["input"] or spec.input
+                        for target in (e, i):
+                            input_conns.append(Connection(inp, target, connectivity(
+                                vin, spec.input_shape, +1, ls.fan_in_e, ls.sigma, tgt_shape=target.shape,
+                                tgt_sheet=ls.e_shape), exc_inh_sign=+1))
+                    else:                                       # V_k-1 -> V_k
+                        ps, (pe, pi) = bls[k - 1], value_layers[-1]
+                        for src, src_shape, fan, sign, conn in ((pe, ps.e_shape, ps.fan_in_e, +1, ps.to_next),
+                                                                (pi, ps.i_shape, ps.fan_in_i, -1,
+                                                                 ps.to_next_i or ps.to_next)):
+                            if conn.type == "none":
+                                continue
+                            for target in ((e, i) if ps.to_next_targets == "both" else (e,)):
+                                Connection(src, target, connectivity(conn, src_shape, sign, fan, ps.sigma,
+                                                                     tgt_shape=target.shape, src_sheet=ps.e_shape,
+                                                                     tgt_sheet=ls.e_shape), exc_inh_sign=sign)
+                    value_layers.append((e, i))
+                ls, (e, i) = bls[-1], value_layers[-1]          # Vn -> value field (the fields' conn / conn_i)
+                for src, src_shape, fan, sign, conn in ((e, ls.e_shape, ls.fan_in_e, +1, fs.conn),
+                                                        (i, ls.i_shape, ls.fan_in_i, -1, fs.conn_i or fs.conn)):
+                    if conn.type == "none":
+                        continue
+                    Connection(src, fields[1], connectivity(conn, src_shape, sign, fan, ls.sigma,
+                                                            tgt_shape=fields[1].shape, src_sheet=ls.e_shape,
+                                                            tgt_sheet=fs.shape), exc_inh_sign=sign)
             for fld, head, name in ((fields[0], policy, "policy_feedback"), (fields[1], value, "value_feedback")):
                 if (spec.boolean_head is not None and not logic_first
                         and (spec.boolean_head.heads == "both" or head is policy)):
@@ -1156,6 +1225,8 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                 Connection(pop, value, Dense(weight=1.0), feedback_name="tde_transport")
         for fld in list(fields or ()) + field_inh:
             Connection(fld, value, Dense(weight=1.0), feedback_name="tde_transport")
+        for pop in [p for l in value_layers for p in l]:        # the critic's tower
+            Connection(pop, value, Dense(weight=1.0), feedback_name="tde_transport")
 
         # explicit random feedback from the EI layers
         if spec.explicit_feedback:
@@ -1165,9 +1236,13 @@ def build_network(spec: NetworkSpec, default_params) -> Built:
                         Connection(pop, head, FixedProbability(spec.feedback_p,
                                                                Normal(sd=1.0 / np.sqrt(spec.num_actions))),
                                    feedback_name=name, exc_inh_sign=None)
+            for pop in [p for l in value_layers for p in l]:    # the critic's tower: value feedback only
+                Connection(pop, value, FixedProbability(spec.feedback_p, Normal(sd=1.0 / np.sqrt(spec.num_actions))),
+                           feedback_name="value_feedback", exc_inh_sign=None)
     built = Built(network, inp, layers, fields, policy, value, labels, rules, i_to_e, i_to_i, reward_relay=relay,
                   slow=slows, inhibitory_to_slow=i_to_s, population_optimisers=optimisers, cue=cue, boolean=booleans)
     built.input_connections = input_conns
+    built.value_layers = value_layers
     if any(ls.dual is not None for ls in spec.layers):
         add_threshold_twins(built, spec)
     if spec.reward_pool is not None:
@@ -1994,6 +2069,26 @@ def spec_from_hparams(hp, input_shape, num_actions, channels=3):
             if "shape" in fd:
                 fd["shape"] = _shape(fd["shape"], channels)
             spec = replace(spec, fields=_merge(spec.fields, fd))
+            vb = spec.fields.value_branch
+            if vb is not None:                  # the critic's own layers: LayerSpecs like network.layers' entries
+                vb = dict(vb)
+                unknown = set(vb) - {"layers", "input", "detach"}
+                if unknown or not vb.get("layers"):
+                    raise ValueError(f"fields.value_branch: give layers (a non-empty list), optional input and detach "
+                                     f"(unknown keys: {sorted(unknown)})")
+                vls = []
+                for depth, ld in enumerate(vb["layers"]):
+                    ld = dict(ld)
+                    short = {}
+                    if "e" in ld:
+                        short["e_shape"] = _shape(ld.pop("e"), channels)
+                        short["i_shape"] = (max(1, round(short["e_shape"][0] * 0.75)),) * 2 + (channels,)
+                    if "i" in ld:
+                        short["i_shape"] = _shape(ld.pop("i"), channels)
+                    vls.append(_merge(replace(base_layer(depth), **short), ld))
+                vb["layers"] = vls
+                vb["input"] = None if vb.get("input") is None else _merge(spec.input, vb["input"])
+                spec = replace(spec, fields=replace(spec.fields, value_branch=vb))
     spec = _merge(spec, net)
     fe = hp.get("field_ei")
     if fe is not None:
