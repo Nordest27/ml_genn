@@ -618,8 +618,8 @@ def build_compiled_network(connectivity_type="fixed"):
             rule_kwargs["value_transform"] = HP["value_transform"]
         if HP["reward_centring"] is not None:
             rule_kwargs["value_centring"] = HP["reward_centring"]
-        if HP["oracle_critic"] is not None:     # the TD error comes from the host's oracle critic (ExtTd)
-            rule_kwargs["external_td"] = True
+        if HP["oracle_critic"] is not None or HP["move_oracle"] is not None:   # the TD error comes from the host's
+            rule_kwargs["external_td"] = True                                    # oracle (ExtTd)
         if HP["value_reward_feature"] is not None:
             vrf = dict(HP["value_reward_feature"])
             vrf["decays"] = [float(d) ** (1/WAIT_INC) for d in vrf.pop("decays_env")]
@@ -1187,6 +1187,80 @@ def oracle_move(env, obs, move_reward, done):
         oracle_state["v0"] = 0.99 * oracle_state.get("v0", v_next) + 0.01 * v_next
     oracle_state["prev"] = nxt
     return delta
+
+
+# move_oracle {"rollouts" (16), "horizon" (30 moves), "gamma" (0.95 per move), "eps" (0.1), "safe" ("both"), "signal"
+# ("best": +1 a best move / -1 otherwise; "adv": Q(taken) - mean Q; "adv_max"), "gain" (1), "seed" (0)} (2026-12-24, user:
+# "a reward that always tells the policy if it did the best move"): before every move the Monte Carlo planner (mc_oracle,
+# full state, fills the 5x5 board 40/40 with safe "both") scores the legal moves; when the move resolves, the signal of
+# the move taken replaces the TD error in ExtTd on that step only (the oracle_critic's timing). No critic: a policy-side
+# ceiling, not part of the method.
+MOVE_ORACLE = None
+if HP["move_oracle"] is not None:
+    from rl import mc_oracle as _mco
+    _mo = dict(HP["move_oracle"])
+    MOVE_ORACLE = "pending"
+    move_oracle_q = {"q": None}
+
+
+def move_oracle_before(env):
+    """Before env.step: if this step resolves a move, score the moves from the current state."""
+    global MOVE_ORACLE
+    if MOVE_ORACLE == "pending":
+        MOVE_ORACLE = _mco.MCOracle(env.size, int(_mo.get("rollouts", 16)), int(_mo.get("horizon", 30)),
+                                    float(_mo.get("gamma", 0.95)), float(_mo.get("eps", 0.1)),
+                                    seed=int(_mo.get("seed", 0)), safe=_mo.get("safe", "both"))
+    move_oracle_q["q"] = (MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
+                          if env.wait_count == 0 and not env.done else None)
+
+
+def move_oracle_signal(env):
+    q, move_oracle_q["q"] = move_oracle_q["q"], None
+    if q is None:
+        return 0.0
+    return float(_mo.get("gain", 1.0)) * MOVE_ORACLE.signal(q, env.direction, _mo.get("signal", "best"))
+
+
+def stage_move_oracle_dense(env):
+    """move_oracle "dense" (user 2026-12-24: the best move is known before the decision, so score what the policy is
+    about to do at every step, not only the move taken): every step the planner's best set for the upcoming move
+    (cached per state: the state is fixed during a move) meets the policy's current pool readout p (softmax in units of
+    the running decision margin, as the surrogate). dense "intent": ExtTd = +-gain (is the current argmax a best move),
+    PG = p - onehot(argmax); dense "expected": ExtTd = gain, PG = -p (q - p.q), q = 1 on the best moves (the expected
+    gradient over every action, taken or not; the table_teacher's form). The reverse pool counts as straight."""
+    global MOVE_ORACLE
+    if MOVE_ORACLE == "pending":
+        move_oracle_before(env)
+    pop = compiled_net.neuron_populations[policy]
+    if env.done:
+        set_ext_td(0.0)
+        return
+    key = (tuple(env.snake), tuple(env.apples), env.direction)
+    if move_oracle_q.get("key") != key:
+        q = MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
+        move_oracle_q["key"], move_oracle_q["best"] = key, MOVE_ORACLE.best(q)
+    best = move_oracle_q["best"]
+    x = np.asarray(compiled_net.get_readout(policy).flatten(), dtype=np.float64)
+    sc = HEADLESS_LAST.get("scale") or 0.0
+    p = np.exp((x - x.max()) / sc) if sc > 1e-9 else np.ones(NUM_OUTPUT)
+    p = p / p.sum()
+    cur = _mco.DIRS.index(env.direction)
+    as_move = lambda a: cur if a == (cur + 2) % 4 else a
+    qv = np.array([1.0 if as_move(a) in best else 0.0 for a in range(NUM_OUTPUT)])
+    gain = float(_mo.get("gain", 1.0))
+    if _mo["dense"] == "intent":
+        top = np.flatnonzero(x >= x.max() - 1e-9)
+        a = int(np.random.choice(top))
+        pg = p.copy()
+        pg[a] -= 1.0
+        set_ext_td(gain if qv[a] > 0 else -gain)
+    elif _mo["dense"] == "expected":
+        pg = -p * (qv - p @ qv)
+        set_ext_td(gain)
+    else:
+        raise ValueError("move_oracle dense: 'intent' or 'expected'")
+    pop.vars["pre_PG"].view[:] = pg.astype(np.float32)
+    pop.push_var_to_device("pre_PG")
 
 
 def set_ext_td(x):
@@ -2958,7 +3032,16 @@ def train_agent(episodes=10000,
                         current_probs.append(env.env_probs(probs) if isinstance(env, envs.SwitchingEnv)
                                              else probs)
 
+                if MOVE_ORACLE is not None and not _mo.get("dense"):
+                    move_oracle_before(env)
                 obs, reward, done = env.step(action_label)
+                if MOVE_ORACLE is not None and not _mo.get("dense"):
+                    if move_oracle_q["q"] is not None:              # a move resolved: its signal, on this step only
+                        set_ext_td(move_oracle_signal(env))
+                        oracle_state["set"] = True
+                    elif oracle_state.get("set"):
+                        set_ext_td(0.0)
+                        oracle_state["set"] = False
                 if ORACLE is not None:
                     if env.wait_count == env.wait_inc or done:     # a move resolved: its TD error, on this step only
                         set_ext_td(oracle_move(env, obs, reward, done))
@@ -3013,6 +3096,8 @@ def train_agent(episodes=10000,
 
                 if HP["table_teacher"] is not None:
                     stage_table_teacher(env)
+                if MOVE_ORACLE is not None and _mo.get("dense"):
+                    stage_move_oracle_dense(env)
                 relay_reward_context()
                 compiled_net.step_time(train_callback_list)
                 if CNN is not None:
@@ -3222,7 +3307,7 @@ def train_agent(episodes=10000,
                     current_rf.append(vrf_state.copy())
 
                 reward_trace = reward_trace * reward_decay
-                if ORACLE is not None and oracle_state.get("set"):   # the terminal TD error on one step only
+                if (ORACLE is not None or MOVE_ORACLE is not None) and oracle_state.get("set"):   # the terminal TD error on one step only
                     set_ext_td(0.0)
                     oracle_state["set"] = False
                 relay_reward_context()
