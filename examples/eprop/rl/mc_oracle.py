@@ -14,12 +14,15 @@ DX = np.array([-1, 0, 1, 0])
 
 
 class MCOracle:
-    def __init__(self, size, n=64, horizon=60, gamma=0.95, eps=0.1, seed=0, safe="decision", apple_gamma=None, apple_gain=1.0):
+    def __init__(self, size, n=64, horizon=60, gamma=0.95, eps=0.1, seed=0, safe="decision", apple_gamma=None, apple_gain=1.0, death_gain=1.0):
         self.size, self.n, self.horizon, self.gamma, self.eps = int(size), int(n), int(horizon), float(gamma), float(eps)
         # apple_gamma (user 2026-12-25: Q biased towards collecting apples): the apples' own discount per move, below
         # gamma, so a sooner apple is worth clearly more than a later one; deaths keep gamma (dying stays the worst)
         self.apple_gamma = self.gamma if apple_gamma is None else float(apple_gamma)
-        self.apple_gain = float(apple_gain)          # the worth of an apple against a death (-1)
+        self.apple_gain = float(apple_gain)          # the worth of an apple
+        # death_gain: the cost of a death; keep it >= apple_gain / (1 - apple_gamma) (the most any run of apples is
+        # worth) so dying always outweighs apples and the biased planner stays perfect (user 2026-12-25)
+        self.death_gain = float(death_gain)
         self.rng = np.random.default_rng(seed)
         if safe not in (None, "none", "decision", "rollouts", "both"):
             raise ValueError("mc_oracle safe: 'none', 'decision' (the escape check filters the scored moves), "
@@ -116,7 +119,7 @@ class MCOracle:
                 a = np.where(any_ok, a, fallback)
             ty, tx = ny[bi, a], nx[bi, a]
             dead = alive & ~ok[bi, a]
-            ret[dead] -= disc
+            ret[dead] -= self.death_gain * disc
             alive &= ~dead
             eat = alive & (ty == ay) & (tx == ax)
             move = alive & ~eat
@@ -138,7 +141,7 @@ class MCOracle:
                 ay[ie], ax[ie] = k // S, k % S
                 alive[ie[full]] = False                      # won: the episode ends
             starve = alive & (hunger > S * S)
-            ret[starve] -= disc
+            ret[starve] -= self.death_gain * disc
             alive &= ~starve
             disc *= self.gamma
             disc_a *= self.apple_gamma
@@ -200,9 +203,10 @@ if __name__ == "__main__":     # the planner alone: its score on the env (score 
     p.add_argument("--safe", default="decision")
     p.add_argument("--apple_gamma", type=float, default=None)
     p.add_argument("--apple_gain", type=float, default=1.0)
+    p.add_argument("--death_gain", type=float, default=1.0)
     a = p.parse_args()
     env = SnakeEnv(size=a.size, visible_range=5, wait_inc=0)
-    orc = MCOracle(a.size, a.rollouts, a.horizon, a.gamma, a.eps, safe=a.safe, apple_gamma=a.apple_gamma, apple_gain=a.apple_gain)
+    orc = MCOracle(a.size, a.rollouts, a.horizon, a.gamma, a.eps, safe=a.safe, apple_gamma=a.apple_gamma, apple_gain=a.apple_gain, death_gain=a.death_gain)
     scores, moves, t0 = [], 0, time.time()
     for ep in range(a.episodes):
         env.reset()

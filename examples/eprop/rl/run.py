@@ -1211,7 +1211,8 @@ def move_oracle_before(env):
                                     float(_mo.get("gamma", 0.95)), float(_mo.get("eps", 0.1)),
                                     seed=int(_mo.get("seed", 0)), safe=_mo.get("safe", "both"),
                                     apple_gamma=_mo.get("apple_gamma"),
-                                    apple_gain=float(_mo.get("apple_gain", 1.0)))
+                                    apple_gain=float(_mo.get("apple_gain", 1.0)),
+                                    death_gain=float(_mo.get("death_gain", 1.0)))
     move_oracle_q["q"] = (MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
                           if env.wait_count == 0 and not env.done else None)
     if move_oracle_q["q"] is not None and _mo.get("signal") == "adv_pi":
@@ -1235,11 +1236,12 @@ def move_oracle_policy(env):
 
 def move_oracle_qvec(q):
     """The planner's Q per absolute move (a move missing from q, i.e. the reverse, gets 0 weight via the policy map).
-    A move the escape check marks unsafe (a trap) scores as a death (-1) when some move is safe; call right after
+    A move the escape check marks unsafe (a trap) scores as a death (-death_gain) when some move is safe; call right after
     q_values (last_safe belongs to that call)."""
     safe = MOVE_ORACLE.last_safe
     any_safe = any(safe.get(d, True) for d in q)
-    return np.array([(min(q[a], -1.0) if any_safe and not safe.get(a, True) else q[a]) if a in q else 0.0
+    dead = -MOVE_ORACLE.death_gain
+    return np.array([(min(q[a], dead) if any_safe and not safe.get(a, True) else q[a]) if a in q else 0.0
                      for a in range(4)])
 
 
