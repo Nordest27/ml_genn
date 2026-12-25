@@ -1225,6 +1225,7 @@ def move_oracle_policy(env):
     decision margin, as the surrogate); the reverse pool counts as straight."""
     x = np.asarray(compiled_net.get_readout(policy).flatten(), dtype=np.float64)
     sc = HEADLESS_LAST.get("scale") or 0.0
+    sc = sc * move_oracle_q.get("tm", 1.0)          # calibrated temperature (see move_oracle_signal)
     p = np.exp((x - x.max()) / sc) if sc > 1e-9 else np.ones(NUM_OUTPUT)
     p = p / p.sum()
     cur = _mco.DIRS.index(env.direction)
@@ -1253,7 +1254,19 @@ def move_oracle_signal(env):
         _, _, pm = move_oracle_q.pop("p")   # planner's Q (V^pi = sum_a pi(a) Q(a)), as TD's V adapts to the policy
         d = _mco.DIRS.index(env.direction)
         qg = move_oracle_q["qg"]
-        return float(_mo.get("gain", 1.0)) * float(qg[d] - pm @ qg) if d in q else 0.0
+        if d not in q:
+            return 0.0
+        adv = float(qg[d] - pm @ qg)
+        eta = float(_mo.get("calibrate", 0.0))     # the readout softmax is a display proxy, not the policy: one
+        if eta > 0:                                # temperature factor adapts so the advantage averages zero over
+            r = 0.99 * move_oracle_q.get("absA", abs(adv)) + 0.01 * abs(adv)   # the moves taken (an unbiased
+            move_oracle_q["absA"] = r                                          # pi.Q baseline for the real policy)
+            tm = move_oracle_q.get("tm", 1.0) * np.exp(-eta * adv / max(r, 1e-9))
+            move_oracle_q["tm"] = float(np.clip(tm, 1e-3, 1e3))
+            move_oracle_q["n"] = move_oracle_q.get("n", 0) + 1
+            if move_oracle_q["n"] % 5000 == 0:
+                print(f"move_oracle calibrate: temperature x{move_oracle_q['tm']:.3f}", flush=True)
+        return float(_mo.get("gain", 1.0)) * adv
     return float(_mo.get("gain", 1.0)) * MOVE_ORACLE.signal(q, env.direction, _mo.get("signal", "best"))
 
 
