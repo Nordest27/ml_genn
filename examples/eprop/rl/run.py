@@ -1209,7 +1209,9 @@ def move_oracle_before(env):
     if MOVE_ORACLE == "pending":
         MOVE_ORACLE = _mco.MCOracle(env.size, int(_mo.get("rollouts", 16)), int(_mo.get("horizon", 30)),
                                     float(_mo.get("gamma", 0.95)), float(_mo.get("eps", 0.1)),
-                                    seed=int(_mo.get("seed", 0)), safe=_mo.get("safe", "both"))
+                                    seed=int(_mo.get("seed", 0)), safe=_mo.get("safe", "both"),
+                                    apple_gamma=_mo.get("apple_gamma"),
+                                    apple_gain=float(_mo.get("apple_gain", 1.0)))
     move_oracle_q["q"] = (MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
                           if env.wait_count == 0 and not env.done else None)
     if move_oracle_q["q"] is not None and _mo.get("signal") == "adv_pi":

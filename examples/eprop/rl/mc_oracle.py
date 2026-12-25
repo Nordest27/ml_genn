@@ -14,8 +14,12 @@ DX = np.array([-1, 0, 1, 0])
 
 
 class MCOracle:
-    def __init__(self, size, n=64, horizon=60, gamma=0.95, eps=0.1, seed=0, safe="decision"):
+    def __init__(self, size, n=64, horizon=60, gamma=0.95, eps=0.1, seed=0, safe="decision", apple_gamma=None, apple_gain=1.0):
         self.size, self.n, self.horizon, self.gamma, self.eps = int(size), int(n), int(horizon), float(gamma), float(eps)
+        # apple_gamma (user 2026-12-25: Q biased towards collecting apples): the apples' own discount per move, below
+        # gamma, so a sooner apple is worth clearly more than a later one; deaths keep gamma (dying stays the worst)
+        self.apple_gamma = self.gamma if apple_gamma is None else float(apple_gamma)
+        self.apple_gain = float(apple_gain)          # the worth of an apple against a death (-1)
         self.rng = np.random.default_rng(seed)
         if safe not in (None, "none", "decision", "rollouts", "both"):
             raise ValueError("mc_oracle safe: 'none', 'decision' (the escape check filters the scored moves), "
@@ -79,6 +83,7 @@ class MCOracle:
         alive = np.ones(B, bool)
         ret = np.zeros(B)
         disc = 1.0
+        disc_a = 1.0
         act0 = np.repeat(np.array(first, np.int32), n)
         bi = np.arange(B)
         for t in range(self.horizon):
@@ -121,7 +126,7 @@ class MCOracle:
             ia = np.where(alive)[0]
             c[ia, ty[ia], tx[ia]] = length[ia]
             hy[alive], hx[alive], cur[alive] = ty[alive], tx[alive], a[alive]
-            ret[eat] += disc
+            ret[eat] += self.apple_gain * disc_a
             hunger[move] += 1
             hunger[eat] = 0
             if eat.any():                                    # respawn on a random free cell (none: the board is full)
@@ -136,6 +141,7 @@ class MCOracle:
             ret[starve] -= disc
             alive &= ~starve
             disc *= self.gamma
+            disc_a *= self.apple_gamma
         q = ret.reshape(len(first), n).mean(1)
         self.last_safe = {}
         if self.safe in ("decision", "both"):                # the escape check on the scored moves themselves
@@ -192,9 +198,11 @@ if __name__ == "__main__":     # the planner alone: its score on the env (score 
     p.add_argument("--gamma", type=float, default=0.95)
     p.add_argument("--eps", type=float, default=0.1)
     p.add_argument("--safe", default="decision")
+    p.add_argument("--apple_gamma", type=float, default=None)
+    p.add_argument("--apple_gain", type=float, default=1.0)
     a = p.parse_args()
     env = SnakeEnv(size=a.size, visible_range=5, wait_inc=0)
-    orc = MCOracle(a.size, a.rollouts, a.horizon, a.gamma, a.eps, safe=a.safe)
+    orc = MCOracle(a.size, a.rollouts, a.horizon, a.gamma, a.eps, safe=a.safe, apple_gamma=a.apple_gamma, apple_gain=a.apple_gain)
     scores, moves, t0 = [], 0, time.time()
     for ep in range(a.episodes):
         env.reset()
