@@ -1212,12 +1212,44 @@ def move_oracle_before(env):
                                     seed=int(_mo.get("seed", 0)), safe=_mo.get("safe", "both"))
     move_oracle_q["q"] = (MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
                           if env.wait_count == 0 and not env.done else None)
+    if move_oracle_q["q"] is not None and _mo.get("signal") == "adv_pi":
+        move_oracle_q["p"] = move_oracle_policy(env)
+        move_oracle_q["qg"] = move_oracle_qvec(move_oracle_q["q"])
+
+
+def move_oracle_policy(env):
+    """The policy's current action probabilities over absolute moves (pool readout softmax in units of the running
+    decision margin, as the surrogate); the reverse pool counts as straight."""
+    x = np.asarray(compiled_net.get_readout(policy).flatten(), dtype=np.float64)
+    sc = HEADLESS_LAST.get("scale") or 0.0
+    p = np.exp((x - x.max()) / sc) if sc > 1e-9 else np.ones(NUM_OUTPUT)
+    p = p / p.sum()
+    cur = _mco.DIRS.index(env.direction)
+    pm = np.zeros(4)
+    for a in range(NUM_OUTPUT):
+        pm[cur if a == (cur + 2) % 4 else a] += p[a]
+    return x, p, pm
+
+
+def move_oracle_qvec(q):
+    """The planner's Q per absolute move (a move missing from q, i.e. the reverse, gets 0 weight via the policy map).
+    A move the escape check marks unsafe (a trap) scores as a death (-1) when some move is safe; call right after
+    q_values (last_safe belongs to that call)."""
+    safe = MOVE_ORACLE.last_safe
+    any_safe = any(safe.get(d, True) for d in q)
+    return np.array([(min(q[a], -1.0) if any_safe and not safe.get(a, True) else q[a]) if a in q else 0.0
+                     for a in range(4)])
 
 
 def move_oracle_signal(env):
     q, move_oracle_q["q"] = move_oracle_q["q"], None
     if q is None:
         return 0.0
+    if _mo.get("signal") == "adv_pi":       # user 2026-12-25: the baseline is the current policy's value under the
+        _, _, pm = move_oracle_q.pop("p")   # planner's Q (V^pi = sum_a pi(a) Q(a)), as TD's V adapts to the policy
+        d = _mco.DIRS.index(env.direction)
+        qg = move_oracle_q["qg"]
+        return float(_mo.get("gain", 1.0)) * float(qg[d] - pm @ qg) if d in q else 0.0
     return float(_mo.get("gain", 1.0)) * MOVE_ORACLE.signal(q, env.direction, _mo.get("signal", "best"))
 
 
@@ -1238,7 +1270,7 @@ def stage_move_oracle_dense(env):
     key = (tuple(env.snake), tuple(env.apples), env.direction)
     if move_oracle_q.get("key") != key:
         q = MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
-        move_oracle_q["key"], move_oracle_q["best"] = key, MOVE_ORACLE.best(q)
+        move_oracle_q["key"], move_oracle_q["best"], move_oracle_q["qg"] = key, MOVE_ORACLE.best(q), move_oracle_qvec(q)
     best = move_oracle_q["best"]
     x = np.asarray(compiled_net.get_readout(policy).flatten(), dtype=np.float64)
     sc = HEADLESS_LAST.get("scale") or 0.0
@@ -1257,8 +1289,20 @@ def stage_move_oracle_dense(env):
     elif _mo["dense"] == "expected":
         pg = -p * (qv - p @ qv)
         set_ext_td(gain)
+    elif _mo["dense"] in ("intent_adv", "expected_adv"):   # graded: the planner's Q, baseline the policy's own value
+        qg = move_oracle_q["qg"]                           # V^pi = p.Q (user 2026-12-25)
+        qa = np.array([qg[as_move(a)] for a in range(NUM_OUTPUT)])
+        if _mo["dense"] == "intent_adv":
+            top = np.flatnonzero(x >= x.max() - 1e-9)
+            a = int(np.random.choice(top))
+            pg = p.copy()
+            pg[a] -= 1.0
+            set_ext_td(gain * float(qa[a] - p @ qa))
+        else:
+            pg = -p * (qa - p @ qa)
+            set_ext_td(gain)
     else:
-        raise ValueError("move_oracle dense: 'intent' or 'expected'")
+        raise ValueError("move_oracle dense: 'intent', 'expected', 'intent_adv' or 'expected_adv'")
     pop.vars["pre_PG"].view[:] = pg.astype(np.float32)
     pop.push_var_to_device("pre_PG")
 
