@@ -1215,8 +1215,9 @@ def move_oracle_before(env):
                                     death_gain=float(_mo.get("death_gain", 1.0)))
     move_oracle_q["q"] = (MOVE_ORACLE.q_values(env.snake, env.apples, env.direction, env.steps_since_last_apple)
                           if env.wait_count == 0 and not env.done else None)
-    if move_oracle_q["q"] is not None and _mo.get("signal") == "adv_pi":
-        move_oracle_q["p"] = move_oracle_policy(env)
+    if move_oracle_q["q"] is not None and _mo.get("signal") in ("adv_pi", "adv_best"):
+        if _mo.get("signal") == "adv_pi":
+            move_oracle_q["p"] = move_oracle_policy(env)
         move_oracle_q["qg"] = move_oracle_qvec(move_oracle_q["q"])
 
 
@@ -1250,6 +1251,12 @@ def move_oracle_signal(env):
     q, move_oracle_q["q"] = move_oracle_q["q"], None
     if q is None:
         return 0.0
+    if _mo.get("signal") == "adv_best":     # user 2026-12-26: baseline the best move (V*), Q(taken) - max Q with
+        q_g = move_oracle_q["qg"]           # traps scored as a death: a wrong move is corrected even when the policy
+        d = _mco.DIRS.index(env.direction)  # always takes it (a V^pi baseline is zero for a deterministic policy)
+        if d not in q:
+            return 0.0
+        return float(_mo.get("gain", 1.0)) * float(q_g[d] - max(q_g[k] for k in q))
     if _mo.get("signal") == "adv_pi":       # user 2026-12-25: the baseline is the current policy's value under the
         _, _, pm = move_oracle_q.pop("p")   # planner's Q (V^pi = sum_a pi(a) Q(a)), as TD's V adapts to the policy
         d = _mco.DIRS.index(env.direction)
