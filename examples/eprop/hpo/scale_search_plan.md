@@ -44,5 +44,5 @@ Results must be checked for sense: tasks may not couple, depth may be too much f
   four runs. Speeds (7 GPU runs): 8L ~16k steps/min -> screen ~2 h, full ~8 h; estimate 4-5 days per study.
   Shared genes: calib_hz, widths, local sigma/p_max/p_global/inhibition/input sigma, transport sigma/p_global,
   fields sigma, lr, eps, trace_lambda, log_syn_sigma, spike_cost_det, c_reg; ours + relay channels; e-prop +
-  feedback type (symmetric/random). LAUNCHING both studies now (1 worker each = 8 GPU runs), root hpo/evolve,
+  feedback type (symmetric/random). LAUNCHING both studies now (1 worker each = 8 GPU runs), roots hpo/evolve (ours) and hpo/evolve_eprop (one search per root: lock),
   logs hpo/scale_{ours,eprop}.log. Watch each screen's 4 sub-scores for sense (does a8 ever leave the floor?).
