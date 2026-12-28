@@ -1276,6 +1276,7 @@ _SCALE_RULE = {
     "hidden_rule.log_syn_sigma": ("lin", -7.0, -2.0),
     "hidden_rule.spike_cost_det": ("log", 1e-4, 0.1),
     "c_reg": ("log", 1e-6, 0.1),
+    "headless.motor_optimiser.lr": ("log", 1e-6, 3e-4),
 }
 # the narrow bases' own values: seed 1 = the 4L reference (transport sigma 0.45, no global links), seed 2 = the
 # user's 8L base (wider transport 0.745, local p_global 0.01); the genes are shared by both depths
@@ -1284,7 +1285,7 @@ _SCALE_SEED = {"~calib_hz": 20.0, "hid_e": 20, "hid_i": 15, "local.sigma_cells":
                "network.layers.*.to_next.sigma_cells": 0.45, "network.layers.*.to_next.p_global": 0.0,
                "network.fields.conn.sigma_cells": 0.45, "lr": 1e-5, "optimiser_epsilon": 1e-8,
                "hidden_rule.trace_lambda": 0.9647197946949139, "hidden_rule.log_syn_sigma": -4.0,
-               "hidden_rule.spike_cost_det": 0.01, "c_reg": 1e-6}
+               "hidden_rule.spike_cost_det": 0.01, "c_reg": 1e-6, "headless.motor_optimiser.lr": 1e-5}
 _SCALE = {"screen_budget": True, "screen_top": 3, "seeds": 2, "elite": 3, "random": 6, "p_random": 0.25,
           "p_cross": 0.25, "batch": 6, "min_generations": 2, "max_candidates": 24, "patience": 12, "tol": 0.02,
           "window": 0.3, "rng_seed": 0, "gates": {"max_hz": 200, "hz_after": 0.2, "timeout_s": 20 * 3600}}
@@ -1300,7 +1301,7 @@ for _r in ("ours", "eprop"):
     EVOLVE[f"scale_{_r}"] = {
         **_SCALE, "space": _space, "seed_genomes": _seeds,
         "multi": {"bases": {"4": _scale_base("nar4_ours_pools.json"), "8": _scale_base("nar8_ours_pools.json")},
-                  "runs": _SCALE_RUNS, "eprop": _r == "eprop", "pools_frozen": True, "calibrate_hz": 20.0,
+                  "runs": _SCALE_RUNS, "eprop": _r == "eprop", "pools_frozen": False, "calibrate_hz": 20.0,
                   "rate_cost": 0.05, "rate_ref_hz": 30.0, "fail_score": 0.0},
     }
 # end-to-end smoke of the multi job: the seed genome only, four short runs, one seed

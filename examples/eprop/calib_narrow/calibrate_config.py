@@ -33,7 +33,7 @@ def arm_frames(arm_cfg, n, seed=0, stride=5):
     """Hand-view frames of the arm under an Ornstein-Uhlenbeck random command (committed movements), one every
     `stride` steps; ys = the target offset seen from the hand (2) for the decode measure."""
     from rl.envs.arm import ArmEnv
-    cfg = {k: v for k, v in dict(arm_cfg).items() if k not in ("device", "frame_every", "record_every", "record_dir")}
+    cfg = {k: v for k, v in dict(arm_cfg).items() if k not in ("device", "frame_every", "record_every", "record_dir", "latency_per_layer")}
     cfg["seed"] = seed
     env = ArmEnv(0, (20, 20, 3), **cfg)
     env.reset()

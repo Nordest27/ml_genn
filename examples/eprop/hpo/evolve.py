@@ -184,12 +184,13 @@ class MultiJob:
     STUDY/calib), the motor pools frozen with multi["pools_frozen"]. Each run is scored on its own task:
       snake: mean game score (apples) of the games ending in the last `frac` of the run's steps,
       arm:   mean curriculum level over the last `frac` of the segments (rl/envs/arm_gpu.py's _arm.csv),
-    normalised n = (raw - floor) / (ref - floor) with r's floor (hidden layers frozen) and ref (the target), minus
+    normalised n = (raw - floor) / (ref - floor) with r's floor (hidden layers frozen; a number, or per stage
+    {"screen": .., "full": ..} when the floor itself learns, e.g. learning motor pools) and ref (the target), minus
     multi["rate_cost"] x log2(f / multi["rate_ref_hz"]) for a mean hidden rate f above it (the same rate penalty on
     every task). A failed or gated run counts as multi["fail_score"]. Fitness = the mean of the normalised scores."""
 
     def __init__(self, key, run_dir, genome, s, seed, stage, sdir):
-        self.key, self.s, self.m = key, s, s["multi"]
+        self.key, self.s, self.m, self.stage = key, s, s["multi"], stage
         self.jobs = {}
         for r in self.m["runs"]:
             budget = r["screen_budget"] if stage == "screen" else r["budget"]
@@ -228,8 +229,9 @@ class MultiJob:
         for r in m["runs"]:
             job = self.jobs[r["name"]]
             raw, f = self.raw(r, job, frac)
+            fl = r["floor"][self.stage] if isinstance(r["floor"], dict) else r["floor"]
             if np.isfinite(raw):
-                n = (raw - r["floor"]) / (r["ref"] - r["floor"])
+                n = (raw - fl) / (r["ref"] - fl)
                 if np.isfinite(f) and f > m.get("rate_ref_hz", 30.0):
                     n -= m.get("rate_cost", 0.05) * math.log2(f / m.get("rate_ref_hz", 30.0))
             else:

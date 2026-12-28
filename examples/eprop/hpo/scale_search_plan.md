@@ -46,3 +46,15 @@ Results must be checked for sense: tasks may not couple, depth may be too much f
   fields sigma, lr, eps, trace_lambda, log_syn_sigma, spike_cost_det, c_reg; ours + relay channels; e-prop +
   feedback type (symmetric/random). LAUNCHING both studies now (1 worker each = 8 GPU runs), roots hpo/evolve (ours) and hpo/evolve_eprop (one search per root: lock),
   logs hpo/scale_{ours,eprop}.log. Watch each screen's 4 sub-scores for sense (does a8 ever leave the floor?).
+- 2026-12-28 19:27 check: both searches on g0000 screen (8 runs); 8L runs at ~0.18M, 4L ~0.45M. My base runs all stopped; no other runs of mine.
+- 2026-12-28 19:35 STOPPED both searches (user). User: with pools frozen e-prop cannot do anything (cf. motor-frozen Snake: e-prop -0.88) -> pools frozen is unfair to e-prop; the search must let the pools learn. Hourly cron removed.
+- 2026-12-28 19:50 REDESIGN (user): (1) motor pools LEARN in the search (pools frozen = e-prop cannot learn at all);
+  pool lr is a gene (headless.motor_optimiser.lr, 1e-6..3e-4, seed 1e-5). The arm stays informative with learning
+  pools: levels above the 0.75 knee are much harder, so 0.57 (hidden frozen) vs 0.87 is a big gap (user); arm score
+  stays the plain level, normalised above the floor. (2) arm latency_per_layer 1.0 (scale_base.to_arm; user: the
+  minimum, so a perfect network of any depth can do a perfect job) - the earlier arm runs had NONE, so the 8L arm
+  ~0.1 was partly a time-limit handicap. (3) floors per stage (MultiJob: floor {"screen", "full"}), since with
+  learning pools the floor itself learns. Running (configs scale_2026-12-28/pl_*): floors pl_{s4,s8,a4,a8}_floor
+  (seed genome, hidden frozen, pools learning, full budgets; floor read at the screen and full points), refs
+  pl_a8_ours / pl_a8_eprop (8L arm, seed genome, everything learning). Floors are measured with ours' config only
+  (hidden frozen, so the rules differ only in source flags of the motor/field rules).

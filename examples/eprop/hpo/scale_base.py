@@ -35,6 +35,9 @@ def to_arm(cfg, arm_src=ARM_SRC, steps=10e6):
             cfg.setdefault("headless", {})[k] = src["headless"][k]
     for k in ("pool_homeo", "surrogate_tau"):
         cfg.get("headless", {}).pop(k, None)
+    # one step of extra time per hidden layer on every target's limit (run.py: latency_steps = latency_per_layer x
+    # depth): the minimum that lets a perfect network of any depth do a perfect job (user 2026-12-28)
+    cfg["arm"]["latency_per_layer"] = 1.0
     cfg["network"]["fields"]["shape"] = src["network"]["fields"].get("shape", 15)
     cfg["network"]["input"] = copy.deepcopy(src["network"]["input"])
     cfg["max_timesteps"] = steps
