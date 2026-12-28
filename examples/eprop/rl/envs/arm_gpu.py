@@ -31,8 +31,10 @@ from ml_genn.utils.model import NeuronModel
 ARM_VARS = ("Th0", "Th1", "Tx", "Ty", "Lvl", "TSteps", "TLimit", "RewardW", "Tr0", "Tr1", "Tr2", "Tr3", "OmSum0",
             "OmSum1", "SegReward", "SegReaches", "SegTimeouts", "SegStep", "RecOn", "RwOut", "LastReward",
             "Ux0", "Uy0", "Ux1", "Uy1", "Ux2", "Uy2", "ActIdx", "TgtIdx", "Bx0", "Bx1", "PG0", "PG1", "PG2", "PG3", "SegSpeed", "SegPool",
-            "TrS0", "TrS1", "TrS2", "TrS3", "Vr0", "Vr1", "Inside", "RadU")
-REC_FIELDS = 6           # per recorded step: theta0, theta1, target x, target y, reward, radius
+            "TrS0", "TrS1", "TrS2", "TrS3", "Vr0", "Vr1", "Inside", "RadU",
+            # the three-link arm's wrist (env.l3 > 0; unused otherwise): its angle, pools 4 / 5, frame point 3
+            "Th2", "Tr4", "Tr5", "OmSum2", "Bx2", "PG4", "PG5", "TrS4", "TrS5", "Vr2", "Ux3", "Uy3")
+REC_FIELDS = 7           # per recorded step: theta0, theta1, theta2, target x, target y, reward, radius
 
 
 def _f(x):
@@ -158,8 +160,18 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     """The arm neuron's GeNN model, constants from the ArmEnv instance `env` (validated parameters)."""
     PI, TWO_PI = np.pi, 2 * np.pi
     L1, L2, JS, EL = env.l1, env.l2, env.joint_speed, env.elbow_limit
+    NJ, L3, WL = env.n_joints, env.l3, env.wrist_limit
     cur = env.curriculum
-    full = 2.0 * (L1 + L2)
+    full = 2.0 * env.reach
+
+    def hand_xy(a0, a1, a2, x, y):
+        """C statements: const scalars x, y = the hand at joint angles a0, a1 (, a2)."""
+        ex = f"{_f(L1)} * cos({a0}) + {_f(L2)} * cos({a0} + {a1})"
+        ey = f"{_f(L1)} * sin({a0}) + {_f(L2)} * sin({a0} + {a1})"
+        if NJ == 3:
+            ex += f" + {_f(L3)} * cos({a0} + {a1} + {a2})"
+            ey += f" + {_f(L3)} * sin({a0} + {a1} + {a2})"
+        return f"const scalar {x} = {ex};\n    const scalar {y} = {ey};"
     if cur is None:
         rad = _f(env.radius)
         dmax, dmin = _f(full), f"(2.0 * {rad})"
@@ -188,6 +200,38 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
         slack_v = steps_v = ""
     if env.target_time is None:
         limit = f"TLimit = ceil({_f(env.target_steps + env.latency_steps)}) + {_f(env.dwell_steps)};"
+    elif NJ == 3:
+        tt = env.target_time
+        G = int(env.WRIST_GRID)
+        limit = f"""
+{{
+    // ideal_steps, three-link arm (ArmEnv._target_pose3): over the hand link's orientations phi, the two-link
+    // solution for the wrist point (both elbow signs), the pose whose slowest joint has the least to turn
+    scalar best = 1e30;
+    for (int g = 0; g < {G}; g++) {{
+        const scalar phi = {_f(-PI)} + {_f(TWO_PI)} * (scalar)g / {_f(G)};
+        const scalar wx = Tx - {_f(L3)} * cos(phi), wy = Ty - {_f(L3)} * sin(phi);
+        const scalar c2 = (wx * wx + wy * wy - {_f(L1 * L1 + L2 * L2)}) / {_f(2 * L1 * L2)};
+        if (fabs(c2) > 1.0) {{ continue; }}
+        const scalar eA = acos(c2);
+        for (int k = 0; k < 2; k++) {{
+            const scalar e = (k == 0) ? eA : -eA;
+            if (fabs(e) > {_f(EL + 1e-9)}) {{ continue; }}
+            scalar s1 = atan2(wy, wx) - atan2({_f(L2)} * sin(e), {_f(L1)} + {_f(L2)} * cos(e));
+            {wrap("s1")}
+            scalar w = phi - s1 - e;
+            {wrap("w")}
+            if (fabs(w) > {_f(WL + 1e-9)}) {{ continue; }}
+            scalar dw = s1 - Th0;
+            {wrap("dw")}
+            const scalar cost = fmax(fmax(fabs(dw), fabs(e - Th1)), fabs(w - Th2));
+            if (cost < best) {{ best = cost; }}
+        }}
+    }}
+    const scalar ideal = (best < 1e29 ? best : 0.0) / {_f(JS)};
+    const scalar slack = {_f(tt['slack'])} + {cu_t} * {_f(tt['slack_hard'] - tt['slack'])}{slack_v};
+    TLimit = ceil(slack * ideal + {_f(tt['min_steps'] + env.latency_steps)}{steps_v}) + {_f(env.dwell_steps)};
+}}"""
     else:
         tt = env.target_time
         limit = f"""
@@ -222,8 +266,9 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     for (int k = 0; k < 100000; k++) {{
         const scalar a0 = gennrand_uniform() * {_f(TWO_PI)} - {_f(PI)};
         const scalar a1 = (2.0 * gennrand_uniform() - 1.0) * {_f(EL)};
-        Tx = {_f(L1)} * cos(a0) + {_f(L2)} * cos(a0 + a1);
-        Ty = {_f(L1)} * sin(a0) + {_f(L2)} * sin(a0 + a1);
+        {"const scalar a2 = (2.0 * gennrand_uniform() - 1.0) * " + _f(WL) + ";" if NJ == 3 else ""}
+        {hand_xy("a0", "a1", "a2", "sx", "sy")}
+        Tx = sx; Ty = sy;
         const scalar dd = sqrt((Tx - hx) * (Tx - hx) + (Ty - hy) * (Ty - hy));
         if (sqrt(Tx * Tx + Ty * Ty) >= {_f(env.min_reach)} && dd > {dmin} && dd <= {dmax}) {{ break; }}
     }}"""
@@ -236,25 +281,23 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
                 else f"fmax(0.0, 1.0 - Lvl / {_f(env.progress_fade)})")
         reward = f"RewardW = fmin({fade}, RewardW);\nscalar reward = RewardW * {_f(env.progress)} * (n0 - d1);"
     if debug:
-        decode = """
-    const int ai = (int)ActIdx;
-    const scalar om0 = fmin(fmax(ActSeq[2 * ai], -1.0), 1.0);
-    const scalar om1 = fmin(fmax(ActSeq[2 * ai + 1], -1.0), 1.0);
-    ActIdx += 1.0;"""
+        decode = "\n    const int ai = (int)ActIdx;" + "".join(
+            f"\n    const scalar om{j} = fmin(fmax(ActSeq[{NJ} * ai + {j}], -1.0), 1.0);" for j in range(NJ)) + \
+            "\n    ActIdx += 1.0;"
     else:
-        decode = f"""
-    Tr0 = {_f(decay)} * Tr0 + {_f(1 - decay)} * P0;
-    Tr1 = {_f(decay)} * Tr1 + {_f(1 - decay)} * P1;
-    Tr2 = {_f(decay)} * Tr2 + {_f(1 - decay)} * P2;
-    Tr3 = {_f(decay)} * Tr3 + {_f(1 - decay)} * P3;
-    """ + ("""
-    const scalar q0 = Tr0 + Tr1 + {k}, q1 = Tr2 + Tr3 + {k};
-    const scalar om0 = (q0 > 0.0) ? fmin(fmax({g} * (Tr0 - Tr1) / q0, -1.0), 1.0) : 0.0;
-    const scalar om1 = (q1 > 0.0) ? fmin(fmax({g} * (Tr2 - Tr3) / q1, -1.0), 1.0) : 0.0;""".format(g=_f(gain), k=_f(soft))
-               if beta is None and net is None and beta_net is None else
-               (_beta_code(0, 0, 1, *beta) + _beta_code(1, 2, 3, *beta)) if beta is not None else
-               (_network_code(0, 0, 1, gain, *net) + _network_code(1, 2, 3, gain, *net)) if net is not None else
-               (_beta_net_code(0, 0, 1, gain, *beta_net) + _beta_net_code(1, 2, 3, gain, *beta_net)))
+        decode = "".join(f"\n    Tr{k} = {_f(decay)} * Tr{k} + {_f(1 - decay)} * P{k};" for k in range(2 * NJ)) + "\n"
+        for j in range(NJ):
+            f, e = 2 * j, 2 * j + 1
+            if beta is not None:
+                decode += _beta_code(j, f, e, *beta)
+            elif net is not None:
+                decode += _network_code(j, f, e, gain, *net)
+            elif beta_net is not None:
+                decode += _beta_net_code(j, f, e, gain, *beta_net)
+            else:
+                decode += f"""
+    const scalar q{j} = Tr{f} + Tr{e} + {_f(soft)};
+    const scalar om{j} = (q{j} > 0.0) ? fmin(fmax({_f(gain)} * (Tr{f} - Tr{e}) / q{j}, -1.0), 1.0) : 0.0;"""
     span = env.hand_span
     view = f"""
 {{
@@ -262,6 +305,13 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     const scalar rot = {_f(-PI / 2)} - atan2(-hy, -hx);
     const scalar cr = cos(rot), sr = sin(rot);
     const scalar ex = {_f(L1)} * cos(Th0), ey = {_f(L1)} * sin(Th0);
+    {"" if NJ == 2 else f"""{{
+        const scalar dx = ex + {_f(L2)} * cos(Th0 + Th1) - hx, dy = ey + {_f(L2)} * sin(Th0 + Th1) - hy;
+        scalar u = (cr * dx - sr * dy) / {_f(span)}, v = (sr * dx + cr * dy) / {_f(span)};
+        const scalar m = fmax(fabs(u), fabs(v));
+        if (m > 0.999) {{ u *= 0.999 / m; v *= 0.999 / m; }}
+        Ux3 = u; Uy3 = v;
+    }}"""}
     {{
         const scalar dx = 0.0 - hx, dy = 0.0 - hy;
         scalar u = (cr * dx - sr * dy) / {_f(span)}, v = (sr * dx + cr * dy) / {_f(span)};
@@ -287,17 +337,16 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
 }}"""
     sim = f"""
 {decode}
-    OmSum0 += om0; OmSum1 += om1;
-    SegSpeed += 0.5 * (fabs(om0) + fabs(om1));
-    SegPool += P0 + P1 + P2 + P3;     // the four pools' spikes this step (logged: mean per pool and step)
-    const scalar hx0 = {_f(L1)} * cos(Th0) + {_f(L2)} * cos(Th0 + Th1);
-    const scalar hy0 = {_f(L1)} * sin(Th0) + {_f(L2)} * sin(Th0 + Th1);
+    {" ".join(f"OmSum{j} += om{j};" for j in range(NJ))}
+    SegSpeed += {_f(1.0 / NJ)} * ({" + ".join(f"fabs(om{j})" for j in range(NJ))});
+    SegPool += {" + ".join(f"P{k}" for k in range(2 * NJ))};     // the pools' spikes this step (logged: mean per pool and step)
+    {hand_xy("Th0", "Th1", "Th2", "hx0", "hy0")}
     const scalar n0 = sqrt((Tx - hx0) * (Tx - hx0) + (Ty - hy0) * (Ty - hy0));
     Th0 = Th0 + {_f(JS)} * om0;
     {wrap("Th0")}
     Th1 = fmin(fmax(Th1 + {_f(JS)} * om1, {_f(-EL)}), {_f(EL)});
-    const scalar hx = {_f(L1)} * cos(Th0) + {_f(L2)} * cos(Th0 + Th1);
-    const scalar hy = {_f(L1)} * sin(Th0) + {_f(L2)} * sin(Th0 + Th1);
+    {"Th2 = fmin(fmax(Th2 + " + _f(JS) + " * om2, " + _f(-WL) + "), " + _f(WL) + ");" if NJ == 3 else ""}
+    {hand_xy("Th0", "Th1", "Th2", "hx", "hy")}
     const scalar d1 = sqrt((Tx - hx) * (Tx - hx) + (Ty - hy) * (Ty - hy));
     {reward}
     TSteps += 1.0;
@@ -326,14 +375,14 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     RwOut = {_f(reward_scale)} * reward;
     if (RecOn > 0.5 && SegStep <= {_f(rec_steps)}) {{
         const int ri = ((int)SegStep - 1) * {REC_FIELDS};
-        Rec[ri] = Th0; Rec[ri + 1] = Th1; Rec[ri + 2] = Tx; Rec[ri + 3] = Ty; Rec[ri + 4] = reward;
-        Rec[ri + 5] = {rad};
+        Rec[ri] = Th0; Rec[ri + 1] = Th1; Rec[ri + 2] = Th2; Rec[ri + 3] = Tx; Rec[ri + 4] = Ty; Rec[ri + 5] = reward;
+        Rec[ri + 6] = {rad};
     }}
 {view}
 """
     egps = [("Rec", "scalar*")] + ([("ActSeq", "scalar*"), ("TgtSeq", "scalar*")] if debug else [])
     return create_neuron_model("arm_device", vars=[(v, "scalar") for v in ARM_VARS], sim_code=sim,
-                               additional_input_vars=[(f"P{k}", "scalar", 0.0) for k in range(4)],
+                               additional_input_vars=[(f"P{k}", "scalar", 0.0) for k in range(2 * NJ)],
                                extra_global_params=egps)
 
 
@@ -343,14 +392,24 @@ _REWARD_WUM = create_weight_update_model("arm_reward", pre_neuron_var_refs=[("R"
                                          synapse_dynamics_code="addToPost(R);")
 
 
-_PG_WUM = create_weight_update_model(
-    "arm_pg", pre_neuron_var_refs=[(f"G{k}", "scalar") for k in range(4)],
-    synapse_dynamics_code="addToPost((id_post == 0) ? G0 : ((id_post == 1) ? G1 : ((id_post == 2) ? G2 : G3)));")
+def _pg_wum(n):
+    """The surrogate's score per pool -> the policy head's PGIn (post neuron k gets G_k)."""
+    sel = f"G{n - 1}"
+    for k in reversed(range(n - 1)):
+        sel = f"((id_post == {k}) ? G{k} : {sel})"
+    return create_weight_update_model(f"arm_pg{n}", pre_neuron_var_refs=[(f"G{k}", "scalar") for k in range(n)],
+                                      synapse_dynamics_code=f"addToPost({sel});")
 
 
-def _render_wum(shape, sigma, rate_scale):
+def _render_wum(shape, sigma, rate_scale, wrist=False):
     h, w, c = shape
     s2 = 2.0 * sigma * sigma
+    wr = f"""
+if (ch == 1) {{     // the wrist, in the elbow's channel (ArmEnv._hand_view: the larger bump)
+    const scalar dx3 = (scalar)col - ((U3x + 1.0) / 2.0 * {_f(w)} - 0.5);
+    const scalar dy3 = (scalar)row - ((1.0 - U3y) / 2.0 * {_f(h)} - 0.5);
+    v = fmax(v, exp(-dy3 * dy3 / {_f(s2)}) * exp(-dx3 * dx3 / {_f(s2)}));
+}}""" if wrist else ""
     code = f"""
 const int ch = id_post % {c};
 const int col = (id_post / {c}) % {w};
@@ -359,10 +418,11 @@ const scalar ux = (ch == 0) ? U0x : ((ch == 1) ? U1x : U2x);
 const scalar uy = (ch == 0) ? U0y : ((ch == 1) ? U1y : U2y);
 const scalar dx = (scalar)col - ((ux + 1.0) / 2.0 * {_f(w)} - 0.5);
 const scalar dy = (scalar)row - ((1.0 - uy) / 2.0 * {_f(h)} - 0.5);
-const scalar v = exp(-dy * dy / {_f(s2)}) * exp(-dx * dx / {_f(s2)});
+scalar v = exp(-dy * dy / {_f(s2)}) * exp(-dx * dx / {_f(s2)});{wr}
 addToPost(fmin(fmax(v, 0.0), 1.0) * {_f(rate_scale)});"""
-    refs = [(n, "scalar") for n in ("U0x", "U0y", "U1x", "U1y", "U2x", "U2y")]
-    return create_weight_update_model("arm_render", pre_neuron_var_refs=refs, synapse_dynamics_code=code)
+    refs = [(n, "scalar") for n in ("U0x", "U0y", "U1x", "U1y", "U2x", "U2y") + (("U3x", "U3y") if wrist else ())]
+    return create_weight_update_model("arm_render_w" if wrist else "arm_render", pre_neuron_var_refs=refs,
+                                      synapse_dynamics_code=code)
 
 
 def _render_image_wum(env, rate_scale):
@@ -372,6 +432,7 @@ def _render_image_wum(env, rate_scale):
     px = 2.0 / w
     sb2 = (env.image_blur * px) ** 2 + px * px / 12.0
     C, S, span = env.IMAGE_COLOURS, env.IMAGE_SIZES, env.hand_span
+    wrist = env.n_joints == 3
 
     def disc_r(r):          # (s2, amplitude) code for a disc of radius r (a code expression)
         return f"({_f(sb2)} + ({r}) * ({r}) / 4.0)", f"fmin(1.0, ({r}) * ({r}) / (2.0 * s2))"
@@ -408,16 +469,20 @@ const int row = id_post / {c * w};
 const scalar X = ((scalar)col + 0.5) / {_f(w)} * 2.0 - 1.0;
 const scalar Y = 1.0 - ((scalar)row + 0.5) / {_f(h)} * 2.0;
 {seg_d2("dUpper", "U0x", "U0y", "U1x", "U1y")}
-{seg_d2("dFore", "U1x", "U1y", "0.0", "0.0")}
+{seg_d2("dFore", "U1x", "U1y", "U3x" if wrist else "0.0", "U3y" if wrist else "0.0")}
+{seg_d2("dHand", "U3x", "U3y", "0.0", "0.0") if wrist else ""}
 scalar v = 0.0;
 {layer("target", "(X - U2x) * (X - U2x) + (Y - U2y) * (Y - U2y)", ts2, tamp, C["target"], 1.0)}
-{layer("links", "fmin(dUpper, dFore)", ls2, lamp, C["link"], 1.0)}
-{layer("joints", "fmin((X - U0x) * (X - U0x) + (Y - U0y) * (Y - U0y), (X - U1x) * (X - U1x) + (Y - U1y) * (Y - U1y))",
+{layer("links", "fmin(fmin(dUpper, dFore), dHand)" if wrist else "fmin(dUpper, dFore)", ls2, lamp, C["link"], 1.0)}
+{layer("joints", "fmin((X - U0x) * (X - U0x) + (Y - U0y) * (Y - U0y), (X - U1x) * (X - U1x) + (Y - U1y) * (Y - U1y))"
+       + (" < (X - U3x) * (X - U3x) + (Y - U3y) * (Y - U3y) ? fmin((X - U0x) * (X - U0x) + (Y - U0y) * (Y - U0y), "
+          "(X - U1x) * (X - U1x) + (Y - U1y) * (Y - U1y)) : (X - U3x) * (X - U3x) + (Y - U3y) * (Y - U3y)" if wrist else ""),
        js2, jamp, C["joint"], 1.0)}
 {layer("hand", "X * X + Y * Y", hs2, hamp, C["hand"], 0.8)}
 addToPost(v * {_f(rate_scale)});"""
-    refs = [(n, "scalar") for n in ("U0x", "U0y", "U1x", "U1y", "U2x", "U2y", "RadU")]
-    return create_weight_update_model("arm_render_image", pre_neuron_var_refs=refs, synapse_dynamics_code=code)
+    refs = [(n, "scalar") for n in ("U0x", "U0y", "U1x", "U1y", "U2x", "U2y", "RadU") + (("U3x", "U3y") if wrist else ())]
+    return create_weight_update_model("arm_render_image_w" if wrist else "arm_render_image", pre_neuron_var_refs=refs,
+                                      synapse_dynamics_code=code)
 
 
 class DeviceArm:
@@ -439,7 +504,8 @@ class DeviceArm:
         self.policy_pop = policy_pop
         self.rec_steps = int(self.env.segment_steps)
         self.pop = None
-        self.hb = np.zeros(4)
+        self.nj = int(self.env.n_joints)
+        self.hb = np.zeros(2 * self.nj)
 
     # ---- the initial state (the host ArmEnv's first pose and target)
     def initial_vars(self):
@@ -447,9 +513,11 @@ class DeviceArm:
         v = {k: 0.0 for k in ARM_VARS}
         v.update(Th0=float(e.theta[0]), Th1=float(e.theta[1]), Tx=float(e.target[0]), Ty=float(e.target[1]),
                  Lvl=float(e.level), TLimit=float(e._tlimit), RewardW=float(e.reward_w),
-                 Vr0=1e-2, Vr1=1e-2)       # network surrogate: the residual variance starts at a (0.1)^2
+                 Vr0=1e-2, Vr1=1e-2, Vr2=1e-2)       # network surrogate: the residual variance starts at a (0.1)^2
+        if self.nj == 3:
+            v["Th2"] = float(e.theta[2])
         hd = e.hand()
-        for k, p in enumerate((np.zeros(2), e.elbow(), e.target)):
+        for k, p in enumerate((np.zeros(2), e.elbow(), e.target, e.wrist())):
             u = e._edge(e.hand_frame(p))
             v[f"Ux{k}"], v[f"Uy{k}"] = float(u[0]), float(u[1])
         v["RadU"] = max(e.cur_radius, e.IMAGE_SIZES["target_min"]) / e.hand_span
@@ -472,13 +540,15 @@ class DeviceArm:
                            soft)
         image = self.env.view == "hand_image"
         render_wum = (_render_image_wum(self.env, self.rate_scale) if image
-                      else _render_wum(self.shape, self.env.joint_sigma, self.rate_scale))
-        self._models = [model, render_wum, _POOL_WUM, _REWARD_WUM, _PG_WUM]   # GeNN keeps pointers: the models must stay alive
+                      else _render_wum(self.shape, self.env.joint_sigma, self.rate_scale, wrist=self.nj == 3))
+        pg_wum = _pg_wum(2 * self.nj)
+        self._models = [model, render_wum, _POOL_WUM, _REWARD_WUM, pg_wum]   # GeNN keeps pointers: the models must stay alive
         self.pop = genn_model.add_neuron_population("ArmDevice", 1, model, {}, self.initial_vars())
         self.pop.extra_global_params["Rec"].set_init_values(np.zeros(self.rec_steps * REC_FIELDS, np.float32))
         inp = neuron_populations[self.input_pop]
         self.input_genn = inp
-        refs = {f"U{k}{a}": create_var_ref(self.pop, f"U{a}{k}") for k in range(3) for a in ("x", "y")}
+        refs = {f"U{k}{a}": create_var_ref(self.pop, f"U{a}{k}") for k in range(3 if self.nj == 2 else 4)
+                for a in ("x", "y")}
         if image:
             refs["RadU"] = create_var_ref(self.pop, "RadU")
         render = genn_model.add_synapse_population(
@@ -496,14 +566,14 @@ class DeviceArm:
         if (beta is not None or net is not None or beta_net is not None) and self.policy_pop is not None:   # score -> PGIn
             pg = genn_model.add_synapse_population(
                 "ArmPG", "DENSE", self.pop, neuron_populations[self.policy_pop],
-                init_weight_update(_PG_WUM, {}, {}, pre_var_refs={f"G{k}": create_var_ref(self.pop, f"PG{k}")
-                                                                  for k in range(4)}),
+                init_weight_update(pg_wum, {}, {}, pre_var_refs={f"G{k}": create_var_ref(self.pop, f"PG{k}")
+                                                                  for k in range(2 * self.nj)}),
                 init_postsynaptic("DeltaCurr"))
             pg.post_target_var = "PGIn"
         if self.motor_pop is not None:
             mp = neuron_populations[self.motor_pop]
             pools = np.asarray(self.pools)
-            for k in range(4):
+            for k in range(2 * self.nj):
                 members = np.flatnonzero(pools == k).astype(np.uint32)
                 sg = genn_model.add_synapse_population(
                     f"ArmPool{k}", "SPARSE", mp, self.pop,
@@ -536,7 +606,7 @@ class DeviceArm:
                     "RecOn": 1.0 if rec else 0.0})
         self.recording, self.episode = rec, episode
         if rec:
-            s = self.read(("Th0", "Th1", "Tx", "Ty", "Lvl"))
+            s = self.read(("Th0", "Th1", "Th2", "Tx", "Ty", "Lvl"))
             self._rec0 = s
 
     def end_segment(self):
@@ -544,7 +614,7 @@ class DeviceArm:
         (ArmEnv's format) if one was due."""
         s = self.read(("SegReward", "SegReaches", "SegTimeouts", "Lvl", "SegStep", "SegSpeed", "SegPool"))
         s["speed"] = s["SegSpeed"] / max(s["SegStep"], 1.0)
-        s["pool_rate"] = s["SegPool"] / (4.0 * max(s["SegStep"], 1.0))     # spikes per pool per step
+        s["pool_rate"] = s["SegPool"] / (2.0 * self.nj * max(s["SegStep"], 1.0))     # spikes per pool per step
         if self.recording:
             self._save_record(int(s["SegStep"]), s)
         return s
@@ -555,8 +625,8 @@ class DeviceArm:
         self.pop.extra_global_params["Rec"].pull_from_device()
         r = np.asarray(self.pop.extra_global_params["Rec"].view).reshape(-1, REC_FIELDS)[:n].astype(np.float64)
         r0 = self._rec0
-        th = np.vstack([[r0["Th0"], r0["Th1"]], r[:, :2]])
-        targets = np.vstack([[r0["Tx"], r0["Ty"]], r[:, 2:4]])
+        th = np.vstack([[r0["Th0"], r0["Th1"], r0["Th2"]][:self.nj], r[:, :self.nj]])
+        targets = np.vstack([[r0["Tx"], r0["Ty"]], r[:, 3:5]])
         if e.curriculum:                       # the host arm's own formula (knee included)
             e.level = float(r0["Lvl"]); rad0 = e.cur_radius
         else:
@@ -564,28 +634,30 @@ class DeviceArm:
         el = np.stack([e.elbow(t) for t in th]); hd = np.stack([e.hand(t) for t in th])
         os.makedirs(e.record_dir, exist_ok=True)
         np.savez_compressed(os.path.join(e.record_dir, f"ep{self.episode:06d}.npz"), theta=th, elbow=el, hand=hd,
-                            target=targets[-1], reward=np.concatenate([[0.0], r[:, 4]]),
-                            reached=s["SegReaches"] > 0, level=s["Lvl"], radius_now=float(r[-1, 5]) if n else rad0,
-                            kinematics=e.kinematics, targets=targets, radii=np.concatenate([[rad0], r[:, 5]]),
-                            episode=self.episode, l1=e.l1, l2=e.l2, radius=e.radius)
+                            target=targets[-1], reward=np.concatenate([[0.0], r[:, 5]]),
+                            reached=s["SegReaches"] > 0, level=s["Lvl"], radius_now=float(r[-1, 6]) if n else rad0,
+                            kinematics=e.kinematics, targets=targets, radii=np.concatenate([[rad0], r[:, 6]]),
+                            episode=self.episode, l1=e.l1, l2=e.l2, l3=e.l3, radius=e.radius,
+                            wrist=np.stack([e.wrist(t) for t in th]))
 
     def balance_pools(self, rate, motor_genn_pop):
         """joints_balance once per move: each axis' summed decoded velocity since the last call moves its pools'
         bias (ArmEnv's per-step update, applied in one step per move)."""
-        s = self.read(("OmSum0", "OmSum1"))
-        om = np.array([s["OmSum0"], s["OmSum1"]])
+        names = tuple(f"OmSum{j}" for j in range(self.nj))
+        s = self.read(names)
+        om = np.array([s[n] for n in names])
         self.hb[0::2] -= rate * om
         self.hb[1::2] += rate * om
         var = motor_genn_pop.vars["PoolBias"]
         var.view[:] = np.reshape(self.hb[np.asarray(self.pools)], var.view.shape)
         var.push_to_device()
-        self.write({"OmSum0": 0.0, "OmSum1": 0.0})
+        self.write({n: 0.0 for n in names})
 
     def frame(self, scale=10):
         """An RGB frame for the viewers: the arm from above next to the rendered input."""
-        s = self.read(("Th0", "Th1", "Tx", "Ty", "Lvl"))
+        s = self.read(("Th0", "Th1", "Th2", "Tx", "Ty", "Lvl"))
         e = self.env
-        e.theta = np.array([s["Th0"], s["Th1"]]); e.target = np.array([s["Tx"], s["Ty"]]); e.level = s["Lvl"]
+        e.theta = np.array([s["Th0"], s["Th1"], s["Th2"]][:self.nj]); e.target = np.array([s["Tx"], s["Ty"]]); e.level = s["Lvl"]
         g = self.input_genn
         g.vars["Rate"].pull_from_device()
         e._obs = np.asarray(g.vars["Rate"].view).reshape(self.shape) / max(self.rate_scale, 1e-12)

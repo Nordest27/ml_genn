@@ -58,3 +58,20 @@ Results must be checked for sense: tasks may not couple, depth may be too much f
   (seed genome, hidden frozen, pools learning, full budgets; floor read at the screen and full points), refs
   pl_a8_ours / pl_a8_eprop (8L arm, seed genome, everything learning). Floors are measured with ours' config only
   (hidden frozen, so the rules differ only in source flags of the motor/field rules).
+- 2026-12-28 21:15 FLOORS with learning pools + latency (seed genome, calibrated 20 Hz, 1 seed; CSVs are "(0)"):
+  arm 4L floor (hidden frozen) level 0.13 -> 0.85 by 4M; arm 8L floor 0.19 -> 0.79 by 2M (rates stay ~18-20 Hz).
+  8L arm with hidden learning is WORSE than its floor: ours 0.24 -> 0.58 -> 0.53 (rates 50-90 Hz), e-prop 0.04 ->
+  0.34 -> 0.16 (rates 160-190 Hz). => with learning pools, the arm is a reservoir task: a calibrated random reservoir
+  + learning pools solves it, and hidden learning (as now) only damages it, mostly through rate runaway (the band
+  cost does not hold rates on the arm). Snake differs: 4L floor 0.56 / 0.87 / 1.04 / 1.74 at 0.5 / 1 / 2 / 4M (vs ~6
+  @4M with hidden learning, nar4_ours_pools) -> Snake needs hidden learning; 8L floor -0.27 / -0.21 at 0.5 / 1M.
+  NOT launching: the arm in this form would score how little hidden learning damages a reservoir. Asked the user.
+- 2026-12-29 00:40 user: the arm damage looks like a learning-rate issue. Running pl_a8_{ours,eprop}_lr{3e6,1e6} (hidden lr 3e-6 / 1e-6, pools 1e-5, else = pl_a8_* refs, 4M). Snake floors ~done: s4 1.04 @2M / ~1.9 @8M, s8 0.13 @2M / ~0.3 @8M; arm floors a4 0.54 @1.5M / 0.84 @4M, a8 0.79 / 0.78.
+- 2026-12-29 00:55 WRIST ARM (user: a harder arm; shoulder, elbow, wrist; equal links 0.3 x 3, reach 0.9; wrist range
+  = elbow range +-2.6): ArmEnv l3 / wrist_limit (3-link inverse kinematics: a 180-step grid over the hand link's
+  orientation, same on the device), device arm generalised to n joints (6 pools, wrist drawn with the elbow in the
+  hand view / image), envs.num_actions 6, calibration frames keyed on the arm block; tests: 14/14 (3 new wrist
+  host-vs-device). Optimal (bang-bang to the IK pose) reaches every target at level 1.0 on both arms (wrist 20,
+  two-link 17 per 1500 steps): a perfect network can do a perfect job. GIFs outputs/wrist_gifs/. Bar for "hard
+  enough": wrist floor (hidden frozen, pools learning) <= ~0.5 at 4M, and some hidden learning clearly above it.
+  Running: wr_a4_floor, wr_a8_floor (configs scale_2026-12-29) + the 4 lower-lr 8L runs on the old arm.

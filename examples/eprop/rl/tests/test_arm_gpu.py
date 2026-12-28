@@ -23,15 +23,15 @@ def host_run(cfg, n, seed=1):
     acts, rows, targets, obs = [], [], [], []
     last_target = env.target.copy()
     for k in range(n):
-        a = np.clip(4.0 * env.pose_error() + 0.6 * rng.standard_normal(2), -1, 1)
+        a = np.clip(4.0 * env.pose_error() + 0.6 * rng.standard_normal(env.n_joints), -1, 1)
         if (k // 400) % 3 == 2:             # stretches of standing still: targets also time out
-            a = np.zeros(2)
+            a = np.zeros(env.n_joints)
         _, r, _ = env.step(a)
         if not np.array_equal(env.target, last_target):
             targets.append(env.target.copy()); last_target = env.target.copy()
         acts.append(a)
         rows.append((env.theta[0], env.theta[1], env.target[0], env.target[1], r, env.level, env._tlimit,
-                     env.reaches, env.timeouts))
+                     env.reaches, env.timeouts, env.theta[2] if env.n_joints == 3 else 0.0))
         obs.append(env._obs.copy())
         env.done = False                    # a segment end only stops the host loop; the arm carries on
     return np.array(acts), np.array(rows), np.array(targets), np.array(obs)
@@ -46,16 +46,17 @@ def device_run(cfg, acts, targets, n, trail=0.0):
                                     sim_code="Rate = Isyn;" if not trail else f"Rate = fmax(Isyn, {trail!r} * Rate);")
     inp = model.add_neuron_population("Input", int(np.prod(SHAPE)), inp_model, {}, {"Rate": 0.0})
     arm.install(model, {"inp": inp})
-    arm.set_debug_sequences(np.vstack([acts, np.zeros((1, 2))]), np.vstack([targets, np.zeros((1, 2))]))
+    arm.set_debug_sequences(np.vstack([acts, np.zeros((1, acts.shape[1]))]), np.vstack([targets, np.zeros((1, 2))]))
     model.build()
     model.load()
     names = ("Th0", "Th1", "Tx", "Ty", "LastReward", "Lvl", "TLimit")
     rows, rates, reaches, timeouts = [], [], 0.0, 0.0
+    names_x = ("SegReaches", "SegTimeouts", "Th2")
     for k in range(n + 1):
         model.step_time()
         if k < n:
-            v = arm.read(names + ("SegReaches", "SegTimeouts"))
-            rows.append([v[x] for x in names] + [v["SegReaches"], v["SegTimeouts"]])
+            v = arm.read(names + names_x)
+            rows.append([v[x] for x in names] + [v[x] for x in names_x])
         inp.vars["Rate"].pull_from_device()
         rates.append(np.asarray(inp.vars["Rate"].view).copy())
     return np.array(rows), np.array(rates)
@@ -86,6 +87,31 @@ def test_device_arm_matches_host(mode, curriculum, latency):
         first = np.argmax(np.any(host[1:200, 2:4] != host[0, 2:4], 1)) or 200      # the first target only
         assert np.all(host[:first, 6] - lim0[:first, 6] >= latency - 1)
     # the view: the device rate at step k + 1 is drawn from the arm at step k (one synaptic step)
+    view = rates[1:].reshape(n, *SHAPE) / RATE
+    assert np.max(np.abs(view - obs)) < 5e-3
+
+
+WRIST = {"l1": 0.3, "l2": 0.3, "l3": 0.3}
+
+
+@pytest.mark.parametrize("extra", [{}, {"view": "hand_image"}, {"latency_steps": 8.0, "dwell_steps": 10}])
+def test_device_wrist_arm_matches_host(extra):
+    """The three-link arm (l3 > 0: shoulder, elbow, wrist, equal links) on the device against the host: the
+    same trajectory (three joints), targets, rewards, reaches, timeouts, level, time limits (three-link inverse
+    kinematics grid) and rendered view (the wrist drawn with the elbow)."""
+    cur = {"knee": 0.75, "radius1": 0.01, "slack1": 1.0, "min_steps1": 0, "start": 0.5, "up": 0.02, "down": 0.01}
+    cfg = {**CFG, **WRIST, "curriculum": cur, **extra}
+    n = 2500
+    acts, host, targets, obs = host_run(cfg, n)
+    assert acts.shape[1] == 3 and host[-1, 7] > 5 and host[-1, 8] > 0
+    dev, rates = device_run(cfg, acts, targets, n)
+    np.testing.assert_allclose(dev[:, 0:2], host[:, 0:2], atol=2e-3)
+    np.testing.assert_allclose(dev[:, 9], host[:, 9], atol=2e-3)       # theta2 (the wrist)
+    np.testing.assert_allclose(dev[:, 2:4], host[:, 2:4], atol=1e-5)
+    np.testing.assert_allclose(dev[:, 4], host[:, 4], atol=1e-5)
+    np.testing.assert_allclose(dev[:, 5], host[:, 5], atol=1e-4)
+    assert np.mean(np.abs(dev[:, 6] - host[:, 6]) <= 1) > 0.99
+    assert dev[-1, 7] == host[-1, 7] and dev[-1, 8] == host[-1, 8]
     view = rates[1:].reshape(n, *SHAPE) / RATE
     assert np.max(np.abs(view - obs)) < 5e-3
 

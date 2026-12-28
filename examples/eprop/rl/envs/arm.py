@@ -1,4 +1,5 @@
-"""ArmEnv: a two-link planar arm reaching for targets, controlled every step."""
+"""ArmEnv: a two-link (or, with l3, three-link: shoulder, elbow, wrist) planar arm reaching for targets, controlled every
+step."""
 import os
 
 import numpy as np
@@ -85,7 +86,7 @@ class ArmEnv:
                  episode_per_target=False, progress_fade=None, kinematics="arm", view="allo", point_reach=0.85,
                  target_time=None, joint_sigma=2.0, elbow_amp=0.5,
                  hand_span=None, latency_steps=0.0, dwell_steps=0, trail_decay=0.0,
-                 image_blur=1.0):
+                 image_blur=1.0, l3=0.0, wrist_limit=None):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         # dwell_steps: a reach needs the hand inside the radius for this many consecutive steps (0 / 1: on entry);
         # each target's time limit grows by the same number of steps. trail_decay: every input pixel shows
@@ -99,6 +100,14 @@ class ArmEnv:
         self.latency_steps = float(latency_steps)
         self.inp_shape = tuple(inp_shape)
         self.l1, self.l2, self.joint_speed = float(l1), float(l2), float(joint_speed)
+        # l3 > 0: a three-link arm, a hand link of length l3 after a wrist joint (theta[2], relative to the forearm,
+        # in [-wrist_limit, wrist_limit], default the elbow's range: the same rotation capacity); three motors, six
+        # pools. l3 = 0: the two-link arm
+        self.l3 = float(l3)
+        self.wrist_limit = float(elbow_limit) if wrist_limit is None else float(wrist_limit)
+        self.n_joints = 3 if self.l3 > 0 else 2
+        if self.l3 < 0 or (self.l3 > 0 and (kinematics != "arm" or not 0 < self.wrist_limit <= np.pi)):
+            raise ValueError("arm l3: >= 0; l3 > 0 needs kinematics 'arm' and 0 < wrist_limit <= pi")
         self.elbow_limit, self.radius, self.progress = float(elbow_limit), float(radius), float(progress)
         self.reach_reward, self.max_steps, self.near = float(reach_reward), int(max_steps), float(near)
         self.min_reach, self.noise, self.blob = float(min_reach), float(noise), int(blob)
@@ -126,7 +135,7 @@ class ArmEnv:
                              "'body' / 'hand' (arm / polar)")
         self.kinematics, self.view, self.point_reach = kinematics, view, float(point_reach)
         self.joint_sigma, self.elbow_amp = float(joint_sigma), float(elbow_amp)
-        self.hand_span = float(l1) + float(l2) if hand_span is None else float(hand_span)
+        self.hand_span = float(l1) + float(l2) + self.l3 if hand_span is None else float(hand_span)
         
         self.reward_w = 0.0
         self.progress_fade = None if progress_fade is None else float(progress_fade)
@@ -146,20 +155,37 @@ class ArmEnv:
             raise ValueError("arm target_time: continuous mode, slacks >= 1")
         self._tlimit = self.target_steps
         self.episode, self._rec = -1, None
-        if not (0 < self.elbow_limit <= np.pi and self.l1 > 0 and self.l2 > 0 and self.l1 + self.l2 <= 1.0):
-            raise ValueError("arm: links > 0 with l1 + l2 <= 1 (the frame), 0 < elbow_limit <= pi")
-        if not self.min_reach < self.l1 + self.l2 - 2 * self.radius:
+        if not (0 < self.elbow_limit <= np.pi and self.l1 > 0 and self.l2 > 0 and self.reach <= 1.0):
+            raise ValueError("arm: links > 0 with l1 + l2 + l3 <= 1 (the frame), 0 < elbow_limit <= pi")
+        if not self.min_reach < self.reach - 2 * self.radius:
             raise ValueError("arm: min_reach leaves no room for targets")
         self.rng = np.random.default_rng(seed)
         self.switches = 0
         self.snake, self.done, self.steps = [None], False, 0
-        self.theta = np.zeros(2)
+        self.theta = np.zeros(self.n_joints)
         self._win = None
         self.target = None
         self.last_cos, self.last_speed = float("nan"), 0.0
         self._obs = None
 
     # ---- kinematics
+    @property
+    def reach(self):
+        return self.l1 + self.l2 + self.l3
+
+    def wrist(self, theta=None):
+        """The wrist (three-link arm; the two-link arm: the hand)."""
+        t = self.theta if theta is None else theta
+        if self.n_joints == 2:
+            return self.hand(t)
+        return self.elbow(t) + self.l2 * np.array([np.cos(t[0] + t[1]), np.sin(t[0] + t[1])])
+
+    def joints_xy(self, theta=None):
+        """The arm's points from the shoulder to the hand: shoulder, elbow, (wrist,) hand."""
+        t = self.theta if theta is None else theta
+        pts = [np.zeros(2), self.elbow(t)] + ([self.wrist(t)] if self.n_joints == 3 else [])
+        return pts + [self.hand(t)]
+
     def elbow(self, theta=None):
         t = self.theta if theta is None else theta
         if self.kinematics == "point":                  # point mode: theta holds the hand's position
@@ -174,7 +200,11 @@ class ArmEnv:
             return np.array(t, dtype=np.float64)
         if self.kinematics == "polar":                  # theta = (angle, length)
             return t[1] * np.array([np.cos(t[0]), np.sin(t[0])])
-        return self.elbow(t) + self.l2 * np.array([np.cos(t[0] + t[1]), np.sin(t[0] + t[1])])
+        hd = self.elbow(t) + self.l2 * np.array([np.cos(t[0] + t[1]), np.sin(t[0] + t[1])])
+        if self.n_joints == 3:
+            a = t[0] + t[1] + t[2]
+            hd = hd + self.l3 * np.array([np.cos(a), np.sin(a)])
+        return hd
 
     def _uv(self):
         """Progress below the curriculum's knee (u, 0..1) and beyond it (v, 0..1); knee 1: u = level, v = 0."""
@@ -191,7 +221,7 @@ class ArmEnv:
 
     @property
     def cur_max_dist(self):
-        full = self.point_reach if self.kinematics == "point" else 2.0 * (self.l1 + self.l2)
+        full = self.point_reach if self.kinematics == "point" else 2.0 * self.reach
         if self.curriculum is None:
             return full
         u, _ = self._uv()
@@ -235,6 +265,8 @@ class ArmEnv:
         wrap = lambda a: (a + np.pi) % (2 * np.pi) - np.pi
         if self.kinematics == "polar":
             return np.array([np.arctan2(t[1], t[0]), np.clip(np.linalg.norm(t), self.min_reach / 2, self.l1 + self.l2)])
+        if self.n_joints == 3:
+            return self._target_pose3(t)
         c2 = np.clip((float(t @ t) - self.l1 ** 2 - self.l2 ** 2) / (2 * self.l1 * self.l2), -1.0, 1.0)
         best, pose = np.inf, None
         for e in (np.arccos(c2), -np.arccos(c2)):
@@ -245,6 +277,34 @@ class ArmEnv:
             if cost < best:
                 best, pose = cost, np.array([s1, e])
         return pose
+
+    WRIST_GRID = 180         # three-link inverse kinematics: hand-link orientations tried (2 degrees apart)
+
+    def _target_pose3(self, t):
+        """Three-link arm: over a grid of the hand link's absolute orientation phi, the wrist goes to t - l3 (cos phi,
+        sin phi), the shoulder and elbow from the two-link solution (both elbow signs, within the limits), the wrist
+        angle phi - shoulder - elbow (within its limit); the pose whose slowest joint has the least to turn. The same
+        grid and order on the device (rl/envs/arm_gpu.py), so both pick the same pose."""
+        wrap = lambda a: (a + np.pi) % (2 * np.pi) - np.pi
+        best, pose = np.inf, None
+        l1, l2, l3 = self.l1, self.l2, self.l3
+        for k in range(self.WRIST_GRID):
+            phi = -np.pi + 2 * np.pi * k / self.WRIST_GRID
+            wx, wy = t[0] - l3 * np.cos(phi), t[1] - l3 * np.sin(phi)
+            c2 = (wx * wx + wy * wy - l1 * l1 - l2 * l2) / (2 * l1 * l2)
+            if abs(c2) > 1.0:
+                continue
+            for e in (np.arccos(c2), -np.arccos(c2)):
+                if abs(e) > self.elbow_limit + 1e-9:
+                    continue
+                s1 = wrap(np.arctan2(wy, wx) - np.arctan2(l2 * np.sin(e), l1 + l2 * np.cos(e)))
+                w = wrap(phi - s1 - e)
+                if abs(w) > self.wrist_limit + 1e-9:
+                    continue
+                cost = max(abs(wrap(s1 - self.theta[0])), abs(e - self.theta[1]), abs(w - self.theta[2]))
+                if cost < best:
+                    best, pose = cost, np.array([s1, e, w])
+        return self.theta.copy() if pose is None else pose
 
     def pose_error(self, target=None):
         """target_pose - the current pose, joint 0 wrapped to [-pi, pi]."""
@@ -272,7 +332,10 @@ class ArmEnv:
         if self.kinematics == "polar":                  # uniform over the reachable annulus
             lo, hi = self.min_reach, self.l1 + self.l2
             return np.array([self.rng.uniform(-np.pi, np.pi), np.sqrt(self.rng.uniform(lo * lo, hi * hi))])
-        return np.array([self.rng.uniform(-np.pi, np.pi), self.rng.uniform(-self.elbow_limit, self.elbow_limit)])
+        th = [self.rng.uniform(-np.pi, np.pi), self.rng.uniform(-self.elbow_limit, self.elbow_limit)]
+        if self.n_joints == 3:
+            th.append(self.rng.uniform(-self.wrist_limit, self.wrist_limit))
+        return np.array(th)
 
     def _clip(self, theta):
         if self.kinematics == "point":                  # an open plane: nothing to clip
@@ -280,8 +343,11 @@ class ArmEnv:
         if self.kinematics == "polar":
             return np.array([(theta[0] + np.pi) % (2 * np.pi) - np.pi,
                              np.clip(theta[1], self.min_reach / 2, self.l1 + self.l2)])
-        return np.array([(theta[0] + np.pi) % (2 * np.pi) - np.pi,           # the shoulder turns freely (wraps)
-                         np.clip(theta[1], -self.elbow_limit, self.elbow_limit)])
+        th = [(theta[0] + np.pi) % (2 * np.pi) - np.pi,           # the shoulder turns freely (wraps)
+              np.clip(theta[1], -self.elbow_limit, self.elbow_limit)]
+        if self.n_joints == 3:
+            th.append(np.clip(theta[2], -self.wrist_limit, self.wrist_limit))
+        return np.array(th)
 
     # ---- state
     @property
@@ -407,10 +473,11 @@ class ArmEnv:
         order. Shared by the host renderer and the device one (rl/envs/arm_gpu.py)."""
         C, S, span = self.IMAGE_COLOURS, self.IMAGE_SIZES, self.hand_span
         sh, el, hd = self.hand_frame(np.zeros(2)), self.hand_frame(self.elbow()), np.zeros(2)
+        mid = [el] + ([self.hand_frame(self.wrist())] if self.n_joints == 3 else [])
         tg = self._edge(self.hand_frame(self.target))
         return [("disc", [tg], max(self.cur_radius, S["target_min"]) / span, C["target"], 1.0),
-                ("seg", [sh, el, hd], S["link"] / span, C["link"], 1.0),
-                ("disc", [sh, el], S["joint"] / span, C["joint"], 1.0),
+                ("seg", [sh] + mid + [hd], S["link"] / span, C["link"], 1.0),
+                ("disc", [sh] + mid, S["joint"] / span, C["joint"], 1.0),
                 ("disc", [hd], S["hand"] / span, C["hand"], 0.8)]
 
     def _hand_image_view(self):
@@ -453,6 +520,9 @@ class ArmEnv:
         if c > 1:
             p = self.elbow() if self.kinematics == "arm" else self.hand()
             img[..., 1] = self._bump(self._edge(self.hand_frame(p)), periodic=False)
+            if self.n_joints == 3:                       # the wrist in the same channel as the elbow
+                img[..., 1] = np.maximum(img[..., 1], self._bump(self._edge(self.hand_frame(self.wrist())),
+                                                                 periodic=False))
         if c > 2:
             img[..., 2] = self._bump(self._edge(self.hand_frame(self.target)), periodic=False)
         return img
@@ -508,7 +578,8 @@ class ArmEnv:
                             target=self.target, reward=np.array(self._rec["reward"]), reached=len(self.snake) > 1,
                             level=self.level, radius_now=self.cur_radius, kinematics=self.kinematics,
                             targets=np.array(self._rec["target"]), radii=np.array(self._rec["rad"]),
-                            episode=self.episode, l1=self.l1, l2=self.l2, radius=self.radius)
+                            episode=self.episode, l1=self.l1, l2=self.l2, l3=self.l3, radius=self.radius,
+                            wrist=np.stack([self.wrist(t) for t in th]))
         self._rec = None
 
     def get_local_img_observation(self):
@@ -519,7 +590,7 @@ class ArmEnv:
             raise Exception("Environment needs reset. Call env.reset().")
         boundary = self.wait_count == 0               # the training loop's per-move bookkeeping point
         self.wait_count = self.wait_inc if boundary else self.wait_count - 1
-        a = np.clip(np.asarray(action, dtype=np.float64).ravel()[:2], -1.0, 1.0)
+        a = np.clip(np.asarray(action, dtype=np.float64).ravel()[:self.n_joints], -1.0, 1.0)
         n0 = np.linalg.norm(self.offset)
         if self.kinematics == "polar":                # the extension joint moves in world units
             a = a * np.array([1.0, (self.l1 + self.l2) / 2])
@@ -606,17 +677,18 @@ class ArmEnv:
             m = (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 <= rr * rr
             img[y0:y1, x0:x1][m] = col
         if self.kinematics != "point":
-            disc(np.zeros(2), self.l1 + self.l2, (70, 70, 70))
+            disc(np.zeros(2), self.reach, (70, 70, 70))
         if self.target is not None:
             disc(self.target, self.cur_radius, (60, 200, 90) if getattr(self, "_flash", 0) > 0 else (220, 70, 70))
         for p in list(getattr(self, "_trail", []))[::3]:
             disc(p, 1.2 * px, (90, 140, 220))
         if self.kinematics != "point":
-            e, hd = self.elbow(), self.hand()
-            for a, b in ((np.zeros(2), e), (e, hd)):
+            pts = self.joints_xy()
+            for a, b in zip(pts[:-1], pts[1:]):
                 for t in np.linspace(0, 1, max(8, int(np.linalg.norm(b - a) / px))):
                     disc(a + t * (b - a), 1.0 * px, (235, 235, 235))
-            disc(np.zeros(2), 2 * px, (200, 200, 200)); disc(e, 2 * px, (200, 200, 200))
+            for p in pts[:-1]:
+                disc(p, 2 * px, (200, 200, 200))
         disc(self.hand(), 2.5 * px, (60, 120, 255))
         if k == 1 and n == size:
             return img

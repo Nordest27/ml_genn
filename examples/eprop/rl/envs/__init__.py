@@ -53,6 +53,8 @@ def num_actions(hp, vector_decoder=False):
         return 2
     if hp["selection"] or hp["reach"] or vector_decoder:
         return 2
+    if hp["arm"] and float(hp["arm"].get("l3", 0.0) or 0.0) > 0:     # the three-link arm: a wrist pool pair too
+        return 6
     return 4
 
 

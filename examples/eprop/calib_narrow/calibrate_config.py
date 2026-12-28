@@ -38,11 +38,11 @@ def arm_frames(arm_cfg, n, seed=0, stride=5):
     env = ArmEnv(0, (20, 20, 3), **cfg)
     env.reset()
     rng = np.random.default_rng(seed)
-    a = np.zeros(2)
+    a = np.zeros(env.n_joints)
     rates, ys = [], []
     t = 0
     while len(rates) < n:
-        a = 0.95 * a + 0.3 * rng.standard_normal(2)
+        a = 0.95 * a + 0.3 * rng.standard_normal(env.n_joints)
         obs, _, done = env.step(np.clip(a, -1, 1))
         if t % stride == 0:
             rates.append((np.clip(obs, 0.0, 1.0) * rs.INPUT_RATE_SCALE).astype(np.float32).ravel())
@@ -60,7 +60,9 @@ def calibrate_config(cfg, hz=20.0, work=None, frames=3000, log=print, backend="c
     task = "arm" if cfg.get("arm") else "snake"
     work = Path(work or (EPROP / "calib_narrow" / "work"))
     work.mkdir(parents=True, exist_ok=True)
-    fp = work / f"frames_{task}.npz"
+    import hashlib    # the frames depend on the task's settings (e.g. the arm's links), not only on the task
+    tag = hashlib.sha1(json.dumps({k: v for k, v in cfg["arm"].items() if k not in ("seed", "record_dir", "record_every")}, sort_keys=True).encode()).hexdigest()[:8] if task == "arm" else ""
+    fp = work / f"frames_{task}{('_' + tag) if tag else ''}.npz"
     if fp.exists():
         d = np.load(fp)
         rates, ys = d["rates"], d["ys"]
