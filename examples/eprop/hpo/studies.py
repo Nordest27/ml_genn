@@ -1226,3 +1226,87 @@ for _r in ("eprop", "ours"):
     _b = _fair_base(f"{_r}_4top.json", 1e-5)
     _b["headless"] = {**_b["headless"], "seed": 0}
     STUDIES[f"fair_{_r}_4topm"] = {**_FAIR, "base": _b, "space": _FAIR_SPACE_NONE}
+
+
+# ------------------------------------------------------------------------------------------------ scale search
+# 2026-12-28 (user: "let the genetic search optimise both the rule and the architecture ... maybe it can find some
+# architecture that can truly scale"; "one search per rule, so two searches evaluated on 4 and 8 L on both snake and
+# arm"; "the mean is better"). Plan and log: hpo/scale_search_plan.md. A "multi" study (evolve.MultiJob): every
+# evaluation = 4 runs {Snake, arm reach} x {4L, 8L} from the narrow Snake bases (the genome on both depths; arm =
+# scale_base.to_arm), calibrated layer by layer to the genome's ~calib_hz, motor pools frozen (with learning pools
+# the arm is solved by the pools: level 0.87 vs 0.57 hidden frozen; frozen: 0.84 vs 0.00). Fitness = the mean of the
+# four normalised scores (raw - floor) / (ref - floor), refs: Snake mean game score 10 (the user's target), arm
+# level 1; floors: the hidden-frozen runs. The same architecture + shared rule genes, budgets, seeds and number of
+# candidates (max_candidates: equal compute) for both rules; e-prop also searches its feedback type, ours its relay
+# channel count.
+def _scale_base(fname):
+    c = _json.loads((_Path(__file__).resolve().parent.parent / "configs" / "narrow_2026-12-23" / fname).read_text())
+    for _k in ("_meta", "csv_prefix", "repetition", "seed", "max_timesteps", "min_episodes"):
+        c.pop(_k, None)
+    c.update(visualize=False, monitor=False, probe=None)
+    return c
+
+
+# floors measured 2026-12-28 (calibrated seed arch, pools + hidden frozen): Snake 4L -0.80 (game score; a death is
+# -1), arm 4L/8L level 0.00. Budgets from the measured speeds with ~7 runs on the GPU (8L Snake ~16k steps/min, 8L
+# arm ~16k steps/min): a screen ~2 h per candidate, a full run ~8 h.
+_SCALE_RUNS = [
+    {"name": "s4", "task": "snake", "depth": 4, "screen_budget": 2e6, "budget": 8e6, "floor": -0.8, "ref": 10.0},
+    {"name": "s8", "task": "snake", "depth": 8, "screen_budget": 2e6, "budget": 8e6, "floor": -0.8, "ref": 10.0},
+    {"name": "a4", "task": "arm", "depth": 4, "screen_budget": 1.5e6, "budget": 4e6, "floor": 0.0, "ref": 1.0},
+    {"name": "a8", "task": "arm", "depth": 8, "screen_budget": 1.5e6, "budget": 4e6, "floor": 0.0, "ref": 1.0},
+]
+_SCALE_ARCH = {
+    "~calib_hz": ("lin", 10.0, 30.0),
+    "hid_e": ("choice", [16, 20, 28]),
+    "hid_i": ("choice", [12, 15, 21]),
+    "local.sigma_cells": ("lin", 0.6, 2.5),
+    "local.p_max": ("lin", 0.3, 1.0),
+    "local.p_global": ("lin", 0.0, 0.05),
+    "local.inhibition_scale": ("log", 1.5, 8.0),
+    "local.input_sigma_cells": ("lin", 1.0, 3.0),
+    "network.layers.*.to_next.sigma_cells": ("lin", 0.3, 1.5),
+    "network.layers.*.to_next.p_global": ("lin", 0.0, 0.05),
+    "network.fields.conn.sigma_cells": ("lin", 0.3, 1.5),
+}
+_SCALE_RULE = {
+    "lr": ("log", 1e-6, 3e-4),
+    "optimiser_epsilon": ("log", 1e-30, 1e-6),
+    "hidden_rule.trace_lambda": ("lin", 0.8, 0.999),
+    "hidden_rule.log_syn_sigma": ("lin", -7.0, -2.0),
+    "hidden_rule.spike_cost_det": ("log", 1e-4, 0.1),
+    "c_reg": ("log", 1e-6, 0.1),
+}
+# the narrow bases' own values: seed 1 = the 4L reference (transport sigma 0.45, no global links), seed 2 = the
+# user's 8L base (wider transport 0.745, local p_global 0.01); the genes are shared by both depths
+_SCALE_SEED = {"~calib_hz": 20.0, "hid_e": 20, "hid_i": 15, "local.sigma_cells": 1.75, "local.p_max": 1.0,
+               "local.p_global": 0.0, "local.inhibition_scale": 3.0, "local.input_sigma_cells": 2.5,
+               "network.layers.*.to_next.sigma_cells": 0.45, "network.layers.*.to_next.p_global": 0.0,
+               "network.fields.conn.sigma_cells": 0.45, "lr": 1e-5, "optimiser_epsilon": 1e-8,
+               "hidden_rule.trace_lambda": 0.9647197946949139, "hidden_rule.log_syn_sigma": -4.0,
+               "hidden_rule.spike_cost_det": 0.01, "c_reg": 1e-6}
+_SCALE = {"screen_budget": True, "screen_top": 3, "seeds": 2, "elite": 3, "random": 6, "p_random": 0.25,
+          "p_cross": 0.25, "batch": 6, "min_generations": 2, "max_candidates": 24, "patience": 12, "tol": 0.02,
+          "window": 0.3, "rng_seed": 0, "gates": {"max_hz": 200, "hz_after": 0.2, "timeout_s": 20 * 3600}}
+for _r in ("ours", "eprop"):
+    _space = {**_SCALE_ARCH, **_SCALE_RULE}
+    _seeds = [dict(_SCALE_SEED), {**_SCALE_SEED, "local.p_global": 0.01, "network.layers.*.to_next.sigma_cells": 0.745}]
+    if _r == "ours":
+        _space["hidden_rule.jacobian_relay_channels"] = ("choice", [2, 4, 8])
+        _seeds = [{**g, "hidden_rule.jacobian_relay_channels": 4} for g in _seeds]
+    else:
+        _space["feedback_type"] = ("choice", ["symmetric", "random"])
+        _seeds = [{**g, "feedback_type": "symmetric"} for g in _seeds]
+    EVOLVE[f"scale_{_r}"] = {
+        **_SCALE, "space": _space, "seed_genomes": _seeds,
+        "multi": {"bases": {"4": _scale_base("nar4_ours_pools.json"), "8": _scale_base("nar8_ours_pools.json")},
+                  "runs": _SCALE_RUNS, "eprop": _r == "eprop", "pools_frozen": True, "calibrate_hz": 20.0,
+                  "rate_cost": 0.05, "rate_ref_hz": 30.0, "fail_score": 0.0},
+    }
+# end-to-end smoke of the multi job: the seed genome only, four short runs, one seed
+for _r in ("ours", "eprop"):
+    _m = EVOLVE[f"scale_{_r}"]
+    EVOLVE[f"scale_{_r}_smoke"] = {
+        **_m, "screen_budget": None, "seeds": 1, "max_candidates": 1, "seed_genomes": _m["seed_genomes"][:1],
+        "multi": {**_m["multi"], "runs": [{**r, "budget": 2e5 if r["task"] == "snake" else 1.5e5}
+                                          for r in _m["multi"]["runs"]]}}

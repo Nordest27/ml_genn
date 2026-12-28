@@ -176,6 +176,121 @@ class PairJob:
             sweep.stop(j.proc)
 
 
+class MultiJob:
+    """One candidate on several (task, depth) runs at once (a "multi" study, hpo/scale_search_plan.md). Per run spec
+    r of s["multi"]["runs"]: the genome on the Snake base of r's depth (multi["bases"][depth]), the arm task parts
+    (hpo/scale_base.to_arm) when r is an arm run, e-prop's rule switches with multi["eprop"], the layer-by-layer
+    calibration to the genome's "~calib_hz" (default multi["calibrate_hz"]; cached per architecture in
+    STUDY/calib), the motor pools frozen with multi["pools_frozen"]. Each run is scored on its own task:
+      snake: mean game score (apples) of the games ending in the last `frac` of the run's steps,
+      arm:   mean curriculum level over the last `frac` of the segments (rl/envs/arm_gpu.py's _arm.csv),
+    normalised n = (raw - floor) / (ref - floor) with r's floor (hidden layers frozen) and ref (the target), minus
+    multi["rate_cost"] x log2(f / multi["rate_ref_hz"]) for a mean hidden rate f above it (the same rate penalty on
+    every task). A failed or gated run counts as multi["fail_score"]. Fitness = the mean of the normalised scores."""
+
+    def __init__(self, key, run_dir, genome, s, seed, stage, sdir):
+        self.key, self.s, self.m = key, s, s["multi"]
+        self.jobs = {}
+        for r in self.m["runs"]:
+            budget = r["screen_budget"] if stage == "screen" else r["budget"]
+            cfg = multi_config(s, genome, r, sdir / "calib")
+            cfg = sweep.run_config(cfg, None, seed, budget, f"{key}_{r['name']}")
+            self.jobs[r["name"]] = sweep.Job(f"{key}_{r['name']}", run_dir / r["name"], cfg, budget,
+                                             s.get("gates", {}), {})
+        self.done = {}
+
+    def check(self):
+        for k, j in self.jobs.items():
+            if k not in self.done:
+                st = j.check()
+                if st is not None:
+                    self.done[k] = st
+        if len(self.done) < len(self.jobs):
+            return None
+        bad = [f"{k}: {v}" for k, v in self.done.items() if v != "ok"]
+        return "ok" if not bad else "; ".join(bad)
+
+    def raw(self, r, job, frac):
+        data = sweep.read_csv(job.csv)
+        if job.status != "ok" or data is None:
+            return float("nan"), float("nan")
+        score, steps, hz = data
+        t = float(steps.sum())
+        sel = np.cumsum(steps) > t * (1 - frac)
+        f = float(np.mean(hz[sel])) if sel.any() else float("nan")
+        if r["task"] == "arm":
+            parts = sweep.arm_device_score(job.csv.with_name(job.csv.stem + "_arm.csv"), hz / 1000.0, frac)
+            return float(parts.get("level", float("nan"))), f
+        return (float(np.mean(score[sel])) if sel.any() else float("nan")), f
+
+    def result(self, frac):
+        m, out, ns = self.m, {"key": self.key}, []
+        for r in m["runs"]:
+            job = self.jobs[r["name"]]
+            raw, f = self.raw(r, job, frac)
+            if np.isfinite(raw):
+                n = (raw - r["floor"]) / (r["ref"] - r["floor"])
+                if np.isfinite(f) and f > m.get("rate_ref_hz", 30.0):
+                    n -= m.get("rate_cost", 0.05) * math.log2(f / m.get("rate_ref_hz", 30.0))
+            else:
+                n = m.get("fail_score", 0.0)
+            ns.append(n)
+            out.update({f"{r['name']}_raw": round(raw, 4) if np.isfinite(raw) else None,
+                        f"{r['name']}_hz": round(f, 2) if np.isfinite(f) else None,
+                        f"{r['name']}_n": round(n, 4), f"{r['name']}_status": job.status})
+        st = self.check()
+        return {**out, "score": float(np.mean(ns)), "status": st,
+                "wall_s": round(max(time.time() - j.t0 for j in self.jobs.values()), 1)}
+
+    def stop(self):
+        for j in self.jobs.values():
+            sweep.stop(j.proc)
+
+
+def multi_config(s, genome, r, calib_dir):
+    """The config of run spec r of a multi study for this genome (see MultiJob)."""
+    import scale_base
+    m = s["multi"]
+    cfg = apply_genome(m["bases"][str(r["depth"])], genome, s.get("derive"))
+    if r["task"] == "arm":
+        cfg = scale_base.to_arm(cfg)
+    if m.get("eprop"):
+        cfg = scale_base.to_eprop(cfg)
+    hz = float(genome.get("~calib_hz", m.get("calibrate_hz", 0.0)) or 0.0)
+    if hz > 0:
+        cfg = calibrated(cfg, hz, calib_dir)
+    if m.get("pools_frozen"):
+        cfg = scale_base.freeze_pools(cfg)
+    return cfg
+
+
+CAL_KEYS = ("toroidal", "local", "network")
+
+
+def calibrated(cfg, hz, calib_dir):
+    """cfg with its weight scales calibrated layer by layer to hz (calib_narrow/calibrate_config, rates only, CPU,
+    seconds); the calibrated architecture keys are cached per (architecture, task, hz)."""
+    import hashlib
+    sys.path.insert(0, str(HERE.parent / "calib_narrow"))
+    from calibrate_config import ARCH_KEYS, calibrate_config
+    task = "arm" if isinstance(cfg.get("arm"), dict) else "snake"
+    key = hashlib.sha1(json.dumps([{k: cfg.get(k) for k in ARCH_KEYS}, task, round(hz, 3)],
+                                  sort_keys=True).encode()).hexdigest()[:16]
+    calib_dir.mkdir(parents=True, exist_ok=True)
+    path = calib_dir / f"{key}.json"
+    if path.exists():
+        got = json.loads(path.read_text())
+    else:
+        out, rep = calibrate_config(copy.deepcopy(cfg), hz, str(calib_dir / "work"), evaluate=False,
+                                    backend="single_threaded_cpu", log=lambda *a: None)
+        got = {"keys": {k: out.get(k) for k in CAL_KEYS}, "report": rep}
+        path.write_text(json.dumps(got))
+    cfg = copy.deepcopy(cfg)
+    for k, v in got["keys"].items():
+        cfg[k] = v
+    return cfg
+
+
 # ------------------------------------------------------------------------------------------------ state
 class Population:
     def __init__(self, path):
@@ -306,6 +421,11 @@ def next_task(pop, s, rng, busy):
             if sd not in have:
                 return cid, "full", sd
     busy_ids = {c for c, _, _ in busy}                     # 2. candidates left without any run (a restart)
+    if s.get("max_candidates") and len(pop.cands) >= s["max_candidates"]:
+        for cid, v in pop.cands.items():
+            if not v["runs"] and cid not in busy_ids:
+                return cid, ("screen" if two else "full"), 0
+        return None                                        # the compute budget is spent: no new candidates
     for cid, v in pop.cands.items():
         if not v["runs"] and cid not in busy_ids:
             return cid, ("screen" if two else "full"), 0
@@ -342,7 +462,7 @@ def run(name, root, workers, hours):
     sdir.mkdir(parents=True, exist_ok=True)
     lock = sweep.lock_root(root)
     sweep.SCORE["mode"] = s.get("score", "arm_device")
-    base = copy.deepcopy(s["base"])
+    base = copy.deepcopy(s.get("base"))
     pop = Population(sdir / "results.jsonl")
     rng = random.Random(s.get("rng_seed", 0) + len(pop.order))
     t_end = time.time() + hours * 3600
@@ -352,12 +472,18 @@ def run(name, root, workers, hours):
         while True:
             done = converged(pop, s)
             while not done and time.time() < t_end and len(running) < workers:
-                cid, st, sd = next_task(pop, s, rng, [(c, x, y) for _, c, x, y in running])
-                budget = s["screen_budget"] if st == "screen" else s["budget"]
+                task = next_task(pop, s, rng, [(c, x, y) for _, c, x, y in running])
+                if task is None:
+                    break
+                cid, st, sd = task
+                budget = s.get("screen_budget") if st == "screen" else s.get("budget")
                 tag = f"{cid}_{st[0]}{sd}"
-                cfg = sweep.run_config(apply_genome(base, pop.cands[cid]["genome"], s.get("derive")), None, sd, budget, tag)
+                cfg = None if s.get("multi") else sweep.run_config(
+                    apply_genome(base, pop.cands[cid]["genome"], s.get("derive")), None, sd, budget, tag)
                 meta = {"origin": pop.cands[cid]["origin"]}
-                if s.get("pair"):        # the candidate and its control, same seed; a worker runs both
+                if s.get("multi"):       # every (task, depth) run of the candidate; a worker runs them all
+                    job = MultiJob(tag, sdir / "runs" / tag, pop.cands[cid]["genome"], s, sd, st, sdir)
+                elif s.get("pair"):      # the candidate and its control, same seed; a worker runs both
                     job = PairJob(tag, sdir / "runs" / tag, cfg, budget, s.get("gates", {}), meta, s["pair"])
                 else:
                     job = sweep.Job(tag, sdir / "runs" / tag, cfg, budget, s.get("gates", {}), meta)
@@ -391,7 +517,7 @@ def run(name, root, workers, hours):
                           flush=True)
     finally:
         for job, _, _, _ in running:
-            job.stop() if isinstance(job, PairJob) else sweep.stop(job.proc)
+            job.stop() if isinstance(job, (PairJob, MultiJob)) else sweep.stop(job.proc)
         lock.close()
 
 
