@@ -1296,8 +1296,13 @@ _SCALE_SEED = {"~calib_hz": 20.0, "hid_e": 20, "hid_i": 15, "local.sigma_cells":
 _SCALE = {"screen_budget": True, "screen_top": 3, "seeds": 2, "elite": 3, "random": 6, "p_random": 0.25,
           "p_cross": 0.25, "batch": 6, "min_generations": 2, "max_candidates": 24, "patience": 12, "tol": 0.02,
           "window": 0.3, "rng_seed": 0, "gates": {"max_hz": 200, "hz_after": 0.2, "timeout_s": 20 * 3600}}
+_SCALE_TASK_GENES = ("lr", "headless.motor_optimiser.lr", "hidden_rule.spike_cost_det", "hidden_rule.trace_lambda")
 for _r in ("ours", "eprop"):
-    _space = {**_SCALE_ARCH, **_SCALE_RULE}
+    # task-specific rule genes (2026-12-29: the tasks pull lr in opposite directions, the arm wants ~1e-6 and Snake 8L
+    # ~1e-5): "snake:path" / "arm:path" apply only to that task's runs (evolve.task_genome); the architecture stays
+    # shared. Candidates screened before the split keep their scores; as parents their shared value seeds both.
+    _space = {**_SCALE_ARCH, **{k: v for k, v in _SCALE_RULE.items() if k not in _SCALE_TASK_GENES},
+              **{f"{t}:{k}": _SCALE_RULE[k] for t in ("snake", "arm") for k in _SCALE_TASK_GENES}}
     # seeds: the 4L reference (lr 1e-5, as nar4_ours_pools on Snake), the same at lr 1e-6 (the arm), the user's 8L
     # base (wider transport, p_global 0.01)
     _seeds = [dict(_SCALE_SEED), {**_SCALE_SEED, "lr": 1e-6},

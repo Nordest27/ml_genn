@@ -100,6 +100,35 @@ def crossover(rng, a, b):
     return {k: copy.deepcopy(a[k] if rng.random() < 0.5 else b[k]) for k in a}
 
 
+TASKS = ("snake", "arm")
+
+
+def upgrade_genome(genome, space):
+    """A genome from before task-specific genes were added: a missing "task:path" gene of the space takes the old
+    shared "path" value, and shared genes that the space now splits per task are dropped (so the parent of a
+    mutant keeps exactly what it was evaluated with)."""
+    g = copy.deepcopy(genome)
+    for k in space:
+        t, sep, path = k.partition(":")
+        if sep and t in TASKS and k not in g and path in genome:
+            g[k] = copy.deepcopy(genome[path])
+    for k in list(g):
+        if any(f"{t}:{k}" in space for t in TASKS):
+            del g[k]
+    return g
+
+
+def task_genome(genome, task):
+    """The genes that apply to a run of `task`: the shared genes, then that task's "task:path" genes in their
+    place; the other tasks' genes dropped."""
+    g = {k: v for k, v in genome.items() if k.partition(":")[0] not in TASKS or ":" not in k}
+    for k, v in genome.items():
+        t, sep, path = k.partition(":")
+        if sep and t == task:
+            g[path] = v
+    return g
+
+
 def genome_key(g):
     return json.dumps(g, sort_keys=True)
 
@@ -255,6 +284,7 @@ def multi_config(s, genome, r, calib_dir):
     """The config of run spec r of a multi study for this genome (see MultiJob)."""
     import scale_base
     m = s["multi"]
+    genome = task_genome(upgrade_genome(genome, s["space"]), r["task"])
     cfg = apply_genome(m["bases"][str(r["depth"])], genome, s.get("derive"))
     if r["task"] == "arm":
         cfg = scale_base.to_arm(cfg, wrist=bool(m.get("wrist")), momentum=float(m.get("momentum", 0.0)))
@@ -451,8 +481,8 @@ def next_task(pop, s, rng, busy):
         origin = "mutant"
         if len(elites) > 1 and rng.random() < s.get("p_cross", 0.2):
             pb = pop.cands[rng.choice([e for e in elites if pop.cands[e]["genome"] is not pa])]["genome"]
-            pa, origin = crossover(rng, pa, pb), "cross+mutant"
-        g = mutate(rng, pa, space, study=s)
+            pa, origin = crossover(rng, upgrade_genome(pa, space), upgrade_genome(pb, space)), "cross+mutant"
+        g = mutate(rng, upgrade_genome(pa, space), space, study=s)
     known = {genome_key(v["genome"]): c for c, v in pop.cands.items()}
     if genome_key(g) in known:                           # never evaluate a duplicate as new
         g = mutate(rng, g, space, n=1, study=s)
