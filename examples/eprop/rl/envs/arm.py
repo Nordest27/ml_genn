@@ -86,7 +86,7 @@ class ArmEnv:
                  episode_per_target=False, progress_fade=None, kinematics="arm", view="allo", point_reach=0.85,
                  target_time=None, joint_sigma=2.0, elbow_amp=0.5,
                  hand_span=None, latency_steps=0.0, dwell_steps=0, trail_decay=0.0,
-                 image_blur=1.0, l3=0.0, wrist_limit=None):
+                 image_blur=1.0, l3=0.0, wrist_limit=None, momentum=0.0):
         self.wait_inc, self.wait_count = int(wait_inc), int(wait_inc)
         # dwell_steps: a reach needs the hand inside the radius for this many consecutive steps (0 / 1: on entry);
         # each target's time limit grows by the same number of steps. trail_decay: every input pixel shows
@@ -105,6 +105,12 @@ class ArmEnv:
         # pools. l3 = 0: the two-link arm
         self.l3 = float(l3)
         self.wrist_limit = float(elbow_limit) if wrist_limit is None else float(wrist_limit)
+        # momentum m in [0, 1): each joint has a velocity the command accelerates, v <- m v + (1 - m) joint_speed a
+        # (a damped mass: the same top speed, time constant 1 / (1 - m) steps), the angle moves by v; a joint at
+        # its limit stops (v = 0). 0: the command is the velocity (no momentum)
+        self.momentum = float(momentum)
+        if not 0.0 <= self.momentum < 1.0 or (self.momentum > 0 and kinematics != "arm"):
+            raise ValueError("arm momentum: in [0, 1), kinematics 'arm'")
         self.n_joints = 3 if self.l3 > 0 else 2
         if self.l3 < 0 or (self.l3 > 0 and (kinematics != "arm" or not 0 < self.wrist_limit <= np.pi)):
             raise ValueError("arm l3: >= 0; l3 > 0 needs kinematics 'arm' and 0 < wrist_limit <= pi")
@@ -163,6 +169,7 @@ class ArmEnv:
         self.switches = 0
         self.snake, self.done, self.steps = [None], False, 0
         self.theta = np.zeros(self.n_joints)
+        self.vel = np.zeros(self.n_joints)
         self._win = None
         self.target = None
         self.last_cos, self.last_speed = float("nan"), 0.0
@@ -256,6 +263,12 @@ class ArmEnv:
         d = self.pose_error(t)
         if self.kinematics == "polar":
             return float(max(abs(d[0]) / v, abs(d[1]) / (v * (self.l1 + self.l2) / 2)))
+        if self.momentum > 0:
+            # the slowest joint at full speed covers at least v n - 2 v m / (1 - m) in n steps from any velocity
+            # (a full reversal); every other joint, with the same room, can brake or reverse its momentum and land on
+            # its angle at the same step: max |d| / v + 2 m / (1 - m)
+            m = self.momentum
+            return float(np.max(np.abs(d)) / v + 2.0 * m / (1.0 - m))
         return float(np.max(np.abs(d)) / v)
 
     def target_pose(self, target=None):
@@ -560,6 +573,7 @@ class ArmEnv:
             return self._obs
         self._started = True
         self.theta = self._random_theta()
+        self.vel = np.zeros(self.n_joints)
         self._new_target()
         self.last_cos, self.last_speed = float("nan"), 0.0
         self._win = (self.hand(), self.offset)
@@ -594,7 +608,16 @@ class ArmEnv:
         n0 = np.linalg.norm(self.offset)
         if self.kinematics == "polar":                # the extension joint moves in world units
             a = a * np.array([1.0, (self.l1 + self.l2) / 2])
-        self.theta = self._clip(self.theta + self.joint_speed * a)
+        if self.momentum > 0:
+            m = self.momentum
+            self.vel = m * self.vel + (1.0 - m) * self.joint_speed * a
+            raw = self.theta + self.vel
+            self.theta = self._clip(raw)
+            stop = np.abs(raw - self.theta) > 1e-12
+            stop[0] = False                             # the shoulder wraps: never at a limit
+            self.vel[stop] = 0.0
+        else:
+            self.theta = self._clip(self.theta + self.joint_speed * a)
         self.steps += 1
         from collections import deque
         if not hasattr(self, "_trail"):

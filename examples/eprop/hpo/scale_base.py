@@ -28,7 +28,7 @@ ARM_HEADLESS = ("decoder", "joints_dist", "gain", "joints_decay", "joints_balanc
 WRIST = {"l1": 0.3, "l2": 0.3, "l3": 0.3}     # three-link arm: equal links (reach 0.9, as the two-link arm), wrist range = elbow range
 
 
-def to_arm(cfg, arm_src=ARM_SRC, steps=10e6, wrist=False):
+def to_arm(cfg, arm_src=ARM_SRC, steps=10e6, wrist=False, momentum=0.0):
     cfg, src = copy.deepcopy(cfg), json.load(open(arm_src))
     for k in ARM_TOP:
         if k in src:
@@ -43,6 +43,8 @@ def to_arm(cfg, arm_src=ARM_SRC, steps=10e6, wrist=False):
     cfg["arm"]["latency_per_layer"] = 1.0
     if wrist:       # shoulder, elbow, wrist: six motor pools (user 2026-12-29: a harder arm)
         cfg["arm"].update(WRIST)
+    if momentum:    # joint momentum (user 2026-12-29): the command accelerates each joint, the arm must brake ahead
+        cfg["arm"]["momentum"] = float(momentum)
     cfg["network"]["fields"]["shape"] = src["network"]["fields"].get("shape", 15)
     cfg["network"]["input"] = copy.deepcopy(src["network"]["input"])
     cfg["max_timesteps"] = steps
@@ -91,6 +93,7 @@ def main():
     p.add_argument("name")
     p.add_argument("--arm", action="store_true")
     p.add_argument("--wrist", action="store_true", help="arm: the three-link arm (shoulder, elbow, wrist)")
+    p.add_argument("--momentum", type=float, default=0.0, help="arm: joint momentum m in [0, 1)")
     p.add_argument("--eprop", action="store_true")
     p.add_argument("--pools-frozen", action="store_true")
     p.add_argument("--hidden-frozen", action="store_true")
@@ -100,7 +103,7 @@ def main():
     a = p.parse_args()
     cfg = json.load(open(a.snake))
     if a.arm:
-        cfg = to_arm(cfg, wrist=a.wrist)
+        cfg = to_arm(cfg, wrist=a.wrist, momentum=a.momentum)
     if a.eprop:
         cfg = to_eprop(cfg)
     if a.calibrate > 0:

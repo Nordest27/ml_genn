@@ -94,7 +94,8 @@ def test_device_arm_matches_host(mode, curriculum, latency):
 WRIST = {"l1": 0.3, "l2": 0.3, "l3": 0.3}
 
 
-@pytest.mark.parametrize("extra", [{}, {"view": "hand_image"}, {"latency_steps": 8.0, "dwell_steps": 10}])
+@pytest.mark.parametrize("extra", [{}, {"view": "hand_image"}, {"latency_steps": 8.0, "dwell_steps": 10},
+                                   {"momentum": 0.9}, {"momentum": 0.95, "l3": 0.0, "l1": 0.45, "l2": 0.45}])
 def test_device_wrist_arm_matches_host(extra):
     """The three-link arm (l3 > 0: shoulder, elbow, wrist, equal links) on the device against the host: the
     same trajectory (three joints), targets, rewards, reaches, timeouts, level, time limits (three-link inverse
@@ -103,7 +104,7 @@ def test_device_wrist_arm_matches_host(extra):
     cfg = {**CFG, **WRIST, "curriculum": cur, **extra}
     n = 2500
     acts, host, targets, obs = host_run(cfg, n)
-    assert acts.shape[1] == 3 and host[-1, 7] > 5 and host[-1, 8] > 0
+    assert acts.shape[1] == (3 if cfg["l3"] > 0 else 2) and host[-1, 7] > 5 and host[-1, 8] > 0
     dev, rates = device_run(cfg, acts, targets, n)
     np.testing.assert_allclose(dev[:, 0:2], host[:, 0:2], atol=2e-3)
     np.testing.assert_allclose(dev[:, 9], host[:, 9], atol=2e-3)       # theta2 (the wrist)

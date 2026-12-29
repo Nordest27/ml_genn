@@ -33,7 +33,9 @@ ARM_VARS = ("Th0", "Th1", "Tx", "Ty", "Lvl", "TSteps", "TLimit", "RewardW", "Tr0
             "Ux0", "Uy0", "Ux1", "Uy1", "Ux2", "Uy2", "ActIdx", "TgtIdx", "Bx0", "Bx1", "PG0", "PG1", "PG2", "PG3", "SegSpeed", "SegPool",
             "TrS0", "TrS1", "TrS2", "TrS3", "Vr0", "Vr1", "Inside", "RadU",
             # the three-link arm's wrist (env.l3 > 0; unused otherwise): its angle, pools 4 / 5, frame point 3
-            "Th2", "Tr4", "Tr5", "OmSum2", "Bx2", "PG4", "PG5", "TrS4", "TrS5", "Vr2", "Ux3", "Uy3")
+            "Th2", "Tr4", "Tr5", "OmSum2", "Bx2", "PG4", "PG5", "TrS4", "TrS5", "Vr2", "Ux3", "Uy3",
+            # joint velocities (env.momentum > 0; unused otherwise)
+            "V0", "V1", "V2")
 REC_FIELDS = 7           # per recorded step: theta0, theta1, theta2, target x, target y, reward, radius
 
 
@@ -161,6 +163,8 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     PI, TWO_PI = np.pi, 2 * np.pi
     L1, L2, JS, EL = env.l1, env.l2, env.joint_speed, env.elbow_limit
     NJ, L3, WL = env.n_joints, env.l3, env.wrist_limit
+    MOM = env.momentum
+    lag = f" + {_f(2.0 * MOM / (1.0 - MOM))}" if MOM > 0 else ""     # ArmEnv.ideal_steps: momentum's worst-case room
     cur = env.curriculum
     full = 2.0 * env.reach
 
@@ -228,7 +232,7 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
             if (cost < best) {{ best = cost; }}
         }}
     }}
-    const scalar ideal = (best < 1e29 ? best : 0.0) / {_f(JS)};
+    const scalar ideal = (best < 1e29 ? best : 0.0) / {_f(JS)}{lag};
     const scalar slack = {_f(tt['slack'])} + {cu_t} * {_f(tt['slack_hard'] - tt['slack'])}{slack_v};
     TLimit = ceil(slack * ideal + {_f(tt['min_steps'] + env.latency_steps)}{steps_v}) + {_f(env.dwell_steps)};
 }}"""
@@ -252,7 +256,7 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     }}
     scalar dj0 = p0 - Th0;
     {wrap("dj0")}
-    const scalar ideal = fmax(fabs(dj0), fabs(p1 - Th1)) / {_f(JS)};
+    const scalar ideal = fmax(fabs(dj0), fabs(p1 - Th1)) / {_f(JS)}{lag};
     const scalar slack = {_f(tt['slack'])} + {cu_t} * {_f(tt['slack_hard'] - tt['slack'])}{slack_v};
     TLimit = ceil(slack * ideal + {_f(tt['min_steps'] + env.latency_steps)}{steps_v}) + {_f(env.dwell_steps)};
 }}"""
@@ -335,6 +339,20 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     }}
     RadU = fmax({rad}, {_f(env.IMAGE_SIZES["target_min"])}) / {_f(span)};   // hand_image: the target disc's radius
 }}"""
+    if MOM > 0:     # ArmEnv.step with momentum: v <- m v + (1 - m) speed om, theta += v, a joint at its limit stops
+        move = f"V0 = {_f(MOM)} * V0 + {_f((1 - MOM) * JS)} * om0;\n    Th0 = Th0 + V0;\n    {wrap('Th0')}"
+        for j, lim in ((1, EL), (2, WL))[:NJ - 1]:
+            move += f"""
+    V{j} = {_f(MOM)} * V{j} + {_f((1 - MOM) * JS)} * om{j};
+    {{
+        const scalar raw = Th{j} + V{j};
+        Th{j} = fmin(fmax(raw, {_f(-lim)}), {_f(lim)});
+        if (Th{j} != raw) {{ V{j} = 0.0; }}
+    }}"""
+    else:
+        move = f"Th0 = Th0 + {_f(JS)} * om0;\n    {wrap('Th0')}\n    Th1 = fmin(fmax(Th1 + {_f(JS)} * om1, {_f(-EL)}), {_f(EL)});"
+        if NJ == 3:
+            move += f"\n    Th2 = fmin(fmax(Th2 + {_f(JS)} * om2, {_f(-WL)}), {_f(WL)});"
     sim = f"""
 {decode}
     {" ".join(f"OmSum{j} += om{j};" for j in range(NJ))}
@@ -342,10 +360,7 @@ def _arm_model(env, gain, decay, reward_scale, rec_steps, debug, beta=None, net=
     SegPool += {" + ".join(f"P{k}" for k in range(2 * NJ))};     // the pools' spikes this step (logged: mean per pool and step)
     {hand_xy("Th0", "Th1", "Th2", "hx0", "hy0")}
     const scalar n0 = sqrt((Tx - hx0) * (Tx - hx0) + (Ty - hy0) * (Ty - hy0));
-    Th0 = Th0 + {_f(JS)} * om0;
-    {wrap("Th0")}
-    Th1 = fmin(fmax(Th1 + {_f(JS)} * om1, {_f(-EL)}), {_f(EL)});
-    {"Th2 = fmin(fmax(Th2 + " + _f(JS) + " * om2, " + _f(-WL) + "), " + _f(WL) + ");" if NJ == 3 else ""}
+    {move}
     {hand_xy("Th0", "Th1", "Th2", "hx", "hy")}
     const scalar d1 = sqrt((Tx - hx) * (Tx - hx) + (Ty - hy) * (Ty - hy));
     {reward}

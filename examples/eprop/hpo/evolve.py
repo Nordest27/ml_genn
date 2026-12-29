@@ -255,7 +255,7 @@ def multi_config(s, genome, r, calib_dir):
     m = s["multi"]
     cfg = apply_genome(m["bases"][str(r["depth"])], genome, s.get("derive"))
     if r["task"] == "arm":
-        cfg = scale_base.to_arm(cfg, wrist=bool(m.get("wrist")))
+        cfg = scale_base.to_arm(cfg, wrist=bool(m.get("wrist")), momentum=float(m.get("momentum", 0.0)))
     if m.get("eprop"):
         cfg = scale_base.to_eprop(cfg)
     hz = float(genome.get("~calib_hz", m.get("calibrate_hz", 0.0)) or 0.0)
