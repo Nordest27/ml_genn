@@ -94,3 +94,7 @@ Results must be checked for sense: tasks may not couple, depth may be too much f
   lr gene 1e-7..1e-4, 3 seed genomes (4L ref lr 1e-5, same lr 1e-6, 8L wide), normalised scores clipped at -1
   (n_min; the 8L arm's high floor otherwise amplifies a failure ~2.6x and swamps the mean), failed run = -1.
   Smokes on the new arm ok (both rules). Launch when wr_a4_floor_m90 gives the 4L floor.
+- 2026-12-29 04:15 4L floor (wrist + momentum, hidden frozen): 0.40 @1.5M, 0.68 @4M. Ours 3e-7 8L: 0.70 @1.5M (floor
+  0.62), 26 Hz; e-prop 1e-6 8L 0.47 @2M (72 Hz). LAUNCHED both searches (scale_ours root hpo/evolve, scale_eprop root
+  hpo/evolve_eprop; old pools-frozen records moved to *_pfz_20261228). 1 worker each = 8 runs; my two diagnostic
+  8L runs (ours 3e-7, e-prop 1e-6) finish on their own (4M).

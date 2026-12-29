@@ -1252,7 +1252,7 @@ def _scale_base(fname):
 # score; a death = -1); arm = the wrist arm with joint momentum 0.9 (scale_base WRIST, user 2026-12-29: a task
 # that needs hidden learning; the plain two-link arm's floor reached ~0.8 of 1), 8L 0.62 / ~0.70, 4L see below.
 # Budgets from the measured speeds (8L ~16k steps/min with ~7 GPU runs): a screen ~2 h, a full run ~8 h.
-_A4 = (0.0, 0.0)     # set from wr_a4_floor_m90 when measured
+_A4 = (0.40, 0.68)   # wr_a4_floor_m90 (2026-12-29): 0.40 @1.5M, 0.68 @4M
 _SCALE_RUNS = [
     {"name": "s4", "task": "snake", "depth": 4, "screen_budget": 2e6, "budget": 8e6,
      "floor": {"screen": 1.04, "full": 1.9}, "ref": 10.0},
