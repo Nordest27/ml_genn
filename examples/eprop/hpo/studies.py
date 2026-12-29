@@ -1247,14 +1247,21 @@ def _scale_base(fname):
     return c
 
 
-# floors measured 2026-12-28 (calibrated seed arch, pools + hidden frozen): Snake 4L -0.80 (game score; a death is
-# -1), arm 4L/8L level 0.00. Budgets from the measured speeds with ~7 runs on the GPU (8L Snake ~16k steps/min, 8L
-# arm ~16k steps/min): a screen ~2 h per candidate, a full run ~8 h.
+# floors measured 2026-12-28/29 (calibrated seed arch, hidden frozen, motor pools LEARNING, 1 seed; per stage: the
+# screen and full points, mean over the last 30% as the fitness window): Snake 4L 1.04 / ~1.9, 8L 0.13 / ~0.3 (game
+# score; a death = -1); arm = the wrist arm with joint momentum 0.9 (scale_base WRIST, user 2026-12-29: a task
+# that needs hidden learning; the plain two-link arm's floor reached ~0.8 of 1), 8L 0.62 / ~0.70, 4L see below.
+# Budgets from the measured speeds (8L ~16k steps/min with ~7 GPU runs): a screen ~2 h, a full run ~8 h.
+_A4 = (0.0, 0.0)     # set from wr_a4_floor_m90 when measured
 _SCALE_RUNS = [
-    {"name": "s4", "task": "snake", "depth": 4, "screen_budget": 2e6, "budget": 8e6, "floor": -0.8, "ref": 10.0},
-    {"name": "s8", "task": "snake", "depth": 8, "screen_budget": 2e6, "budget": 8e6, "floor": -0.8, "ref": 10.0},
-    {"name": "a4", "task": "arm", "depth": 4, "screen_budget": 1.5e6, "budget": 4e6, "floor": 0.0, "ref": 1.0},
-    {"name": "a8", "task": "arm", "depth": 8, "screen_budget": 1.5e6, "budget": 4e6, "floor": 0.0, "ref": 1.0},
+    {"name": "s4", "task": "snake", "depth": 4, "screen_budget": 2e6, "budget": 8e6,
+     "floor": {"screen": 1.04, "full": 1.9}, "ref": 10.0},
+    {"name": "s8", "task": "snake", "depth": 8, "screen_budget": 2e6, "budget": 8e6,
+     "floor": {"screen": 0.13, "full": 0.3}, "ref": 10.0},
+    {"name": "a4", "task": "arm", "depth": 4, "screen_budget": 1.5e6, "budget": 4e6,
+     "floor": {"screen": _A4[0], "full": _A4[1]}, "ref": 1.0},
+    {"name": "a8", "task": "arm", "depth": 8, "screen_budget": 1.5e6, "budget": 4e6,
+     "floor": {"screen": 0.62, "full": 0.70}, "ref": 1.0},
 ]
 _SCALE_ARCH = {
     "~calib_hz": ("lin", 10.0, 30.0),
@@ -1270,11 +1277,11 @@ _SCALE_ARCH = {
     "network.fields.conn.sigma_cells": ("lin", 0.3, 1.5),
 }
 _SCALE_RULE = {
-    "lr": ("log", 1e-6, 3e-4),
+    "lr": ("log", 1e-7, 1e-4),         # the 8L arm: 1e-5 damages the network, 1e-6 learns (2026-12-29)
     "optimiser_epsilon": ("log", 1e-30, 1e-6),
     "hidden_rule.trace_lambda": ("lin", 0.8, 0.999),
     "hidden_rule.log_syn_sigma": ("lin", -7.0, -2.0),
-    "hidden_rule.spike_cost_det": ("log", 1e-4, 0.1),
+    "hidden_rule.spike_cost_det": ("log", 1e-4, 0.3),   # late losses come with rate runaway: allow a strong cost
     "c_reg": ("log", 1e-6, 0.1),
     "headless.motor_optimiser.lr": ("log", 1e-6, 3e-4),
 }
@@ -1291,7 +1298,10 @@ _SCALE = {"screen_budget": True, "screen_top": 3, "seeds": 2, "elite": 3, "rando
           "window": 0.3, "rng_seed": 0, "gates": {"max_hz": 200, "hz_after": 0.2, "timeout_s": 20 * 3600}}
 for _r in ("ours", "eprop"):
     _space = {**_SCALE_ARCH, **_SCALE_RULE}
-    _seeds = [dict(_SCALE_SEED), {**_SCALE_SEED, "local.p_global": 0.01, "network.layers.*.to_next.sigma_cells": 0.745}]
+    # seeds: the 4L reference (lr 1e-5, as nar4_ours_pools on Snake), the same at lr 1e-6 (the arm), the user's 8L
+    # base (wider transport, p_global 0.01)
+    _seeds = [dict(_SCALE_SEED), {**_SCALE_SEED, "lr": 1e-6},
+              {**_SCALE_SEED, "local.p_global": 0.01, "network.layers.*.to_next.sigma_cells": 0.745}]
     if _r == "ours":
         _space["hidden_rule.jacobian_relay_channels"] = ("choice", [2, 4, 8])
         _seeds = [{**g, "hidden_rule.jacobian_relay_channels": 4} for g in _seeds]
@@ -1301,8 +1311,8 @@ for _r in ("ours", "eprop"):
     EVOLVE[f"scale_{_r}"] = {
         **_SCALE, "space": _space, "seed_genomes": _seeds,
         "multi": {"bases": {"4": _scale_base("nar4_ours_pools.json"), "8": _scale_base("nar8_ours_pools.json")},
-                  "runs": _SCALE_RUNS, "eprop": _r == "eprop", "pools_frozen": False, "calibrate_hz": 20.0,
-                  "rate_cost": 0.05, "rate_ref_hz": 30.0, "fail_score": 0.0},
+                  "runs": _SCALE_RUNS, "eprop": _r == "eprop", "pools_frozen": False, "wrist": True, "momentum": 0.9, "calibrate_hz": 20.0,
+                  "rate_cost": 0.05, "rate_ref_hz": 30.0, "fail_score": -1.0, "n_min": -1.0},
     }
 # end-to-end smoke of the multi job: the seed genome only, four short runs, one seed
 for _r in ("ours", "eprop"):

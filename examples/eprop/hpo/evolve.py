@@ -187,7 +187,7 @@ class MultiJob:
     normalised n = (raw - floor) / (ref - floor) with r's floor (hidden layers frozen; a number, or per stage
     {"screen": .., "full": ..} when the floor itself learns, e.g. learning motor pools) and ref (the target), minus
     multi["rate_cost"] x log2(f / multi["rate_ref_hz"]) for a mean hidden rate f above it (the same rate penalty on
-    every task). A failed or gated run counts as multi["fail_score"]. Fitness = the mean of the normalised scores."""
+    every task), clipped below at multi["n_min"] when set. A failed or gated run counts as multi["fail_score"]. Fitness = the mean of the normalised scores."""
 
     def __init__(self, key, run_dir, genome, s, seed, stage, sdir):
         self.key, self.s, self.m, self.stage = key, s, s["multi"], stage
@@ -236,6 +236,8 @@ class MultiJob:
                     n -= m.get("rate_cost", 0.05) * math.log2(f / m.get("rate_ref_hz", 30.0))
             else:
                 n = m.get("fail_score", 0.0)
+            if m.get("n_min") is not None:      # a run below its floor loses at most this much (no single task swamps
+                n = max(n, float(m["n_min"]))  # the mean); gains are not clipped
             ns.append(n)
             out.update({f"{r['name']}_raw": round(raw, 4) if np.isfinite(raw) else None,
                         f"{r['name']}_hz": round(f, 2) if np.isfinite(f) else None,

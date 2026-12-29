@@ -75,3 +75,22 @@ Results must be checked for sense: tasks may not couple, depth may be too much f
   two-link 17 per 1500 steps): a perfect network can do a perfect job. GIFs outputs/wrist_gifs/. Bar for "hard
   enough": wrist floor (hidden frozen, pools learning) <= ~0.5 at 4M, and some hidden learning clearly above it.
   Running: wr_a4_floor, wr_a8_floor (configs scale_2026-12-29) + the 4 lower-lr 8L runs on the old arm.
+- 2026-12-29 01:10 lower hidden lr on the OLD 8L arm (1 seed, level @0.5M / 1M): floor 0.31 / 0.65; ours 1e-5
+  0.47 / 0.59, 3e-6 0.49, 1e-6 0.80 (30 Hz); e-prop 1e-5 0.06 / 0.20 (181 Hz), 3e-6 0.44 / 0.54, 1e-6 0.52 / 0.66
+  (38 Hz) -> the arm damage was the lr (user). Stopped the 3e-6 runs. Wrist floors climb like the old ones so far
+  (4L 0.27 @0.5M; 8L 0.30 @0.25M). User: harder via the TASK, not the input ("tasks that actually require hidden
+  learning, not just image decomposition") -> JOINT MOMENTUM (62ae709): v <- m v + (1 - m) speed a, limit room
+  2 m / (1 - m) per target; the deadline-synchronised controller (rl/tools/arm_sync_ctrl.py) reaches every target at
+  level 1 (m 0.9 / 0.95, both arms). Running: wr_a8_floor_m90, wr_a8_ours_lr1e-06_m90 (wrist + m 0.9, 8L).
+- 2026-12-29 03:25 8L arm, 4M (1 seed): old arm ours 1e-6 0.80 @0.5M -> 0.38 @4M, COLLAPSE by top-layer drift (V
+  L2 +0.07 -> L8 +0.75, vloss L8 0.46, Hz L1 29 -> L8 79; same pattern as the 8L Snake eps30 collapse); e-prop 1e-6
+  0.77 -> 0.67 (80 Hz); floor 0.78. Wrist floor 0.60 @4M (4L 0.60) - harder, room above. Wrist + momentum 0.9:
+  floor 0.68 @3M, ours 1e-6 0.63 @3M (dip 0.48 @1.5M, 19 Hz). User: try hidden lr 3e-7 -> running
+  wr_a8_ours_lr3e-07_m90, + wr_a8_eprop_lr1e-06_m90 (fair pair). If 3e-7 only delays it: find the top-layer push.
+- 2026-12-29 ~04:40 basic cause of the late arm losses: RATE RUNAWAY (ours old arm: L5-L8 35 -> 78 Hz while the
+  level falls; e-prop all layers 20 -> 88 Hz; runs that hold keep 15-30 Hz). spike_cost_det is a gene (now up to
+  0.3) and the fitness has the rate penalty -> left to the search. Study update: arm = wrist + momentum 0.9 (multi
+  wrist/momentum), per-stage floors (Snake 4L 1.04 / 1.9, 8L 0.13 / 0.3; arm 8L 0.62 / 0.70; 4L measuring), hidden
+  lr gene 1e-7..1e-4, 3 seed genomes (4L ref lr 1e-5, same lr 1e-6, 8L wide), normalised scores clipped at -1
+  (n_min; the 8L arm's high floor otherwise amplifies a failure ~2.6x and swamps the mean), failed run = -1.
+  Smokes on the new arm ok (both rules). Launch when wr_a4_floor_m90 gives the 4L floor.
