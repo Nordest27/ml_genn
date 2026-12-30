@@ -59,6 +59,24 @@ def random_genome(rng, space):
     return {k: sample_gene(rng, v) for k, v in space.items()}
 
 
+def sobol_genome(space, index, seed=0):
+    """Point `index` of a scrambled Sobol sequence over the space (one dimension per gene, in the space's order):
+    an even cover of a large space, and the same genomes for every study with the same gene order and seed (the
+    rule-specific gene last, so the two rules' searches are paired)."""
+    from scipy.stats import qmc
+    n = 1 << max(6, (index + 1 - 1).bit_length())
+    u = qmc.Sobol(d=len(space), scramble=True, seed=seed).random(n)[index]
+    g = {}
+    for x, (k, spec) in zip(u, space.items()):
+        if spec[0] == "log":
+            g[k] = float(math.exp(math.log(spec[1]) + x * (math.log(spec[2]) - math.log(spec[1]))))
+        elif spec[0] == "lin":
+            g[k] = float(spec[1] + x * (spec[2] - spec[1]))
+        else:
+            g[k] = copy.deepcopy(spec[1][min(int(x * len(spec[1])), len(spec[1]) - 1)])
+    return g
+
+
 def mutate_all(rng, genome, space, log_sd=0.15, lin_sd=0.05, p_cat=0.1):
     """Every numeric gene perturbed (log: x exp(N(0, log_sd)); lin: + N(0, lin_sd x range)), clipped to its range;
     every categorical gene switched to another option with probability p_cat."""
@@ -473,6 +491,8 @@ def next_task(pop, s, rng, busy):
     n_new = len(pop.cands) - n_seeded
     if n_seeded < len(seeds_g):                          # the known genomes first
         g, origin = {**random_genome(rng, space), **seeds_g[n_seeded]}, "seed" if n_seeded == 0 else f"seed{n_seeded + 1}"
+    elif s.get("sampler") == "sobol" and n_new < s.get("random", 16):
+        g, origin = sobol_genome(space, n_new, s.get("rng_seed", 0)), "sobol"
     elif n_new < s.get("random", 16) or not elites or rng.random() < s.get("p_random", 0.3):
         g, origin = random_genome(rng, space), "random"
     else:

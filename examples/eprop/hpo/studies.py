@@ -1326,3 +1326,26 @@ for _r in ("ours", "eprop"):
         **_m, "screen_budget": None, "seeds": 1, "max_candidates": 1, "seed_genomes": _m["seed_genomes"][:1],
         "multi": {**_m["multi"], "runs": [{**r, "budget": 2e5 if r["task"] == "snake" else 1.5e5}
                                           for r in _m["multi"]["runs"]]}}
+# band round (2026-12-30, user: many more random genomes with better lr bands, restart until the bands are
+# meaningful): screens only (no promotion, no mutants), 3 seed genomes + 45 Sobol points (paired across the rules), ranges narrowed from the first
+# 18 screens (hpo/scale_search_plan.md 2026-12-30): every random genome with global links >~0.02 or wide transport
+# (~1.0) failed both arm depths; the 8L arm holds only at lr <= 1e-6 (ours 0.72-0.77 at 1e-6 / 3e-7); Snake 8L
+# learns at 1e-6..1e-5; most first-round eps draws were < 1e-18.
+_BAND = {"snake:lr": ("log", 1e-6, 3e-5), "arm:lr": ("log", 1e-7, 3e-6),
+         "snake:headless.motor_optimiser.lr": ("log", 3e-6, 1e-4), "arm:headless.motor_optimiser.lr": ("log", 3e-6, 1e-4),
+         "snake:hidden_rule.spike_cost_det": ("log", 1e-3, 0.1), "arm:hidden_rule.spike_cost_det": ("log", 1e-3, 0.1),
+         "snake:hidden_rule.trace_lambda": ("lin", 0.85, 0.995), "arm:hidden_rule.trace_lambda": ("lin", 0.85, 0.995),
+         "optimiser_epsilon": ("log", 1e-16, 1e-6), "c_reg": ("log", 1e-6, 1e-2),
+         "local.p_global": ("lin", 0.0, 0.02), "network.layers.*.to_next.p_global": ("lin", 0.0, 0.02),
+         "network.layers.*.to_next.sigma_cells": ("lin", 0.3, 1.0), "network.fields.conn.sigma_cells": ("lin", 0.3, 1.0)}
+for _r in ("ours", "eprop"):
+    _m = EVOLVE[f"scale_{_r}"]
+    _sp = {**_m["space"], **_BAND}
+    _base_seed = {k: v for k, v in _m["seed_genomes"][0].items() if k not in _SCALE_TASK_GENES}
+    _tg = {f"{t}:{k}": _SCALE_SEED[k] for t in ("snake", "arm") for k in _SCALE_TASK_GENES}
+    # seeds: the untested task split (Snake 1e-5, arm 1e-6 / 3e-7) on the 4L reference, and on the 8L wide base
+    _seeds = [{**_base_seed, **_tg, "arm:lr": 1e-6}, {**_base_seed, **_tg, "arm:lr": 3e-7},
+              {**_base_seed, **_tg, "arm:lr": 1e-6, "local.p_global": 0.01,
+               "network.layers.*.to_next.sigma_cells": 0.745}]
+    EVOLVE[f"scale_band_{_r}"] = {**_m, "space": _sp, "seed_genomes": _seeds, "random": 45, "sampler": "sobol",
+                                  "batch": None, "promote_after": 10 ** 6, "max_candidates": 48, "rng_seed": 1}
